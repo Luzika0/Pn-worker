@@ -28,7 +28,7 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
     if(closed||lease.expiresAt<=clock()||chunk.byteLength>MAX_CHUNK)throw new Error("session closed");
     if(usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget||lease.expiresAt-clock()<=5){
       const next=await service.renew(lease,{...usage});
-      if(next.id!==lease.id||next.sessionId!==lease.sessionId||next.generation!==lease.generation+1||next.expiresAt<=clock()||closed)throw new Error("invalid renewal");
+      if(!next.id||next.sessionId!==lease.sessionId||next.generation!==lease.generation+1||next.expiresAt<=clock()||closed)throw new Error("invalid renewal");
       lease=next;usage={uploadedBytes:0,downloadedBytes:0};arm();
     }
     if(closed||lease.expiresAt<=clock()||usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget)throw new Error("lease exhausted");
