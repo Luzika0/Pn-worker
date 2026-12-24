@@ -20,7 +20,7 @@ describe("Telegram OIDC",()=>{
   it("constructs a PKCE authorization URL",()=>{const u=new URL(telegramAuthUrl("123","https://worker.kh-host.site/callback","state","challenge"));expect(u.origin).toBe("https://oauth.telegram.org");expect(u.searchParams.get("code_challenge_method")).toBe("S256");expect(u.searchParams.get("state")).toBe("state");});
   it("verifies RSA signature, issuer, audience, expiry and rejects tampering",async()=>{
     const pair=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"]) as CryptoKeyPair;
-    const key={...await crypto.subtle.exportKey("jwk",pair.publicKey),kid:"test",alg:"RS256"};
+    const key={...(await crypto.subtle.exportKey("jwk",pair.publicKey) as JsonWebKey),kid:"test",alg:"RS256"};
     const t=1800000000,enc=new TextEncoder();
     const header=b64url(enc.encode(JSON.stringify({alg:"RS256",kid:"test"})));
     const payload=b64url(enc.encode(JSON.stringify({iss:"https://oauth.telegram.org",aud:"123",sub:"42",name:"Member",iat:t,exp:t+120})));
