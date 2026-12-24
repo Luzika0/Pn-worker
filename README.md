@@ -17,7 +17,7 @@ VLESS client address 104.18.36.89, port 443, TLS SNI and WS Host worker.kh-host.
 npm ci
 npm run typecheck
 npm run test
-node --test scripts/subscriptions.test.mjs
+node --test scripts/subscriptions-sqlite.mjs
 npm run build
 ```
 

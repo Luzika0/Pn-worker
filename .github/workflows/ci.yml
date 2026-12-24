@@ -14,6 +14,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run test
-      - run: node --test scripts/subscriptions.test.mjs
+      - run: node --test scripts/subscriptions-sqlite.mjs
       - run: npm run build
 
