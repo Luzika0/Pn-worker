@@ -1,3 +1,4 @@
+import {vpnHosts} from "./portal/accounts";
 import {serve} from "./network/gateway";
 export { PnRelay } from "./relay-container";
 import { handlePortal, reconcilePortal, type PortalEnv } from "./portal/http";
@@ -21,13 +22,13 @@ export default {
     });
     if(path==="/"||path==="/health")return json({name:"Pn-worker",status:"healthy",version:"0.3.0"});
     if(path==="/ready"&&configured){
-      try{await env.PORTAL_DB!.prepare("SELECT uuid FROM vpn_leases LIMIT 1").first();return json({ready:true,mode:"managed",relay:"on-demand"});}
+      try{await env.PORTAL_DB!.prepare("SELECT a.uuid FROM vpn_access a LEFT JOIN vpn_leases l ON l.uuid=a.uuid LIMIT 1").first();return json({ready:true,mode:"managed",relay:"on-demand"});}
       catch{return json({ready:false},503);}
     }
     if(path==="/ready")return json({ready:false,reason:"Shared admission and trusted Container relay are not configured"},503);
     if(path==="/vless"||path==="/ws"){
       if(request.headers.get("upgrade")?.toLowerCase()!=="websocket")return json({error:"websocket_required"},426);
-      if(configured&&request.method==="GET"&&new URL(request.url).origin===env.PORTAL_ORIGIN){
+      if(configured&&request.method==="GET"&&vpnHosts(env.PORTAL_ORIGIN!,env.VPN_CUSTOM_DOMAINS).some(host=>new URL(request.url).origin==="https://"+host)){
         const ip=request.headers.get("CF-Connecting-IP");
         if(!ip||!/^[a-f0-9:.]{2,64}$/i.test(ip))return json({error:"missing_ip"},403);
         const [client,server]=Object.values(new WebSocketPair());

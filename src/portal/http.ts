@@ -1,14 +1,17 @@
 import { randomHex, sha256, sameSecret, cookieValue, secureCookie, pkce } from "./crypto";
 import { exchangeTelegram, telegramAuthUrl } from "./telegram";
 import { PLANS, getPlan, UUID, vlessLink } from "./plans";
-import { accountPatch, ContainerApi } from "./container";
+import { ContainerApi } from "./container";
+import { accountRoute, HttpError, settings, vpnHosts } from "./accounts";
 import { checkPayment, purchaseForm, type PaymentEnvironment } from "./payway";
-import { adminPage, customerPage } from "./ui";
+import { adminPage } from "./admin";
+import { customerPage } from "./ui";
 import { hybridGatewayReady } from "../vless/hybrid";
 import { claimTrial, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
 export interface PortalEnv extends ProvisionEnv {
   GATEWAY_MODE?:string;
+  VPN_CUSTOM_DOMAINS?:string;
   PORTAL_DB?:D1Database;
   PORTAL_ORIGIN?:string;
   PORTAL_ADMIN_USERNAME?:string;
@@ -24,7 +27,6 @@ export interface PortalEnv extends ProvisionEnv {
 type Session={role:"admin"|"user";subject:string};
 type Member={telegram_sub:string;display_name:string;vpn_uuid:string|null;plan_id:string|null;created_at:number};
 type Order={id:string;callback_hash:string;telegram_sub:string;plan_id:string;amount_cents:number;state:"pending"|"paid_sandbox"|"paid";environment:PaymentEnvironment;created_at:number;checked_at:number;paid_at:number|null};
-class HttpError extends Error { constructor(public status:number,message:string){super(message);} }
 const ADMIN_SESSION="__Host-pn_admin", SESSION="__Host-pn_session", OIDC="__Host-pn_oidc";
 const now=()=>Math.floor(Date.now()/1000);
 const json=(data:unknown,status=200,extra?:HeadersInit)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",...extra}});
@@ -137,9 +139,24 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
     const meter=await db.prepare("SELECT used FROM vpn_meter WHERE uuid=? AND epoch=?").bind(managed.uuid,managed.quota_epoch).first<{used:number}>();
     usedBytes=meter?.used??0;
     if(status==="Active"&&managed.plan_id==="trial"&&usedBytes>=TRIAL.bytes)status="Quota reached";
-    if(status==="Active")link=vlessLink(managed.uuid,new URL(origin(env)).hostname);
+    if(status==="Active"){
+      const cfg=await settings(db,vpnHosts(origin(env),env.VPN_CUSTOM_DOMAINS));
+      link=vlessLink(managed.uuid,cfg.host,cfg.address);
+    }
   }else if(uuid&&(!managed||status==="Active")){
     try{
+      const manual=await db.prepare(`SELECT a.blocked,a.expires_at,a.quota_bytes,v.validity_days,v.first_used,coalesce(q.used,0) used
+        FROM vpn_manual v JOIN vpn_access a ON a.uuid=v.uuid LEFT JOIN vpn_meter q ON q.uuid=a.uuid AND q.epoch=1 WHERE v.uuid=?`)
+        .bind(uuid).first<{blocked:number;expires_at:number;quota_bytes:number;validity_days:number;first_used:number|null;used:number}>();
+      if(manual){
+        usedBytes=manual.used;
+        if(manual.validity_days&&manual.first_used)expiry=new Date(manual.expires_at*1000).toISOString();
+        status=manual.blocked?"Disabled":manual.expires_at<=now()?"Expired":manual.quota_bytes&&manual.used>=manual.quota_bytes?"Quota reached":manual.validity_days&&!manual.first_used?"Starts on first use":"Active";
+        if(liveReady(env)&&(status==="Active"||status==="Starts on first use")){
+          const cfg=await settings(db,vpnHosts(origin(env),env.VPN_CUSTOM_DOMAINS));
+          link=vlessLink(uuid,cfg.host,cfg.address);
+        }
+      }else{
       const account=(await backend(env).accounts()).find(a=>a.uuid.toLowerCase()===uuid.toLowerCase());
       if(account){
         if(!managed)expiry=account.expiresAt??null;
@@ -150,6 +167,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
         status=!account.enabled?"Disabled":!valid?"Expired":!active?"Quota reached":!expiry&&account.validityDays?"Starts on first use":"Active";
 
       }else status="Account unavailable";
+      }
     }catch{status="VPN backend unavailable";}
   }
   const orders=await db.prepare("SELECT id,plan_id,amount_cents,state,created_at,environment,0 AS legacy FROM portal_checkouts WHERE telegram_sub=? UNION ALL SELECT id,plan_id,amount_cents,state,created_at,environment,1 AS legacy FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10").bind(s.subject,s.subject).all();
@@ -253,10 +271,10 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       }
       if(path==="/api/portal/admin/live"&&method==="GET"){
         const live=await db.prepare(`
-          SELECT m.telegram_sub, l.ip, COUNT(*) AS connections
-          FROM vpn_leases l JOIN portal_managed m ON m.uuid=l.uuid
+          SELECT m.telegram_sub, l.uuid, l.ip, COUNT(*) AS connections
+          FROM vpn_leases l LEFT JOIN portal_managed m ON m.uuid=l.uuid
           WHERE l.deadline>unixepoch() AND l.spent IS NULL AND l.ip<>''
-          GROUP BY m.telegram_sub,l.ip ORDER BY m.telegram_sub,l.ip
+          GROUP BY l.uuid,l.ip ORDER BY m.telegram_sub,l.ip
         `).all();
         return json({live:live.results});
       }
@@ -264,12 +282,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
         const members=await db.prepare("SELECT m.telegram_sub,m.display_name,COALESCE(p.uuid,m.vpn_uuid) AS vpn_uuid,COALESCE(p.plan_id,m.plan_id) AS plan_id,m.created_at,p.expires_at,p.trial_retry_at,p.blocked,p.revision,p.synced_revision FROM portal_members m LEFT JOIN portal_managed p ON p.telegram_sub=m.telegram_sub ORDER BY m.created_at DESC LIMIT 1000").all<Member>();
         return json({members:members.results,plans:PLANS,managed:liveReady(env)});
       }
-      if(path==="/api/portal/admin/accounts"&&method==="GET")return json({accounts:env.CONTAINER_ORIGIN?await backend(env).accounts():[]});
-      if(path==="/api/portal/admin/accounts"&&method==="POST"){
-        const b=await readBody(request);let data;
-        try{data=accountPatch(b,true);}catch{throw new HttpError(400,"Invalid account settings");}
-        return json(await backend(env).create({...data,uuid:crypto.randomUUID()}),201);
-      }
+      const accountResponse=await accountRoute(db,path,method,vpnHosts(base,env.VPN_CUSTOM_DOMAINS),()=>readBody(request));
+      if(accountResponse)return accountResponse;
       const managedPath=path.match(/^\/api\/portal\/admin\/members\/([0-9]{1,32})\/suspension$/);
       if(managedPath&&method==="POST"){
         const body=await readBody(request);
@@ -284,24 +298,21 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
         const b=await readBody(request),plan=getPlan(b.planId),uuid=typeof b.uuid==="string"?b.uuid.toLowerCase():"";
         if(!plan||!UUID.test(uuid))throw new HttpError(400,"Valid account UUID and plan required");
         if(await db.prepare("SELECT uuid FROM portal_managed WHERE uuid=?").bind(uuid).first())throw new HttpError(409,"Automatically managed accounts cannot be linked manually");
-        if(!(await backend(env).accounts()).some(a=>a.uuid.toLowerCase()===uuid))throw new HttpError(404,"VPN account not found");
+        if(!await db.prepare("SELECT uuid FROM vpn_manual WHERE uuid=? AND deleted_at IS NULL").bind(uuid).first())throw new HttpError(404,"VPN account not found");
         const already=await db.prepare("SELECT telegram_sub FROM portal_members WHERE vpn_uuid=? AND telegram_sub<>?").bind(uuid,link[1]).first();
         if(already)throw new HttpError(409,"VPN account already linked to another member");
         try{
-          const result=await db.prepare("UPDATE portal_members SET vpn_uuid=?,plan_id=? WHERE telegram_sub=? AND NOT EXISTS(SELECT 1 FROM portal_managed WHERE telegram_sub=portal_members.telegram_sub OR uuid=?) AND NOT EXISTS(SELECT 1 FROM portal_checkouts WHERE telegram_sub=portal_members.telegram_sub AND environment='live') RETURNING telegram_sub").bind(uuid,plan.id,link[1],uuid).first();
+          const result=await db.prepare("UPDATE portal_members SET vpn_uuid=?,plan_id=? WHERE telegram_sub=? AND EXISTS(SELECT 1 FROM vpn_manual WHERE uuid=? AND deleted_at IS NULL) AND NOT EXISTS(SELECT 1 FROM portal_managed WHERE telegram_sub=portal_members.telegram_sub OR uuid=?) AND NOT EXISTS(SELECT 1 FROM portal_checkouts WHERE telegram_sub=portal_members.telegram_sub AND environment='live') RETURNING telegram_sub").bind(uuid,plan.id,link[1],uuid,uuid).first();
           if(!result)throw new HttpError(409,"Member unavailable for manual linking");
         }catch(e){if(e instanceof HttpError)throw e;throw new HttpError(409,"Could not link account");}
         return json({ok:true});
       }
-      const acct=path.match(/^\/api\/portal\/admin\/accounts\/([0-9a-f-]+)$/i);
-      if(acct&&UUID.test(acct[1])){
-        if(await db.prepare("SELECT uuid FROM portal_managed WHERE uuid=?").bind(acct[1].toLowerCase()).first())throw new HttpError(409,"Manage this automatic account in Telegram members");
-        if(method==="PATCH"){let data;try{data=accountPatch(await readBody(request));}catch{throw new HttpError(400,"Invalid account settings");}return json(await backend(env).patch(acct[1].toLowerCase(),data));}
-        if(method==="DELETE"){const result=await backend(env).remove(acct[1].toLowerCase());await db.prepare("UPDATE portal_members SET vpn_uuid=NULL,plan_id=NULL WHERE vpn_uuid=?").bind(acct[1].toLowerCase()).run();return json(result);}
-      }
     }
     throw new HttpError(404,"Not found");
-  }catch(e){return e instanceof HttpError?json({error:e.message},e.status):json({error:"Service unavailable"},503);}
+  }catch(e){
+    if(e instanceof HttpError)return json({error:e.message},e.status);
+    if(path.startsWith("/api/portal/admin/")&&e instanceof Error&&/no such table: (?:main\.)?vpn_(?:settings|manual|access)/i.test(e.message))
+      return json({error:"Apply upgrade-accounts.sql to the portal database before using this dashboard."},503);
+    return json({error:"Service unavailable"},503);
+  }
 }
-
-

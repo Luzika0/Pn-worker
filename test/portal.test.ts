@@ -87,3 +87,10 @@ it("serves independent dashboards and isolates their session cookies",async()=>{
     expect(logout.headers.get("Set-Cookie")).not.toContain(other+"=");
   }
 });
+
+it("uses the saved address and selected SNI for VLESS links",()=>{
+  const link=new URL(vlessLink("b5b2a785-5290-4182-8ac8-2511ad9b2248","edge.example.net","192.0.2.9"));
+  expect(link.hostname).toBe("192.0.2.9");
+  expect(link.searchParams.get("host")).toBe("edge.example.net");
+  expect(link.searchParams.get("sni")).toBe("edge.example.net");
+});

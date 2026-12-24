@@ -18,11 +18,12 @@ export class Ledger {
     const reason=await this.db.prepare(`SELECT CASE
       WHEN m.blocked!=0 THEN 'blocked'
       WHEN m.expires_at<=unixepoch() THEN 'expired'
-      WHEN m.plan_id='trial' AND EXISTS(SELECT 1 FROM vpn_leases a WHERE a.uuid=m.uuid AND a.spent IS NULL AND a.deadline>unixepoch() AND a.ip<>?) THEN 'ip_mismatch'
-      WHEN m.plan_id='trial' AND q.used>=30000000000 THEN 'quota_exhausted'
-      WHEN (SELECT count(*) FROM vpn_leases WHERE uuid=m.uuid AND spent IS NULL AND deadline>unixepoch())>=64 THEN 'connection_limit'
+      WHEN m.ip_limit>0 AND (SELECT count(DISTINCT a.ip) FROM vpn_leases a
+        WHERE a.uuid=m.uuid AND a.spent IS NULL AND a.deadline>unixepoch() AND a.ip<>?)>=m.ip_limit THEN 'ip_mismatch'
+      WHEN m.quota_bytes>0 AND q.used>=m.quota_bytes THEN 'quota_exhausted'
+      WHEN (SELECT count(*) FROM vpn_leases WHERE uuid=m.uuid AND spent IS NULL AND deadline>unixepoch())>=m.connection_limit THEN 'connection_limit'
       ELSE 'state_changed' END AS reason
-      FROM portal_managed m LEFT JOIN vpn_meter q ON m.uuid=q.uuid AND m.quota_epoch=q.epoch
+      FROM vpn_access m LEFT JOIN vpn_meter q ON m.uuid=q.uuid AND m.quota_epoch=q.epoch
       WHERE m.uuid=?`).bind(this.ip,this.uuid).first<string>("reason");
     return reason??"unknown_account";
   }
@@ -31,12 +32,14 @@ export class Ledger {
     const batch=previous?[this.settle(previous.l,previous.u)]:[];
     batch.push(this.db.prepare(`INSERT INTO vpn_leases(id,uuid,epoch,revision,ip,deadline,budget)
       SELECT ?,m.uuid,m.quota_epoch,m.revision,?,min(unixepoch()+30,m.expires_at),
-        CASE WHEN m.plan_id='trial' THEN min(4194304,30000000000-coalesce(q.used,0)) ELSE 16777216 END
-      FROM portal_managed m LEFT JOIN vpn_meter q ON m.uuid=q.uuid AND m.quota_epoch=q.epoch
+        CASE WHEN m.quota_bytes>0 THEN min(4194304,m.quota_bytes-coalesce(q.used,0)) ELSE 16777216 END
+      FROM vpn_access m LEFT JOIN vpn_meter q ON m.uuid=q.uuid AND m.quota_epoch=q.epoch
       WHERE m.uuid=? AND m.blocked=0 AND m.expires_at>unixepoch()
-      AND (m.plan_id!='trial' OR (NOT EXISTS(SELECT 1 FROM vpn_leases a WHERE a.uuid=m.uuid AND a.spent IS NULL AND a.deadline>unixepoch() AND a.ip<>?) AND coalesce(q.used,0)<30000000000))
+      AND NOT (m.ip_limit>0 AND (SELECT count(DISTINCT a.ip) FROM vpn_leases a
+        WHERE a.uuid=m.uuid AND a.spent IS NULL AND a.deadline>unixepoch() AND a.ip<>?)>=m.ip_limit)
+      AND (m.quota_bytes=0 OR coalesce(q.used,0)<m.quota_bytes)
       AND (? IS NULL OR EXISTS(SELECT 1 FROM vpn_leases WHERE id=? AND revision=m.revision AND uuid=m.uuid AND deadline>unixepoch() AND spent IS NOT NULL AND successor IS NULL))
-      AND (SELECT count(*) FROM vpn_leases WHERE uuid=m.uuid AND spent IS NULL AND deadline>unixepoch())<64
+      AND (SELECT count(*) FROM vpn_leases WHERE uuid=m.uuid AND spent IS NULL AND deadline>unixepoch())<m.connection_limit
       RETURNING deadline,budget`).bind(id,this.ip,this.uuid,this.ip,previous?.l.id??null,previous?.l.id??null));
     batch.push(this.db.prepare("UPDATE vpn_meter SET ip=? WHERE uuid=? AND EXISTS(SELECT 1 FROM vpn_leases WHERE uuid=? AND ip=? AND spent IS NULL AND deadline>unixepoch())").bind(this.ip,this.uuid,this.uuid,this.ip));
     if(previous)batch.push(this.db.prepare("UPDATE vpn_leases SET successor=? WHERE id=? AND successor IS NULL AND EXISTS(SELECT 1 FROM vpn_leases WHERE id=?)").bind(id,previous.l.id,id));

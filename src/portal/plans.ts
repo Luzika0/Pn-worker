@@ -7,8 +7,8 @@ export type Plan = typeof PLANS[number];
 export function getPlan(id: unknown): Plan | undefined { return PLANS.find(p => p.id === id); }
 export const VPN_ADDRESS = "104.18.36.89";
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export function vlessLink(uuid: string, host: string): string {
+export function vlessLink(uuid: string, host: string, address = VPN_ADDRESS): string {
   if (!UUID.test(uuid) || !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(host)) throw new Error("invalid VPN configuration");
   const query = new URLSearchParams({encryption:"none",security:"tls",sni:host,type:"ws",host,path:"/ws"});
-  return "vless://" + uuid.toLowerCase() + "@" + VPN_ADDRESS + ":443?" + query.toString() + "#PN-CAM";
+  return "vless://" + uuid.toLowerCase() + "@" + address + ":443?" + query.toString() + "#PN-CAM";
 }

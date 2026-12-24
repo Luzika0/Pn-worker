@@ -55,3 +55,30 @@ assert.equal(sql.prepare("SELECT ip FROM vpn_meter WHERE uuid='id' AND epoch=3")
 await b.release(handoff,{uploadedBytes:0,downloadedBytes:0});
 console.log("Managed admission, active-IP handoff, concurrent same-IP sessions, exact quota, duplicate release, upgrade, suspension and expiry passed");
 
+
+sql.exec(readFileSync('upgrade-accounts.sql','utf8'));
+sql.exec("INSERT INTO vpn_manual(uuid,name,created_at,connection_limit,ip_limit,validity_days,quota_bytes) VALUES('manual','Sample',unixepoch(),4,3,7,100000000)");
+const clients=[1,2,3,4].map(n=>new Ledger(db,"manual","192.0.2."+n,"s"+n));
+assert.equal(sql.prepare("SELECT first_used FROM vpn_manual").get().first_used,null);
+const one=await clients[0].issue(),two=await clients[1].issue(),three=await clients[2].issue();
+assert.ok(sql.prepare("SELECT first_used FROM vpn_manual").get().first_used>0);
+await assert.rejects(clients[3].issue(),/ip_mismatch/);
+const another=await clients[0].issue();
+await assert.rejects(clients[0].issue(),/connection_limit/);
+await clients[0].release(one,usage);
+await assert.rejects(clients[3].issue(),/ip_mismatch/);
+await clients[0].release(another,usage);
+const four=await clients[3].issue();
+sql.exec("UPDATE vpn_manual SET revision=revision+1");
+await assert.rejects(clients[3].renew(four,usage),/state_changed/);
+await clients[1].release(two,usage);
+await clients[2].release(three,usage);
+sql.exec("UPDATE vpn_manual SET quota_bytes=40");
+await assert.rejects(clients[0].issue(),/quota_exhausted/);
+sql.exec("UPDATE vpn_manual SET quota_bytes=0,first_used=unixepoch()-8*86400");
+await assert.rejects(clients[0].issue(),/expired/);
+sql.exec("UPDATE vpn_manual SET validity_days=0,blocked=1");
+await assert.rejects(clients[0].issue(),/blocked/);
+sql.exec("UPDATE vpn_manual SET deleted_at=unixepoch()");
+await assert.rejects(clients[0].issue(),/unknown_account/);
+console.log("Manual account, IP limit, handoff, connection limit, revocation, quota, expiry and removal passed");

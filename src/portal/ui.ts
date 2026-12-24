@@ -40,21 +40,6 @@ boot();
   return new Response(html,{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; form-action "+(logout==="/logout"?"https://checkout-sandbox.payway.com.kh https://checkout.payway.com.kh":"'self'")+"; frame-ancestors 'none'; base-uri 'none'"}});
 }
 
-const adminStyle=`
-:root{--width:1280px;--bg:#f3f6fa;--ink:#152741;--paper:white;--muted:#54657d;--line:#dae2eb;--accent:#2856cf;--on:white;--radius:14px}
-.login{border-top:4px solid var(--accent);box-shadow:0 18px 48px #1430560c}
-nav{display:flex;gap:6px;margin:24px 0 0}nav button[aria-selected=false]{background:none;color:var(--muted)}
-.tablewrap{overflow:auto;margin:18px -12px 0}table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}
-th,td{padding:14px 12px;border-bottom:1px solid var(--line);vertical-align:middle}
-th{background:#f4f7fb;font-size:12px;color:#50647c;white-space:nowrap}
-td{max-width:260px;overflow-wrap:anywhere}td:first-child{font-weight:650}td:last-child{min-width:155px}td div{font-weight:400}
-td button,td select{padding:6px 9px;font-size:13px;min-height:34px;margin:3px 0}td select{max-width:170px}
-tr:hover{background:#f8fbff}.danger{color:#b12336;background:#ffeff2}
-.formgrid{display:grid;gap:14px;grid-template-columns:2fr repeat(3,1fr) auto;align-items:end}
-summary{cursor:pointer;font-weight:650;color:var(--accent)}#search{max-width:340px}
-#admin .grid .panel:first-child{background:#18325a;color:white}#admin .grid .panel:first-child .sub{color:#c7dcff}
-@media(max-width:850px){.formgrid{grid-template-columns:1fr 1fr}#admin .grid{grid-template-columns:repeat(3,1fr);gap:6px}#admin .grid .panel{padding:12px}.sub{font-size:10px;letter-spacing:0}.stat{font-size:24px}}
-`;
 const customerStyle=`
 :root{--width:940px;--bg:#f5f6ee;--paper:#fff;--ink:#103e36;--muted:#536c64;--line:#dce4da;--accent:#096852;--on:#fff;--radius:22px}
 .login{text-align:center;max-width:480px;overflow:hidden;margin-top:5vh}
@@ -81,87 +66,6 @@ function signedOut(error){
   hide("loading");hide("logout");show("signin");
   if(error.status!==401)notice(error.message);
 }
-`;
-
-export function adminPage(){
-  return page("Operations",adminStyle,`
-<section id="signin" class="panel login" hidden><p class="sub">Operations</p><h1>Admin sign in</h1><p class="muted">Manage PN-CAM members and VPN accounts.</p><form id="adminForm"><label for="username">Username</label><input id="username" autocomplete="username" required maxlength="128"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required maxlength="1024"><p><button class="wide">Sign in</button></p></form></section>
-<section id="admin" hidden>
-<div class="row space"><h1>Network overview</h1><button id="reload" class="secondary">Refresh</button></div>
-<div class="grid">
-<div class="panel"><div class="sub">Members</div><div class="stat" id="countMembers">—</div></div>
-<div class="panel"><div class="sub">Live IPs</div><div class="stat" id="ips">—</div></div>
-<div class="panel"><div class="sub">Connections</div><div class="stat" id="connections">—</div></div>
-</div>
-<nav><button id="peopleTab" aria-selected="true">Members</button><button id="vpnTab" aria-selected="false">VPN accounts</button></nav>
-<section id="people" class="panel">
-<div class="row space"><h2>Telegram members</h2><input type="search" aria-label="Find member" placeholder="Search name, Telegram ID or UUID" id="search"></div>
-<small>Live IPs are counted per member and refresh every 5 seconds.</small>
-<div class="tablewrap"><table><thead><tr><th>Member</th><th>Telegram ID</th><th>Live public IPs · connections</th><th>Linked VPN</th><th>Plan</th><th>Actions</th></tr></thead><tbody id="members"></tbody></table></div><p id="empty" hidden>No matching members.</p></section>
-<section id="vpn" hidden>
-<details class="panel"><summary>Create VPN account</summary><form id="createAccount" class="formgrid"><div><label for="accountName">Name</label><input id="accountName" maxlength="64" required></div><div><label for="deviceLimit">Connections</label><input id="deviceLimit" type="number" min="1" max="1024" value="1" required></div><div><label for="validity">Validity days</label><input id="validity" type="number" min="1" max="36500" value="30" required></div><div><label for="quota">Quota GB (0 unlimited)</label><input id="quota" type="number" min="0" max="1000000" value="0" step=".1" required></div><button>Create account</button></form></details>
-<section class="panel"><h2>Container accounts</h2><span id="countEnabled"></span> enabled out of <span id="countAccounts"></span>
-<div class="tablewrap"><table><thead><tr><th>Name / UUID</th><th>Connections</th><th>Expiry</th><th>Usage</th><th>Status</th><th>Actions</th></tr></thead><tbody id="accounts"></tbody></table></div></section></section></section>`,adminScript,"/admin/logout");
-}
-
-const adminScript=`
-let localManaged=false,accounts=[],members=[],plans=[];
-async function boot(){
-  try{await api("/admin/me");hide("loading");hide("signin");show("admin");show("logout");await loadAdmin()}
-  catch(e){hide("admin");signedOut(e)}
-}
-function tab(people){
-  $("vpn").hidden=people;$("people").hidden=!people;
-  $("peopleTab").setAttribute("aria-selected",String(people));
-  $("vpnTab").setAttribute("aria-selected",String(!people));
-}
-$("peopleTab").onclick=()=>tab(true);
-$("vpnTab").onclick=()=>tab(false);
-function filterMembers(){
-  const term=$("search").value.trim().toLowerCase();
-  let count=0;
-  for(const [i,row] of Array.from($("members").rows).entries()){
-    const m=members[i];
-    row.hidden=![m.display_name,m.telegram_sub,m.vpn_uuid].some(v=>String(v||"").toLowerCase().includes(term));
-    if(!row.hidden)count++;
-  }
-  $("empty").hidden=count>0;
-}
-$("search").oninput=filterMembers;
-function td(row,text){const x=element("td",text);row.append(x);return x}
-$("adminForm").onsubmit=async e=>{e.preventDefault();notice("");try{await api("/login/admin","POST",{username:$("username").value,password:$("password").value});$("password").value="";await boot()}catch(err){notice(err.message)}};
-async function loadAdmin(){notice("");const outcomes=await Promise.allSettled([api("/admin/members"),api("/admin/accounts")]);if(outcomes[0].status==="fulfilled"){localManaged=outcomes[0].value.managed;members=outcomes[0].value.members;plans=outcomes[0].value.plans}else{members=[];plans=[];notice(outcomes[0].reason.message)}if(outcomes[1].status==="fulfilled"){accounts=outcomes[1].value.accounts}else{accounts=[];notice(outcomes[1].reason.message)}$("countMembers").textContent=String(members.length);$("countAccounts").textContent=outcomes[1].status==="fulfilled"?String(accounts.length):"—";$("countEnabled").textContent=outcomes[1].status==="fulfilled"?String(accounts.filter(a=>a.enabled).length):"—";renderAdmin();filterMembers();void refreshLive()}
-let refreshingLive=false;
-async function refreshLive(){
-  if(refreshingLive || document.hidden || $("admin").hidden)return;
-  refreshingLive=true;
-  const cells=()=>document.querySelectorAll("[data-live-member]");
-  try{
-    const {live}=await api("/admin/live");
-    $("ips").textContent=String(live.length);
-    $("connections").textContent=String(live.reduce((n,item)=>n+item.connections,0));
-    const groups=new Map();
-    for(const entry of live){
-      if(!groups.has(entry.telegram_sub))groups.set(entry.telegram_sub,[]);
-      groups.get(entry.telegram_sub).push(entry);
-    }
-    for(const cell of cells()){
-      const rows=groups.get(cell.dataset.liveMember)||[];
-      const total=rows.reduce((sum,item)=>sum+item.connections,0);
-      cell.textContent=rows.length+(rows.length===1?" IP · ":" IPs · ")+total+(total===1?" connection":" connections");
-      for(const item of rows)cell.append(element("div",item.ip+" × "+item.connections));
-    }
-  }catch(e){
-    $("ips").textContent=$("connections").textContent="—";
-    if(e.status===401||e.status===403){hide("admin");signedOut(e)}
-    for(const cell of cells())cell.textContent="Unavailable";
-  }finally{refreshingLive=false}
-}
-setInterval(refreshLive,5000);
-document.addEventListener("visibilitychange",refreshLive);
-function renderAdmin(){const tbody=$("accounts"),mt=$("members");tbody.replaceChildren();mt.replaceChildren();for(const a of accounts){const row=element("tr");const label=td(row,a.name);label.append(element("div",a.uuid,"muted small"));td(row,a.deviceLimit);td(row,a.expiresAt?date(a.expiresAt):a.validityDays?"Starts on first use":"No expiry");td(row,((a.usedBytes||0)/1e9).toFixed(2)+" GB");td(row,a.enabled?"Enabled":"Disabled");const action=td(row,"");if(members.some(m=>m.revision!==null&&m.revision!==undefined&&m.vpn_uuid===a.uuid)){action.textContent="Managed via members";tbody.append(row);continue}action.append(button(a.enabled?"Disable":"Enable",async()=>{await api("/admin/accounts/"+a.uuid,"PATCH",{enabled:!a.enabled});await loadAdmin()},"secondary")," ",button("Edit",async()=>{const name=prompt("Account name",a.name);if(name===null)return;const days=prompt("Validity days",String(a.validityDays||0));if(days===null)return;const limit=prompt("Simultaneous connections",String(a.deviceLimit));if(limit===null)return;const restart=confirm("Restart validity countdown now?");await api("/admin/accounts/"+a.uuid,"PATCH",{name,validityDays:Number(days),deviceLimit:Number(limit),restartValidity:restart});await loadAdmin()},"secondary")," ",button("Delete",async()=>{if(!confirm("Delete this VPN account and disconnect its sessions?"))return;await api("/admin/accounts/"+a.uuid,"DELETE");await loadAdmin()},"danger"));tbody.append(row)}
-for(const m of members){const row=element("tr");td(row,m.display_name);td(row,m.telegram_sub);const liveCell=td(row,"—");if(m.revision!==null&&m.revision!==undefined){liveCell.dataset.liveMember=m.telegram_sub;td(row,m.vpn_uuid);td(row,m.plan_id+" · "+date(new Date(m.expires_at*1000).toISOString()));const action=td(row,localManaged?"Managed":m.synced_revision===m.revision?"Synced":"Pending sync");action.append(" ",button(m.blocked?"Resume":"Suspend",async()=>{if(!confirm(m.blocked?"Resume this member?":"Suspend this member?"))return;await api("/admin/members/"+m.telegram_sub+"/suspension","POST",{blocked:!m.blocked});await loadAdmin()},"secondary"));mt.append(row);continue}const select=element("select");select.append(element("option","Select VPN account"));select.firstChild.value="";for(const a of accounts){const option=element("option",a.name+" · "+a.uuid.slice(0,8));option.value=a.uuid;select.append(option)}select.value=m.vpn_uuid||"";td(row,"").append(select);const pick=element("select");for(const p of plans){const o=element("option",p.label);o.value=p.id;pick.append(o)}pick.value=m.plan_id||"14d";td(row,"").append(pick);td(row,"").append(button("Link",async()=>{if(!select.value)throw Error("Select an account");if(!confirm("Link this Telegram user to the selected VPN account?"))return;await api("/admin/members/"+m.telegram_sub+"/link","POST",{uuid:select.value,planId:pick.value});await loadAdmin()},"secondary"));mt.append(row)}}
-$("reload").onclick=loadAdmin;$("createAccount").onsubmit=async e=>{e.preventDefault();try{await api("/admin/accounts","POST",{name:$("accountName").value,deviceLimit:Number($("deviceLimit").value),validityDays:Number($("validity").value),bandwidthLimitGb:Number($("quota").value)});$("accountName").value="";await loadAdmin()}catch(err){notice(err.message)}};
 `;
 
 const motif=`<svg viewBox="0 0 400 400" fill="none" stroke="#acf698" aria-hidden="true">${Array.from({length:22},(_,i)=>'<ellipse cx="200" cy="200" rx="175" ry="83" transform="rotate('+i*7+' 200 200)"/>').join("")}</svg>`;
