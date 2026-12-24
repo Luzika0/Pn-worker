@@ -16,8 +16,8 @@ function gatewayErrorDetail(error: unknown): string {
     if (!(error instanceof Error)) return typeof error;
     const message = error.message
         .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "[uuid]")
-        .replace(/\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b/g, "[ip]")
-        .replace(/https?:\\/\\/[^\\s"'\`]+/gi, "[url]")
+        .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "[ip]")
+        .replace(/https?:\/\/\S+/gi, "[url]")
         .slice(0, 160);
     return message ? error.name + ": " + message : error.name;
 }
