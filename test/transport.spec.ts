@@ -53,8 +53,12 @@ it("forwards UDP over a private socket with a separate service credential and se
   container.accept();
   let spent=-1;
   const db={
-    prepare(){return {bind(total:number){return {run(){spent=total;}};}};},
-    async batch(){return [{results:[{deadline:Math.floor(Date.now()/1000)+30,budget:4194304}]}];}
+    prepare(query:string){return {bind(...values:unknown[]){return {run(){
+      if(query.startsWith("UPDATE vpn_leases SET spent"))spent=Number(values[0]);
+      if(query.startsWith("INSERT INTO vpn_leases"))return {results:[{deadline:Math.floor(Date.now()/1000)+30,budget:4194304}]};
+      return {results:[]};
+    }};}};},
+    async batch(statements:{run():unknown}[]){return statements.map(statement=>statement.run());}
   } as unknown as D1Database;
   const frames:number[][]=[];
   container.addEventListener("message",e=>{
