@@ -1,0 +1,216 @@
+import { randomHex, sha256, sameSecret, cookieValue, secureCookie, pkce } from "./crypto";
+import { exchangeTelegram, telegramAuthUrl } from "./telegram";
+import { PLANS, getPlan, UUID, vlessLink } from "./plans";
+import { accountPatch, ContainerApi } from "./container";
+import { checkPayment, purchaseForm } from "./payway";
+import { portalPage } from "./ui";
+import { hybridGatewayReady } from "../vless/hybrid";
+
+export interface PortalEnv {
+  PORTAL_DB?:D1Database;
+  PORTAL_ORIGIN?:string;
+  PORTAL_ADMIN_USERNAME?:string;
+  PORTAL_ADMIN_PASSWORD?:string;
+  TELEGRAM_CLIENT_ID?:string;
+  TELEGRAM_CLIENT_SECRET?:string;
+  CONTAINER_ORIGIN?:string;
+  CONTAINER_ADMIN_PASSWORD?:string;
+  PAYWAY_MODE?:string;
+  PAYWAY_MERCHANT_ID?:string;
+  PAYWAY_API_KEY?:string;
+}
+type Session={role:"admin"|"user";subject:string};
+type Member={telegram_sub:string;display_name:string;vpn_uuid:string|null;plan_id:string|null;created_at:number};
+type Order={id:string;callback_hash:string;telegram_sub:string;plan_id:string;amount_cents:number;state:"pending"|"paid_sandbox";created_at:number;checked_at:number;paid_at:number|null};
+class HttpError extends Error { constructor(public status:number,message:string){super(message);} }
+const SESSION="__Host-pn_session", OIDC="__Host-pn_oidc";
+const now=()=>Math.floor(Date.now()/1000);
+const json=(data:unknown,status=200,extra?:HeadersInit)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",...extra}});
+const redirect=(to:string,cookie?:string)=>new Response(null,{status:303,headers:{Location:to,"Cache-Control":"no-store",...(cookie?{"Set-Cookie":cookie}:{})}});
+export function hasRole(session:Session|null,role:"admin"|"user"):boolean {return session?.role===role;}
+function requireRole(session:Session|null,role:"admin"|"user"):Session{if(!session)throw new HttpError(401,"Sign in first");if(!hasRole(session,role))throw new HttpError(403,"Forbidden");return session;}
+function origin(env:PortalEnv):string{
+  if(!env.PORTAL_ORIGIN)throw new HttpError(503,"Portal origin not configured");
+  const u=new URL(env.PORTAL_ORIGIN);
+  if(u.protocol!=="https:"||u.username||u.password||u.pathname!=="/"||u.search||u.hash)throw new HttpError(503,"Invalid portal origin");
+  return u.origin;
+}
+function backend(env:PortalEnv):ContainerApi{
+  if(!env.CONTAINER_ORIGIN||!env.CONTAINER_ADMIN_PASSWORD)throw new HttpError(503,"Container backend not configured");
+  if(new URL(env.CONTAINER_ORIGIN).origin===origin(env))throw new HttpError(503,"Container backend must be separate");
+  return new ContainerApi({origin:env.CONTAINER_ORIGIN,password:env.CONTAINER_ADMIN_PASSWORD});
+}
+async function readBody(request:Request):Promise<Record<string,unknown>>{
+  if(!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))throw new HttpError(415,"JSON required");
+  const reader=request.body?.getReader();if(!reader)throw new HttpError(400,"Missing body");
+  const chunks:Uint8Array[]=[];let length=0;
+  try{
+    for(;;){const {value,done}=await reader.read();if(done)break;if(!value)continue;length+=value.byteLength;if(length>16384){await reader.cancel();throw new HttpError(413,"Body too large");}chunks.push(value);}
+    const data=new Uint8Array(length);let offset=0;for(const x of chunks){data.set(x,offset);offset+=x.length;}
+    const value:unknown=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(data));
+    if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("invalid");
+    return value as Record<string,unknown>;
+  }catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400,"Invalid JSON");}finally{reader.releaseLock();}
+}
+async function sessionOf(db:D1Database,r:Request):Promise<Session|null>{
+  const token=cookieValue(r,SESSION);if(!/^[0-9a-f]{64}$/.test(token))return null;
+  return db.prepare("SELECT role,subject FROM portal_sessions WHERE token_hash=? AND expires_at>?").bind(await sha256(token),now()).first<Session>();
+}
+async function makeSession(db:D1Database,role:"admin"|"user",subject:string,r:Request):Promise<string>{
+  const old=cookieValue(r,SESSION);
+  const token=randomHex(),hash=await sha256(token),expiry=now()+28800;
+  const statements=[db.prepare("DELETE FROM portal_sessions WHERE expires_at<=?").bind(now()),db.prepare("INSERT INTO portal_sessions(token_hash,role,subject,expires_at) VALUES(?,?,?,?)").bind(hash,role,subject,expiry)];
+  if(/^[0-9a-f]{64}$/.test(old))statements.unshift(db.prepare("DELETE FROM portal_sessions WHERE token_hash=?").bind(await sha256(old)));
+  await db.batch(statements);
+  return secureCookie(SESSION,token,28800);
+}
+async function rate(db:D1Database,key:string,limit:number,window:number):Promise<void>{
+  const bucket=Math.floor(now()/window);
+  const row=await db.prepare("INSERT INTO portal_login_limits(key,bucket,attempts) VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN bucket=excluded.bucket THEN attempts+1 ELSE 1 END,bucket=excluded.bucket RETURNING attempts").bind(key,bucket).first<{attempts:number}>();
+  if(!row||row.attempts>limit)throw new HttpError(429,"Too many requests. Try again later.");
+}
+function paymentEnabled(env:PortalEnv):boolean{
+  return env.PAYWAY_MODE==="sandbox"&&!!env.PAYWAY_MERCHANT_ID&&!!env.PAYWAY_API_KEY;
+}
+async function checkOrder(db:D1Database,env:PortalEnv,id:string,subject?:string):Promise<{id:string;state:string}>{
+  if(!/^[a-f0-9]{20}$/.test(id))throw new HttpError(404,"Order not found");
+  const order=await db.prepare("SELECT * FROM portal_orders WHERE id=?").bind(id).first<Order>();
+  if(!order||(subject!==undefined&&order.telegram_sub!==subject))throw new HttpError(404,"Order not found");
+  if(order.state==="paid_sandbox")return {id,state:order.state};
+  if(!paymentEnabled(env))throw new HttpError(503,"Sandbox payment is not configured");
+  const t=now();
+  const claimed=await db.prepare("UPDATE portal_orders SET checked_at=? WHERE id=? AND state='pending' AND checked_at<=? RETURNING id").bind(t,id,t-15).first<{id:string}>();
+  if(!claimed)return {id,state:"pending"};
+  // The callback body is never treated as proof of payment.
+  if(await checkPayment(env.PAYWAY_MERCHANT_ID!,env.PAYWAY_API_KEY!,id,order.amount_cents)){
+    await db.prepare("UPDATE portal_orders SET state='paid_sandbox',paid_at=? WHERE id=? AND state='pending'").bind(t,id).run();
+    return {id,state:"paid_sandbox"};
+  }
+  return {id,state:"pending"};
+}
+async function profile(db:D1Database,env:PortalEnv,s:Session){
+  const member=await db.prepare("SELECT * FROM portal_members WHERE telegram_sub=?").bind(s.subject).first<Member>();
+  if(!member)throw new HttpError(401,"Member not found");
+  let expiry:string|null=null,status="No subscription",link:string|null=null;
+  if(member.vpn_uuid){
+    try{
+      const account=(await backend(env).accounts()).find(a=>a.uuid.toLowerCase()===member.vpn_uuid!.toLowerCase());
+      if(account){
+        expiry=account.expiresAt??null;
+        const valid=!expiry||Number.isFinite(Date.parse(expiry))&&Date.parse(expiry)>Date.now();
+        const quota=account.bandwidthLimitBytes??0, used=account.usedBytes??0;
+        const active=account.enabled&&valid&&(!quota||used<quota);
+        status=!account.enabled?"Disabled":!valid?"Expired":!active?"Quota reached":!expiry&&account.validityDays?"Starts on first use":"Active";
+        if(active&&hybridGatewayReady())link=vlessLink(account.uuid,new URL(origin(env)).hostname);
+      }else status="Account unavailable";
+    }catch{status="VPN backend unavailable";}
+  }
+  const orders=await db.prepare("SELECT id,plan_id,amount_cents,state,created_at FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10").bind(s.subject).all();
+  return {role:"user",name:member.display_name,plan:getPlan(member.plan_id)?.label??null,expiresAt:expiry,status,vless:link,orders:orders.results,plans:PLANS,paymentsEnabled:paymentEnabled(env)};
+}
+export async function handlePortal(request:Request,env:PortalEnv):Promise<Response>{
+  const url=new URL(request.url),path=url.pathname,method=request.method;
+  try{
+    if((path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/")&&method==="GET")return portalPage(path.startsWith("/admin")?"admin":"user");
+    if(path==="/api/portal/plans"&&method==="GET")return json({plans:PLANS,paymentsEnabled:paymentEnabled(env)});
+    const db=env.PORTAL_DB;
+    if(!db)throw new HttpError(503,"Portal database is not configured");
+    const base=origin(env);
+    if(url.origin!==base)throw new HttpError(403,"Use the configured portal domain");
+    const callback=path.match(/^\/api\/portal\/payway\/notify\/([a-f0-9]{20})\/([a-f0-9]{48})$/);
+    if(callback&&method==="POST"){
+      if(!paymentEnabled(env))throw new HttpError(404,"Not found");
+      const order=await db.prepare("SELECT callback_hash FROM portal_orders WHERE id=?").bind(callback[1]).first<{callback_hash:string}>();
+      if(!order||!await sameSecret(order.callback_hash,await sha256(callback[2])))throw new HttpError(404,"Not found");
+      const data=await readBody(request);
+      if(data.tran_id!==callback[1])throw new HttpError(400,"Invalid transaction");
+      await checkOrder(db,env,callback[1]);
+      return json({ok:true});
+    }
+    if(method!=="GET"&&request.headers.get("Origin")!==base)throw new HttpError(403,"Invalid request origin");
+    if(path==="/api/portal/login/admin"&&method==="POST"){
+      if(!env.PORTAL_ADMIN_USERNAME||!env.PORTAL_ADMIN_PASSWORD||env.PORTAL_ADMIN_PASSWORD.length<12)throw new HttpError(503,"Administrator credentials not configured");
+      const ip=request.headers.get("CF-Connecting-IP")??"unknown";
+      await rate(db,"admin:"+await sha256(ip),8,600);
+      const body=await readBody(request);
+      const username=typeof body.username==="string"?body.username:"",password=typeof body.password==="string"?body.password:"";
+      if(username.length>128||password.length>1024)throw new HttpError(401,"Invalid credentials");
+      const [userOk,passwordOk]=await Promise.all([sameSecret(username,env.PORTAL_ADMIN_USERNAME),sameSecret(password,env.PORTAL_ADMIN_PASSWORD)]);
+      if(!userOk||!passwordOk)throw new HttpError(401,"Invalid credentials");
+      return json({role:"admin"},200,{"Set-Cookie":await makeSession(db,"admin","administrator",request)});
+    }
+    if(path==="/api/portal/login/telegram"&&method==="GET"){
+      if(!env.TELEGRAM_CLIENT_ID||!env.TELEGRAM_CLIENT_SECRET)throw new HttpError(503,"Telegram login not configured");
+      await rate(db,"oidc:"+await sha256(request.headers.get("CF-Connecting-IP")??"unknown"),12,600);
+      const state=randomHex(),verifier=randomHex();
+      await db.batch([db.prepare("DELETE FROM portal_oidc WHERE expires_at<=?").bind(now()),db.prepare("INSERT INTO portal_oidc(state_hash,verifier,expires_at) VALUES(?,?,?)").bind(await sha256(state),verifier,now()+600)]);
+      return redirect(telegramAuthUrl(env.TELEGRAM_CLIENT_ID,base+"/api/portal/login/telegram/callback",state,await pkce(verifier)),secureCookie(OIDC,state,600));
+    }
+    if(path==="/api/portal/login/telegram/callback"&&method==="GET"){
+      const state=url.searchParams.get("state")??"",code=url.searchParams.get("code")??"";
+      if(!/^[a-f0-9]{64}$/.test(state)||!code||code.length>2048||!await sameSecret(state,cookieValue(request,OIDC))||!env.TELEGRAM_CLIENT_ID||!env.TELEGRAM_CLIENT_SECRET)throw new HttpError(400,"Invalid Telegram sign-in");
+      const stored=await db.prepare("DELETE FROM portal_oidc WHERE state_hash=? AND expires_at>? RETURNING verifier").bind(await sha256(state),now()).first<{verifier:string}>();
+      if(!stored)throw new HttpError(400,"Expired Telegram sign-in");
+      const identity=await exchangeTelegram(code,stored.verifier,env.TELEGRAM_CLIENT_ID,env.TELEGRAM_CLIENT_SECRET,base+"/api/portal/login/telegram/callback");
+      await db.prepare("INSERT INTO portal_members(telegram_sub,display_name,created_at) VALUES(?,?,?) ON CONFLICT(telegram_sub) DO UPDATE SET display_name=excluded.display_name").bind(identity.sub,identity.name,now()).run();
+      const headers=new Headers({Location:"/portal","Cache-Control":"no-store"});
+      headers.append("Set-Cookie",await makeSession(db,"user",identity.sub,request));
+      headers.append("Set-Cookie",secureCookie(OIDC,"",0));
+      return new Response(null,{status:303,headers});
+    }
+    const s=await sessionOf(db,request);
+    if(path==="/api/portal/logout"&&method==="POST"){
+      const token=cookieValue(request,SESSION);
+      if(/^[a-f0-9]{64}$/.test(token))await db.prepare("DELETE FROM portal_sessions WHERE token_hash=?").bind(await sha256(token)).run();
+      return json({ok:true},200,{"Set-Cookie":secureCookie(SESSION,"",0)});
+    }
+    if(path==="/api/portal/me"&&method==="GET"){
+      if(!s)throw new HttpError(401,"Sign in first");
+      return s.role==="admin"?json({role:"admin"}):json(await profile(db,env,s));
+    }
+    if(path==="/api/portal/orders"&&method==="POST"){
+      const user=requireRole(s,"user");
+      if(!paymentEnabled(env))throw new HttpError(503,"PayWay sandbox is not configured");
+      await rate(db,"order:"+user.subject,5,600);
+      const b=await readBody(request),plan=getPlan(b.planId);
+      if(!plan)throw new HttpError(400,"Invalid plan");
+      const id=randomHex(10),callbackKey=randomHex(24);
+      await db.prepare("INSERT INTO portal_orders(id,telegram_sub,plan_id,amount_cents,created_at,callback_hash) VALUES(?,?,?,?,?,?)").bind(id,user.subject,plan.id,plan.cents,now(),await sha256(callbackKey)).run();
+      return json({id,...await purchaseForm(env.PAYWAY_MERCHANT_ID!,env.PAYWAY_API_KEY!,id,plan,base,callbackKey)},201);
+    }
+    const orderPath=path.match(/^\/api\/portal\/orders\/([a-f0-9]{20})\/check$/);
+    if(orderPath&&method==="POST"){const user=requireRole(s,"user");return json(await checkOrder(db,env,orderPath[1],user.subject));}
+    if(path.startsWith("/api/portal/admin/")){
+      requireRole(s,"admin");
+      if(path==="/api/portal/admin/members"&&method==="GET"){
+        const members=await db.prepare("SELECT telegram_sub,display_name,vpn_uuid,plan_id,created_at FROM portal_members ORDER BY created_at DESC LIMIT 1000").all<Member>();
+        return json({members:members.results,plans:PLANS});
+      }
+      if(path==="/api/portal/admin/accounts"&&method==="GET")return json({accounts:await backend(env).accounts()});
+      if(path==="/api/portal/admin/accounts"&&method==="POST"){
+        const b=await readBody(request);let data;
+        try{data=accountPatch(b,true);}catch{throw new HttpError(400,"Invalid account settings");}
+        return json(await backend(env).create({...data,uuid:crypto.randomUUID()}),201);
+      }
+      const link=path.match(/^\/api\/portal\/admin\/members\/([0-9]{1,32})\/link$/);
+      if(link&&method==="POST"){
+        const b=await readBody(request),plan=getPlan(b.planId),uuid=typeof b.uuid==="string"?b.uuid.toLowerCase():"";
+        if(!plan||!UUID.test(uuid))throw new HttpError(400,"Valid account UUID and plan required");
+        if(!(await backend(env).accounts()).some(a=>a.uuid.toLowerCase()===uuid))throw new HttpError(404,"VPN account not found");
+        const already=await db.prepare("SELECT telegram_sub FROM portal_members WHERE vpn_uuid=? AND telegram_sub<>?").bind(uuid,link[1]).first();
+        if(already)throw new HttpError(409,"VPN account already linked to another member");
+        try{
+          const result=await db.prepare("UPDATE portal_members SET vpn_uuid=?,plan_id=? WHERE telegram_sub=? RETURNING telegram_sub").bind(uuid,plan.id,link[1]).first();
+          if(!result)throw new HttpError(404,"Member not found");
+        }catch(e){if(e instanceof HttpError)throw e;throw new HttpError(409,"Could not link account");}
+        return json({ok:true});
+      }
+      const acct=path.match(/^\/api\/portal\/admin\/accounts\/([0-9a-f-]+)$/i);
+      if(acct&&UUID.test(acct[1])){
+        if(method==="PATCH"){let data;try{data=accountPatch(await readBody(request));}catch{throw new HttpError(400,"Invalid account settings");}return json(await backend(env).patch(acct[1].toLowerCase(),data));}
+        if(method==="DELETE"){const result=await backend(env).remove(acct[1].toLowerCase());await db.prepare("UPDATE portal_members SET vpn_uuid=NULL,plan_id=NULL WHERE vpn_uuid=?").bind(acct[1].toLowerCase()).run();return json(result);}
+      }
+    }
+    throw new HttpError(404,"Not found");
+  }catch(e){return e instanceof HttpError?json({error:e.message},e.status):json({error:"Service unavailable"},503);}
+}

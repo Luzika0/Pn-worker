@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vite-plus/test";
+import { PLANS,vlessLink } from "../src/portal/plans";
+import { approvedPayment,purchaseForm,requestTime } from "../src/portal/payway";
+import { hasRole } from "../src/portal/http";
+import { telegramAuthUrl,verifyTelegramIdToken } from "../src/portal/telegram";
+import { b64url } from "../src/portal/crypto";
+import { ContainerApi,accountPatch } from "../src/portal/container";
+const id="0123456789abcdefabcd",uuid="00000000-0000-4000-8000-000000000001";
+describe("portal roles and plans",()=>{
+  it("only admin sessions can use admin role",()=>{expect(hasRole(null,"admin")).toBe(false);expect(hasRole({role:"user",subject:"1"},"admin")).toBe(false);expect(hasRole({role:"admin",subject:"administrator"},"admin")).toBe(true);expect(hasRole({role:"admin",subject:"administrator"},"user")).toBe(false)});
+  it("uses the requested plans and VLESS address with correct Host and SNI",()=>{expect(PLANS.map(p=>[p.days,p.cents])).toEqual([[14,89],[30,149],[90,399]]);const url=new URL(vlessLink(uuid,"worker.kh-host.site"));expect(url.hostname).toBe("104.18.36.89");expect(url.port).toBe("443");expect(url.searchParams.get("host")).toBe("worker.kh-host.site");expect(url.searchParams.get("sni")).toBe("worker.kh-host.site");expect(url.searchParams.get("path")).toBe("/ws");});
+  it("whitelists admin account settings",()=>{expect(accountPatch({enabled:false,deviceLimit:2,role:"admin",uuid:"fake"})).toEqual({enabled:false,deviceLimit:2});expect(()=>accountPatch({deviceLimit:0})).toThrow();});
+});
+describe("PayWay sandbox",()=>{
+  const valid={status:{code:"00",tran_id:id},data:{payment_status_code:0,payment_status:"APPROVED",payment_currency:"USD",original_amount:0.89,total_amount:"0.89",payment_amount:0.89,refund_amount:0,discount_amount:0}};
+  it("verifies approval, exact price, currency and transaction ID",()=>{expect(approvedPayment(valid,id,89)).toBe(true);for(const patch of [{payment_currency:"KHR"},{payment_amount:0.01},{refund_amount:0.01},{payment_status:"PENDING"},{payment_status_code:1}])expect(approvedPayment({...valid,data:{...valid.data,...patch}},id,89)).toBe(false);expect(approvedPayment(valid,"another",89)).toBe(false);expect(approvedPayment(valid,id,149)).toBe(false);});
+  it("creates a signed checkout using only server plan prices",async()=>{const p=await purchaseForm("merchant","test-key",id,PLANS[0],"https://worker.kh-host.site","a".repeat(48),new Date("2026-12-24T02:00:00Z"));expect(p.action).toContain("checkout-sandbox.payway.com.kh");expect(p.fields.amount).toBe("0.89");expect(p.fields.currency).toBe("USD");expect(p.fields.hash.length).toBe(88);expect(p.fields.req_time).toBe("20261224020000");expect(requestTime(new Date("2026-01-02T03:04:05Z"))).toBe("20260102030405");});
+});
+describe("Telegram OIDC",()=>{
+  it("constructs a PKCE authorization URL",()=>{const u=new URL(telegramAuthUrl("123","https://worker.kh-host.site/callback","state","challenge"));expect(u.origin).toBe("https://oauth.telegram.org");expect(u.searchParams.get("code_challenge_method")).toBe("S256");expect(u.searchParams.get("state")).toBe("state");});
+  it("verifies RSA signature, issuer, audience, expiry and rejects tampering",async()=>{
+    const pair=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"]) as CryptoKeyPair;
+    const key={...await crypto.subtle.exportKey("jwk",pair.publicKey),kid:"test",alg:"RS256"};
+    const t=1800000000,enc=new TextEncoder();
+    const header=b64url(enc.encode(JSON.stringify({alg:"RS256",kid:"test"})));
+    const payload=b64url(enc.encode(JSON.stringify({iss:"https://oauth.telegram.org",aud:"123",sub:"42",name:"Member",iat:t,exp:t+120})));
+    const text=header+"."+payload,signature=b64url(new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5",pair.privateKey,enc.encode(text))));
+    const token=text+"."+signature;
+    expect(await verifyTelegramIdToken(token,"123",[key],t)).toEqual({sub:"42",name:"Member"});
+    await expect(verifyTelegramIdToken(token,"456",[key],t)).rejects.toThrow();
+    await expect(verifyTelegramIdToken(token,"123",[key],t+121)).rejects.toThrow();
+    await expect(verifyTelegramIdToken(header+"."+b64url(enc.encode("{}"))+"."+signature,"123",[key],t)).rejects.toThrow();
+  });
+});
+it("calls only fixed Container API routes and logs out without revealing credentials",async()=>{
+  const paths:string[]=[];
+  const request=(async (url:RequestInfo|URL,init?:RequestInit)=>{const p=new URL(String(url)).pathname;paths.push(p);if(p==="/api/login"){expect(JSON.parse(String(init?.body))).toEqual({password:"secret"});return Response.json({token:"a".repeat(64)});}expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer "+"a".repeat(64));return Response.json(p==="/api/accounts"?{accounts:[{uuid,name:"Member",enabled:true,deviceLimit:1}]}:{ok:true});}) as typeof fetch;
+  const api=new ContainerApi({origin:"https://container.example.com",password:"secret"},request);
+  expect((await api.accounts())[0].uuid).toBe(uuid);expect(paths).toEqual(["/api/login","/api/accounts","/api/logout"]);
+  await expect(api.remove("../bad")).rejects.toThrow();
+});
+
+it("enforces admin route authorization server-side before accessing the Container",async()=>{
+  const {handlePortal}=await import("../src/portal/http");
+  const fakeDb={prepare(sql:string){expect(sql).toContain("portal_sessions");return {bind(){return {async first(){return {role:"user",subject:"42"}}}}}}} as unknown as D1Database;
+  const request=new Request("https://worker.kh-host.site/api/portal/admin/accounts",{method:"DELETE",headers:{Origin:"https://worker.kh-host.site",Cookie:"__Host-pn_session="+"a".repeat(64)}});
+  const r=await handlePortal(request,{PORTAL_DB:fakeDb,PORTAL_ORIGIN:"https://worker.kh-host.site"});
+  expect(r.status).toBe(403);
+});
+it("blocks cross-origin administrator mutations",async()=>{
+  const {handlePortal}=await import("../src/portal/http");
+  const r=await handlePortal(new Request("https://worker.kh-host.site/api/portal/admin/accounts",{method:"POST",headers:{Origin:"https://evil.invalid","Content-Type":"application/json"},body:"{}"}),{PORTAL_DB:{} as D1Database,PORTAL_ORIGIN:"https://worker.kh-host.site"});
+  expect(r.status).toBe(403);
+});
