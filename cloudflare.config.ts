@@ -18,6 +18,7 @@ export default defineConfig({
     observability: { enabled: true, logs: { enabled: true }, traces: { enabled: true, headSamplingRate: 0.05 }, issues: { enabled: true } },
     triggers: [triggers.scheduled({schedule:"*/5 * * * *"})],
     env: {
+      GATEWAY_MODE:bindings.text("disabled"),
       PORTAL_DB: bindings.d1({name:"pn-worker-portal"}),
       PORTAL_ORIGIN:bindings.text("https://worker.kh-host.site"),
       PORTAL_ADMIN_USERNAME:bindings.secret(),

@@ -28,5 +28,4 @@ export async function dispatchHybrid(packet:Uint8Array,handlers:HybridHandlers):
 }
 
 
-// Intentional release gate: do not issue client profiles before live shared-policy tests.
-export function hybridGatewayReady():boolean{return false;}
+export function hybridGatewayReady(mode?:string):boolean{return mode==="managed";}
