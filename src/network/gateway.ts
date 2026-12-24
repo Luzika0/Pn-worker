@@ -72,23 +72,32 @@ async function udp(stub:DurableObjectStub<PnRelay>,ip:string,port:number){
 export async function serve(ws:WebSocket,db:D1Database,ip:string,relay:()=>DurableObjectStub<PnRelay>){
   const client=webChannel(ws);
   const timeout=setTimeout(()=>client.close(),10000);
+  let stage="header";
   try{
     const {route,request:v}=await header(client);
+    stage="admission";
     clearTimeout(timeout);
     const ledger=new Ledger(db,v.uuid,ip,crypto.randomUUID());
     const lease=await ledger.issue();
     let upstream:ByteChannel|undefined,started=false;
     try{
+      stage="destination";
       const host=await destination(v.address,v.port);
       if(lease.expiresAt*1000<=Date.now()||ws.readyState!==1)throw Error("Expired");
+      stage=route==="worker"?"tcp-connect":"udp-connect";
       upstream=route==="worker"?await tcp(host,v.port):await udp(relay(),host,v.port);
       if(lease.expiresAt*1000<=Date.now()||ws.readyState!==1)throw Error("Expired");
+      stage="response";
       if(route==="worker")await client.write(new Uint8Array([0,0]));
       client.prepend(v.payload);
       started=true;
+      stage="relay";
       await relayTcp(client,upstream,lease,ledger);
     }finally{
       if(!started){await upstream?.close();await ledger.release(lease,{uploadedBytes:0,downloadedBytes:0});}
     }
+  }catch(e){
+    console.error("[VPN Gateway]",stage,e instanceof Error?e.name:"Unknown error");
+    throw e;
   }finally{clearTimeout(timeout);client.close();}
 }
