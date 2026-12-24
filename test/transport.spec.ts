@@ -44,6 +44,22 @@ it("settles a replacement reservation even if the peer closes during renewal",as
   expect(released).toBe("new");
 });
 
+it("treats the peer socket close caused by normal disconnect as a clean relay end",async()=>{
+  let rejectPendingRead!:(error:TypeError)=>void;
+  let released=false;
+  const client:ByteChannel={async read(){return null;},async write(){},close(){}};
+  const upstream:ByteChannel={
+    read(){return new Promise<null>((_resolve,reject)=>{rejectPendingRead=reject;});},
+    async write(){},
+    close(){rejectPendingRead?.(new TypeError("This socket has been closed."));}
+  };
+  await expect(relayTcp(client,upstream,{id:"lease",sessionId:"session",generation:1,expiresAt:99,byteBudget:10},{
+    async renew(){throw Error("unexpected renewal");},
+    async release(){released=true;}
+  },{now:()=>1})).resolves.toBeUndefined();
+  expect(released).toBe(true);
+});
+
 import { serve } from "../src/network/gateway";
 it("forwards UDP over a private socket with a separate service credential and settles usage",async()=>{
   const [device,server]=Object.values(new WebSocketPair());
