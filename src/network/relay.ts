@@ -12,6 +12,9 @@ export interface RelayOptions {
   now?:()=>number;
   deadlineMs?:number;
 }
+function isClosedSocket(error: unknown): boolean {
+  return error instanceof TypeError && /socket has been closed/i.test(error.message);
+}
 /**
  * Bounded, fail-closed transport core. Channels are injected so socket and WebSocket
  * adapters can be tested independently. A read is followed by an awaited write:
@@ -40,7 +43,12 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
     await target.write(chunk);
   });
   const pump=async(source:ByteChannel,target:ByteChannel,side:keyof LeaseUsage)=>{
-    try{while(!closed){const chunk=await source.read();if(chunk===null)break;if(chunk.byteLength)await send(target,chunk,side);}}finally{await abort();}
+    try{while(!closed){const chunk=await source.read();if(chunk===null)break;if(chunk.byteLength)await send(target,chunk,side);}}
+    catch(error){
+      // Closing either peer also closes the other channel. Its pending read/write
+      // can reject with this runtime TypeError after an otherwise normal disconnect.
+      if(!closed||!isClosedSocket(error))throw error;
+    }finally{await abort();}
   };
   arm();
   try{
