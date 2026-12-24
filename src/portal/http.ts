@@ -247,6 +247,15 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
         if(!probe)throw new HttpError(503,"Relay not configured");
         return json(await probe());
       }
+      if(path==="/api/portal/admin/live"&&method==="GET"){
+        const live=await db.prepare(`
+          SELECT m.telegram_sub, l.ip, COUNT(*) AS connections
+          FROM vpn_leases l JOIN portal_managed m ON m.uuid=l.uuid
+          WHERE l.deadline>unixepoch() AND l.spent IS NULL AND l.ip<>''
+          GROUP BY m.telegram_sub,l.ip ORDER BY m.telegram_sub,l.ip
+        `).all();
+        return json({live:live.results});
+      }
       if(path==="/api/portal/admin/members"&&method==="GET"){
         const members=await db.prepare("SELECT m.telegram_sub,m.display_name,COALESCE(p.uuid,m.vpn_uuid) AS vpn_uuid,COALESCE(p.plan_id,m.plan_id) AS plan_id,m.created_at,p.expires_at,p.trial_retry_at,p.blocked,p.revision,p.synced_revision FROM portal_members m LEFT JOIN portal_managed p ON p.telegram_sub=m.telegram_sub ORDER BY m.created_at DESC LIMIT 1000").all<Member>();
         return json({members:members.results,plans:PLANS,managed:liveReady(env)});
@@ -290,4 +299,5 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     throw new HttpError(404,"Not found");
   }catch(e){return e instanceof HttpError?json({error:e.message},e.status):json({error:"Service unavailable"},503);}
 }
+
 
