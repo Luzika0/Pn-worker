@@ -5,6 +5,7 @@ import { accountPatch, ContainerApi } from "./container";
 import { checkPayment, purchaseForm, type PaymentEnvironment } from "./payway";
 import { portalPage } from "./ui";
 import { hybridGatewayReady } from "../vless/hybrid";
+import { claimTrial, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
 export interface PortalEnv extends ProvisionEnv {
   PORTAL_DB?:D1Database;
