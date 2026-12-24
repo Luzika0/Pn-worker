@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 import { openRelay } from "../src/network/upgrade";
-import { addresses, gatewayReason } from "../src/network/gateway";
+import { addresses, gatewayReason, isWorkerEgressBlocked } from "../src/network/gateway";
 import { relayTcp, type ByteChannel } from "../src/network/relay";
 
 it("retries cold listener and transient HTTP errors before forwarding",async()=>{
@@ -32,6 +32,12 @@ it("does not include raw errors or credential values in logs",()=>{
   expect(gatewayReason(Error("secret"))).toBe("unexpected");
   expect(gatewayReason(Error("ip_mismatch"))).toBe("ip_mismatch");
 });
+it("recognizes Worker socket egress errors for Container TCP fallback",()=>{
+  expect(isWorkerEgressBlocked(new TypeError("proxy request failed, cannot connect to the specified address"))).toBe(true);
+  expect(gatewayReason(Error("Worker egress restricted"))).toBe("egress_restricted");
+  expect(isWorkerEgressBlocked(Error("connection refused"))).toBe(false);
+});
+
 it("settles a replacement reservation even if the peer closes during renewal",async()=>{
   let end!: (v:null)=>void;
   let released="";
