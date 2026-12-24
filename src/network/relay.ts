@@ -1,0 +1,55 @@
+import type { Lease, LeaseUsage, WorkerAdmissionClient } from "../security/admission";
+
+export interface ByteChannel {
+  read():Promise<Uint8Array|null>;
+  write(data:Uint8Array):Promise<void>;
+  close():void|Promise<void>;
+}
+type LeaseService=Pick<WorkerAdmissionClient,"renew"|"release">;
+const MAX_CHUNK=256*1024;
+
+export interface RelayOptions {
+  now?:()=>number;
+  deadlineMs?:number;
+}
+/**
+ * Bounded, fail-closed transport core. Channels are injected so socket and WebSocket
+ * adapters can be tested independently. A read is followed by an awaited write:
+ * no accumulated application-level write queue. Both directions share one lease.
+ */
+export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:Lease,service:LeaseService,options:RelayOptions={}):Promise<void>{
+  let lease=initial,usage:LeaseUsage={uploadedBytes:0,downloadedBytes:0},closed=false;
+  const clock=options.now??(()=>Math.floor(Date.now()/1000)),timeout=options.deadlineMs??65000;
+  let chain=Promise.resolve(),timer:ReturnType<typeof setTimeout>|undefined;
+  const abort=async()=>{if(closed)return;closed=true;await Promise.allSettled([Promise.resolve().then(()=>client.close()),Promise.resolve().then(()=>upstream.close())]);};
+  const arm=()=>{if(timer)clearTimeout(timer);timer=setTimeout(()=>{void abort();},Math.max(0,Math.min(timeout,(lease.expiresAt-clock())*1000)));};
+  function locked(action:()=>Promise<void>):Promise<void>{const next=chain.then(action);chain=next.catch(()=>undefined);return next;}
+  const send=(target:ByteChannel,chunk:Uint8Array,side:keyof LeaseUsage)=>locked(async()=>{
+    if(closed||lease.expiresAt<=clock()||chunk.byteLength>MAX_CHUNK)throw new Error("session closed");
+    if(usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget||lease.expiresAt-clock()<=5){
+      const next=await service.renew(lease,{...usage});
+      if(next.id!==lease.id||next.sessionId!==lease.sessionId||next.generation!==lease.generation+1||next.expiresAt<=clock()||closed)throw new Error("invalid renewal");
+      lease=next;usage={uploadedBytes:0,downloadedBytes:0};arm();
+    }
+    if(closed||lease.expiresAt<=clock()||usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget)throw new Error("lease exhausted");
+    // Reserve before write. If a socket fails mid-write, conservatively count the attempt.
+    usage[side]+=chunk.byteLength;
+    await target.write(chunk);
+  });
+  const pump=async(source:ByteChannel,target:ByteChannel,side:keyof LeaseUsage)=>{
+    try{while(!closed){const chunk=await source.read();if(chunk===null)break;if(chunk.byteLength)await send(target,chunk,side);}}finally{await abort();}
+  };
+  arm();
+  try{
+    if(initial.expiresAt<=clock()||initial.byteBudget<=0)throw new Error("invalid initial lease");
+    const results=await Promise.allSettled([pump(client,upstream,"uploadedBytes"),pump(upstream,client,"downloadedBytes")]);
+    const failure=results.find(r=>r.status==="rejected");
+    if(failure?.status==="rejected")throw failure.reason;
+  }finally{
+    if(timer)clearTimeout(timer);
+    await abort();
+    await chain;
+    // Never retry a release automatically if its outcome is ambiguous.
+    await service.release(lease,{...usage});
+  }
+}

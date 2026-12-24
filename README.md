@@ -1,20 +1,25 @@
-# Pn-worker
+# Pn-worker — PN-CAM hybrid VPN and member portal
 
-Cloudflare Worker TCP gateway prototype for PN-CAM VPN, with client-side UDP routing to the existing Container.
+**Development / staging only.** The public VLESS paths /ws and /vless intentionally return 503 on WebSocket upgrade until shared backend admission and trusted Container forwarding are verified. No deployment or change to the existing Container or Go API is included.
 
-**Not production-ready.** The VLESS WebSocket route fails closed with HTTP 503 until the existing Go API has a trusted short-lived authorization mechanism. Do not copy VPN UUID lists or SQLite into this public repository.
+## Current features
+- VLESS parser, signed admission lease contract, protocol-aware dispatch (TCP Worker / UDP Container) and bounded relay core.
+- New PN-CAM web control panel at /admin with one secret-configured administrator; member page at /portal, Telegram OAuth/OIDC authorization code + PKCE, signed ID token verification and HttpOnly sessions.
+- Separate D1 portal database. Admin can list existing Container VPN accounts and create/edit/enable/disable/delete using its existing admin API once a separate Container origin and administrator credential are configured. New customers claim trials or purchase plans and the system automatically allocates a stable UUID; manual linkage remains only for legacy accounts. Members can view only their linked account's plan, expiry and status and their own orders. The single VLESS link is withheld until hybrid gateway readiness is verified.
+- PayWay KHQR checkout with separate sandbox/live endpoints, fixed USD prices, verified idempotent settlement, atomic entitlement grants and durable revision-based synchronization. Sandbox payments never activate or renew live VPN access. Live checkout and trial claims stay closed until real hybrid gateway and provisioning readiness.
 
-## Verify
+## Plans
+Free trial: 3 days from claim, 30 GB combined traffic, one registered client IP; eligible again seven days after expiry (10 days after claim). Paid plans have unlimited data and no trial IP restriction. 14 days $0.89; 1 month (30 days) $1.49; 3 months (90 days) $3.99.
+VLESS client address 104.18.36.89, port 443, TLS SNI and WS Host worker.kh-host.site, path /ws. This address is a client-facing Cloudflare IP, not an outbound TCP target. Reachability must be tested on the deployed hostname.
 
+## Setup
 ```sh
 npm ci
 npm run typecheck
 npm run test
+node --test scripts/subscriptions-sqlite.mjs
 npm run build
 ```
 
-Health: /health returns 200. Readiness: /ready returns 503 until auth is wired.
+See [portal configuration and rollout](docs/portal.md), [admission integration](docs/admission.md). Production gateway, live payment and automatic account delivery are intentionally gated until the external authority and real transports are operational. See [automatic subscriptions](docs/subscriptions.md).
 
-The existing Go API, Container, VPS, and SQLite require no changes. Route TCP via Worker and UDP via Container in the client after integration.
-
-Next: inspect the Go API authorization contract, implement signed short-lived authentication, add traffic accounting and robust streaming limits, and run real client connectivity tests.

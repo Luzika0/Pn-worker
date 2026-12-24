@@ -1,0 +1,10 @@
+# Copy to .dev.vars (gitignored). Never commit real credentials.
+PORTAL_ADMIN_USERNAME=admin
+PORTAL_ADMIN_PASSWORD=replace-with-a-strong-password
+TELEGRAM_CLIENT_ID=
+TELEGRAM_CLIENT_SECRET=
+CONTAINER_ADMIN_PASSWORD=
+PAYWAY_MERCHANT_ID=
+PAYWAY_API_KEY=
+
+PROVISION_TOKEN=
