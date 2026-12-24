@@ -12,6 +12,15 @@ const safeReasons = new Set([
     "Blocked DNS result", "Expired", "Relay unavailable", "Relay listener unavailable", "Socket unavailable",
     "invalid renewal", "lease exhausted", "session closed", "Invalid port", "Unsupported address type",
 ]);
+function gatewayErrorDetail(error: unknown): string {
+    if (!(error instanceof Error)) return typeof error;
+    const message = error.message
+        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "[uuid]")
+        .replace(/\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b/g, "[ip]")
+        .replace(/https?:\\/\\/[^\\s"'\`]+/gi, "[url]")
+        .slice(0, 160);
+    return message ? error.name + ": " + message : error.name;
+}
 export function gatewayReason(error: unknown) {
     if (!(error instanceof Error)) return "unexpected";
     if (safeReasons.has(error.message)) return error.message;
@@ -181,8 +190,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
         const reason = gatewayReason(e);
         console.error("[VPN Gateway]", stage, reason);
 
-        if (stage === "destination" && e instanceof TypeError) {
-            console.error("[DNS DEBUG]", e.message);
+        if (reason === "type_error" || reason === "unexpected") {
+            console.error("[VPN Gateway Detail]", stage, gatewayErrorDetail(e));
         }
         client.fail(stage === "header" || stage === "admission" && reason !== "database_error" ? 1008 : 1011);
         throw e;
