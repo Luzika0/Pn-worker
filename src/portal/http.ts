@@ -112,7 +112,10 @@ export async function reconcilePortal(env:PortalEnv):Promise<void>{
     const orders=await db.prepare("SELECT id FROM portal_checkouts WHERE environment=? AND state='pending' AND created_at>=? AND checked_at<=? ORDER BY checked_at LIMIT 10").bind(mode,t-7*86400,t-60).all<{id:string}>();
     await Promise.allSettled(orders.results.map(order=>checkOrder(db,env,order.id)));
   }
-  if(liveReady(env))await db.prepare("DELETE FROM vpn_leases WHERE deadline<unixepoch()-300").run();
+  if(liveReady(env))await db.batch([
+    db.prepare("DELETE FROM vpn_leases WHERE deadline<unixepoch()-300"),
+    db.prepare("UPDATE vpn_meter SET ip='' WHERE NOT EXISTS (SELECT 1 FROM vpn_leases WHERE vpn_leases.uuid=vpn_meter.uuid AND spent IS NULL AND deadline>unixepoch())"),
+  ]);
   else await reconcileManaged(db,env,t);
 }
 async function profile(db:D1Database,env:PortalEnv,s:Session){
