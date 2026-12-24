@@ -1,0 +1,20 @@
+[server]
+max_connections = PNCAM_SERVER_MAX_CONNECTIONS_PLACEHOLDER
+max_tls_handshakes = PNCAM_SERVER_MAX_TLS_HANDSHAKES_PLACEHOLDER
+max_connections_per_ip = PNCAM_SERVER_MAX_CONNECTIONS_PER_IP_PLACEHOLDER
+shutdown_timeout_secs = PNCAM_SERVER_SHUTDOWN_TIMEOUT_SECS_PLACEHOLDER
+
+[server.outbound]
+block_private_addresses = true
+
+[[inbounds]]
+tag = "vless-ws"
+listen = ["0.0.0.0:8080"]
+transport = "websocket"
+protocol = "vless"
+password = "VLESS_UUIDS_PLACEHOLDER"
+ws_host = "vpn:8080"
+ws_path = "/ws"
+
+[log]
+level = "error"

@@ -148,7 +148,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
     usage:{usedBytes,limitBytes:managed?.plan_id==="trial"?TRIAL.bytes:null,clientIpLimit:managed?.plan_id==="trial"?1:null}};
 
 }
-export async function handlePortal(request:Request,env:PortalEnv):Promise<Response>{
+export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Promise<unknown>):Promise<Response>{
   const url=new URL(request.url),path=url.pathname,method=request.method;
   try{
     if((path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/")&&method==="GET")return portalPage(path.startsWith("/admin")?"admin":"user");
@@ -233,6 +233,10 @@ export async function handlePortal(request:Request,env:PortalEnv):Promise<Respon
     if(orderPath&&method==="POST"){const user=requireRole(s,"user");return json(await checkOrder(db,env,orderPath[1],user.subject));}
     if(path.startsWith("/api/portal/admin/")){
       requireRole(s,"admin");
+      if(path==="/api/portal/admin/relay/probe"&&method==="POST"){
+        if(!probe)throw new HttpError(503,"Relay not configured");
+        return json(await probe());
+      }
       if(path==="/api/portal/admin/members"&&method==="GET"){
         const members=await db.prepare("SELECT m.telegram_sub,m.display_name,COALESCE(p.uuid,m.vpn_uuid) AS vpn_uuid,COALESCE(p.plan_id,m.plan_id) AS plan_id,m.created_at,p.expires_at,p.trial_retry_at,p.blocked,p.revision,p.synced_revision FROM portal_members m LEFT JOIN portal_managed p ON p.telegram_sub=m.telegram_sub ORDER BY m.created_at DESC LIMIT 1000").all<Member>();
         return json({members:members.results,plans:PLANS});

@@ -1,11 +1,19 @@
-import { bindings, defineConfig, triggers } from "cf/config";
+import { bindings, defineConfig, triggers, defineContainer, exports } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
+const relay = defineContainer({
+  name:"pn-worker-udp",
+  schedulingPolicy:"durable-object",
+  images:{base:{dockerfile:"./Dockerfile"}},
+  maxInstances:1,
+});
 export default defineConfig({
+  containers:[relay],
   worker: {
     name: "pn-worker",
     compatibilityDate: "2026-12-17",
     entrypoint,
+    exports:{PnRelay:exports.durableObject({storage:'sqlite',container:relay})},
     observability: { enabled: true, logs: { enabled: true }, traces: { enabled: true, headSamplingRate: 0.05 }, issues: { enabled: true } },
     triggers: [triggers.scheduled({schedule:"*/5 * * * *"})],
     env: {
