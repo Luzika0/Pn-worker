@@ -12,6 +12,9 @@ const safeReasons = new Set([
     "Blocked DNS result", "Expired", "Relay unavailable", "Relay listener unavailable", "Socket unavailable",
     "invalid renewal", "lease exhausted", "session closed", "Invalid port", "Unsupported address type",
 ]);
+export function isWorkerEgressBlocked(error: unknown): boolean {
+    return error instanceof Error && /worker egress restricted|proxy request failed|cannot connect to the specified address/i.test(error.message);
+}
 function gatewayErrorDetail(error: unknown): string {
     if (!(error instanceof Error)) return typeof error;
     const message = error.message
@@ -25,7 +28,7 @@ export function gatewayReason(error: unknown) {
     if (!(error instanceof Error)) return "unexpected";
     if (safeReasons.has(error.message)) return error.message;
     if (/D1_ERROR|SQLITE/i.test(error.message)) return "database_error";
-    if (/prohibited|disallowed|forbidden|not allowed/i.test(error.message)) return "egress_restricted";
+    if (isWorkerEgressBlocked(error) || /prohibited|disallowed|forbidden|not allowed/i.test(error.message)) return "egress_restricted";
     if (/refused/i.test(error.message)) return "connection_refused";
     if (/timeout|timed out/i.test(error.name + " " + error.message)) return "timeout";
     if (/reset|connection lost/i.test(error.message)) return "connection_lost";
@@ -131,12 +134,16 @@ export async function addresses(
     return [...new Set(ips)].slice(0, 2);
 }
 async function connectTcp(ips: string[], port: number) {
-    try { return await tcp(ips[0], port); }
-    catch (error) {
-        if (!ips[1]) throw error;
-        // No payload has been sent. Only try another validated A record.
-        return tcp(ips[1], port);
+    let lastError: unknown, egressBlocked = false;
+    for (const ip of ips) {
+        try { return await tcp(ip, port); }
+        catch (error) {
+            lastError = error;
+            if (isWorkerEgressBlocked(error)) egressBlocked = true;
+        }
     }
+    if (egressBlocked) throw Error("Worker egress restricted");
+    throw lastError ?? Error("TCP connect failed");
 }
 async function tcp(hostname: string, port: number): Promise<ByteChannel> {
     const socket = connect({ hostname, port });
@@ -147,7 +154,7 @@ async function tcp(hostname: string, port: number): Promise<ByteChannel> {
     try { await socket.opened; } catch (e) { close(); throw e; } finally { clearTimeout(timer); }
     return { async read() { const r = await reader.read(); return r.done ? null : r.value; }, async write(b) { await writer.write(b); }, close };
 }
-async function udp(stub: DurableObjectStub<PnRelay>, ip: string, port: number) {
+async function containerRelay(stub: DurableObjectStub<PnRelay>, ip: string, port: number, command: 1 | 2) {
     const r = await stub.fetch("https://relay.invalid/udp", { headers: { Upgrade: "websocket" } });
     if (r.status === 503) throw Error("Relay listener unavailable");
     const key = r.headers.get("X-Relay-Key");
@@ -155,7 +162,7 @@ async function udp(stub: DurableObjectStub<PnRelay>, ip: string, port: number) {
     const channel = webChannel(r.webSocket);
     const frame = new Uint8Array(26);
     frame.set(key.match(/../g)!.map(v => parseInt(v, 16)), 1);
-    frame.set([2, port >> 8, port & 255, 1, ...ip.split(".").map(Number)], 18);
+    frame.set([command, port >> 8, port & 255, 1, ...ip.split(".").map(Number)], 18);
     try { await channel.write(frame); } catch (e) { channel.close(); throw e; }
     return channel;
 }
@@ -169,16 +176,27 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
         clearTimeout(timeout);
         const ledger = new Ledger(db, v.uuid, ip, crypto.randomUUID());
         const lease = await ledger.issue();
-        let upstream: ByteChannel | undefined, started = false;
+        let upstream: ByteChannel | undefined, started = false, containerTcpFallback = false;
         try {
             stage = "destination";
             const ips = await addresses(v.address, v.port);
             if (lease.expiresAt * 1000 <= Date.now() || ws.readyState !== 1) throw Error("Expired");
             stage = route === "worker" ? "tcp-connect" : "udp-connect";
-            upstream = route === "worker" ? await connectTcp(ips, v.port) : await udp(relay(), ips[0], v.port);
+            if (route === "worker") {
+                try { upstream = await connectTcp(ips, v.port); }
+                catch (error) {
+                    if (!isWorkerEgressBlocked(error)) throw error;
+                    stage = "tcp-fallback";
+                    containerTcpFallback = true;
+                    console.warn("[VPN Gateway] tcp-fallback", "egress_restricted");
+                    upstream = await containerRelay(relay(), ips[0], v.port, 1);
+                }
+            } else {
+                upstream = await containerRelay(relay(), ips[0], v.port, 2);
+            }
             if (lease.expiresAt * 1000 <= Date.now() || ws.readyState !== 1) throw Error("Expired");
             stage = "response";
-            if (route === "worker") await client.write(new Uint8Array([0, 0]));
+            if (route === "worker" && !containerTcpFallback) await client.write(new Uint8Array([0, 0]));
             client.prepend(v.payload);
             started = true;
             stage = "relay";
