@@ -3,7 +3,7 @@ import { exchangeTelegram, telegramAuthUrl } from "./telegram";
 import { PLANS, getPlan, UUID, vlessLink } from "./plans";
 import { accountPatch, ContainerApi } from "./container";
 import { checkPayment, purchaseForm, type PaymentEnvironment } from "./payway";
-import { portalPage } from "./ui";
+import { adminPage, customerPage } from "./ui";
 import { hybridGatewayReady } from "../vless/hybrid";
 import { claimTrial, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
@@ -25,7 +25,7 @@ type Session={role:"admin"|"user";subject:string};
 type Member={telegram_sub:string;display_name:string;vpn_uuid:string|null;plan_id:string|null;created_at:number};
 type Order={id:string;callback_hash:string;telegram_sub:string;plan_id:string;amount_cents:number;state:"pending"|"paid_sandbox"|"paid";environment:PaymentEnvironment;created_at:number;checked_at:number;paid_at:number|null};
 class HttpError extends Error { constructor(public status:number,message:string){super(message);} }
-const SESSION="__Host-pn_session", OIDC="__Host-pn_oidc";
+const ADMIN_SESSION="__Host-pn_admin", SESSION="__Host-pn_session", OIDC="__Host-pn_oidc";
 const now=()=>Math.floor(Date.now()/1000);
 const json=(data:unknown,status=200,extra?:HeadersInit)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",...extra}});
 const redirect=(to:string,cookie?:string)=>new Response(null,{status:303,headers:{Location:to,"Cache-Control":"no-store",...(cookie?{"Set-Cookie":cookie}:{})}});
@@ -54,17 +54,18 @@ async function readBody(request:Request):Promise<Record<string,unknown>>{
     return value as Record<string,unknown>;
   }catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400,"Invalid JSON");}finally{reader.releaseLock();}
 }
-async function sessionOf(db:D1Database,r:Request):Promise<Session|null>{
-  const token=cookieValue(r,SESSION);if(!/^[0-9a-f]{64}$/.test(token))return null;
+async function sessionOf(db:D1Database,r:Request,cookie:string):Promise<Session|null>{
+  const token=cookieValue(r,cookie);if(!/^[0-9a-f]{64}$/.test(token))return null;
   return db.prepare("SELECT role,subject FROM portal_sessions WHERE token_hash=? AND expires_at>?").bind(await sha256(token),now()).first<Session>();
 }
 async function makeSession(db:D1Database,role:"admin"|"user",subject:string,r:Request):Promise<string>{
-  const old=cookieValue(r,SESSION);
+  const cookie=role==="admin"?ADMIN_SESSION:SESSION;
+  const old=cookieValue(r,cookie);
   const token=randomHex(),hash=await sha256(token),expiry=now()+28800;
   const statements=[db.prepare("DELETE FROM portal_sessions WHERE expires_at<=?").bind(now()),db.prepare("INSERT INTO portal_sessions(token_hash,role,subject,expires_at) VALUES(?,?,?,?)").bind(hash,role,subject,expiry)];
   if(/^[0-9a-f]{64}$/.test(old))statements.unshift(db.prepare("DELETE FROM portal_sessions WHERE token_hash=?").bind(await sha256(old)));
   await db.batch(statements);
-  return secureCookie(SESSION,token,28800);
+  return secureCookie(cookie,token,28800);
 }
 async function rate(db:D1Database,key:string,limit:number,window:number):Promise<void>{
   const bucket=Math.floor(now()/window);
@@ -161,7 +162,8 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
 export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Promise<unknown>):Promise<Response>{
   const url=new URL(request.url),path=url.pathname,method=request.method;
   try{
-    if((path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/")&&method==="GET")return portalPage(path.startsWith("/admin")?"admin":"user");
+    if((path==="/admin"||path==="/admin/")&&method==="GET")return adminPage();
+    if((path==="/portal"||path==="/portal/")&&method==="GET")return customerPage();
     if(path==="/api/portal/plans"&&method==="GET")return json({plans:PLANS,paymentsEnabled:paymentEnabled(env)});
     const db=env.PORTAL_DB;
     if(!db)throw new HttpError(503,"Portal database is not configured");
@@ -208,15 +210,16 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       headers.append("Set-Cookie",secureCookie(OIDC,"",0));
       return new Response(null,{status:303,headers});
     }
-    const s=await sessionOf(db,request);
-    if(path==="/api/portal/logout"&&method==="POST"){
-      const token=cookieValue(request,SESSION);
+    const adminPath=path.startsWith("/api/portal/admin/");
+    const cookie=adminPath?ADMIN_SESSION:SESSION;
+    const s=await sessionOf(db,request,cookie);
+    if((path==="/api/portal/logout"||path==="/api/portal/admin/logout")&&method==="POST"){
+      const token=cookieValue(request,cookie);
       if(/^[a-f0-9]{64}$/.test(token))await db.prepare("DELETE FROM portal_sessions WHERE token_hash=?").bind(await sha256(token)).run();
-      return json({ok:true},200,{"Set-Cookie":secureCookie(SESSION,"",0)});
+      return json({ok:true},200,{"Set-Cookie":secureCookie(cookie,"",0)});
     }
     if(path==="/api/portal/me"&&method==="GET"){
-      if(!s)throw new HttpError(401,"Sign in first");
-      return s.role==="admin"?json({role:"admin"}):json(await profile(db,env,s));
+      return json(await profile(db,env,requireRole(s,"user")));
     }
     if(path==="/api/portal/trial"&&method==="POST"){
       const user=requireRole(s,"user");
@@ -241,8 +244,9 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     const orderPath=path.match(/^\/api\/portal\/orders\/([a-f0-9]{20})\/check$/);
     if(orderPath&&method==="POST"){const user=requireRole(s,"user");return json(await checkOrder(db,env,orderPath[1],user.subject));}
-    if(path.startsWith("/api/portal/admin/")){
+    if(adminPath){
       requireRole(s,"admin");
+      if(path==="/api/portal/admin/me"&&method==="GET")return json({ok:true});
       if(path==="/api/portal/admin/relay/probe"&&method==="POST"){
         if(!probe)throw new HttpError(503,"Relay not configured");
         return json(await probe());

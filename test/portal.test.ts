@@ -43,7 +43,7 @@ it("calls only fixed Container API routes and logs out without revealing credent
 it("enforces admin route authorization server-side before accessing the Container",async()=>{
   const {handlePortal}=await import("../src/portal/http");
   const fakeDb={prepare(sql:string){expect(sql).toContain("portal_sessions");return {bind(){return {async first(){return {role:"user",subject:"42"}}}}}}} as unknown as D1Database;
-  const request=new Request("https://worker.kh-host.site/api/portal/admin/accounts",{method:"DELETE",headers:{Origin:"https://worker.kh-host.site",Cookie:"__Host-pn_session="+"a".repeat(64)}});
+  const request=new Request("https://worker.kh-host.site/api/portal/admin/accounts",{method:"DELETE",headers:{Origin:"https://worker.kh-host.site",Cookie:"__Host-pn_admin="+"a".repeat(64)}});
   const r=await handlePortal(request,{PORTAL_DB:fakeDb,PORTAL_ORIGIN:"https://worker.kh-host.site"});
   expect(r.status).toBe(403);
 });
@@ -66,4 +66,24 @@ it("does not open live checkout or claim a trial before gateway readiness",async
   expect((await plans.json() as {paymentsEnabled:boolean}).paymentsEnabled).toBe(false);
   const r=await handlePortal(new Request("https://worker.kh-host.site/api/portal/trial",{method:"POST",headers:{Origin:"https://worker.kh-host.site",Cookie:"__Host-pn_session="+"a".repeat(64)}}),env);
   expect(r.status).toBe(503);
+});
+
+
+it("serves independent dashboards and isolates their session cookies",async()=>{
+  const {handlePortal}=await import("../src/portal/http");
+  const origin="https://worker.kh-host.site";
+  const env={PORTAL_ORIGIN:origin,PORTAL_DB:{} as D1Database};
+  const admin=await (await handlePortal(new Request(origin+"/admin"),env)).text();
+  const member=await (await handlePortal(new Request(origin+"/portal"),env)).text();
+  expect(admin).toContain("adminForm");
+  expect(admin).not.toContain("login/telegram");
+  expect(member).toContain("login/telegram");
+  expect(member).not.toContain("/admin");
+  for(const [prefix,other] of [["/admin","__Host-pn_session"],["","__Host-pn_admin"]]){
+    const response=await handlePortal(new Request(origin+"/api/portal"+prefix+"/me",{headers:{Cookie:other+"="+"a".repeat(64)}}),env);
+    expect(response.status).toBe(401);
+    const logout=await handlePortal(new Request(origin+"/api/portal"+prefix+"/logout",{method:"POST",headers:{Origin:origin,Cookie:other+"="+"a".repeat(64)}}),env);
+    expect(logout.headers.get("Set-Cookie")).toContain(prefix?"__Host-pn_admin=":"__Host-pn_session=");
+    expect(logout.headers.get("Set-Cookie")).not.toContain(other+"=");
+  }
 });
