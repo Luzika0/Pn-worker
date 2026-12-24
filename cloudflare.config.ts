@@ -5,7 +5,6 @@ const relay = defineContainer({
   name:"pn-worker-udp",
   schedulingPolicy:"durable-object",
   images:{base:{dockerfile:"./Dockerfile"}},
-  maxInstances:1,
 });
 export default defineConfig({
   containers:[relay],
