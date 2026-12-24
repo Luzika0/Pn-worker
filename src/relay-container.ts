@@ -25,6 +25,16 @@ export class PnRelay extends DurableObject {
     }
     throw Error("Relay listener unavailable");
   }
+  async fetch(request:Request):Promise<Response>{
+    if(new URL(request.url).pathname!=="/udp"||request.headers.get("Upgrade")?.toLowerCase()!=="websocket")return new Response(null,{status:404});
+    await this.probe();
+    const key=await this.ctx.storage.get<string>("service-uuid");
+    if(!key)throw Error("Missing service credential");
+    const r=await this.ctx.container!.getTcpPort(8080).fetch("http://vpn:8080/ws",{headers:{Upgrade:"websocket"}});
+    if(!r.webSocket)return new Response(null,{status:502});
+    // Private DO response only. The outer Worker constructs a fresh handshake.
+    return new Response(null,{status:101,webSocket:r.webSocket,headers:{"X-Relay-Key":key.replaceAll("-","")}});
+  }
   async probe(){
     this.starting??=this.start().finally(()=>{this.starting=undefined;});
     await this.starting;

@@ -8,6 +8,7 @@ import { hybridGatewayReady } from "../vless/hybrid";
 import { claimTrial, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
 export interface PortalEnv extends ProvisionEnv {
+  GATEWAY_MODE?:string;
   PORTAL_DB?:D1Database;
   PORTAL_ORIGIN?:string;
   PORTAL_ADMIN_USERNAME?:string;
@@ -71,7 +72,7 @@ async function rate(db:D1Database,key:string,limit:number,window:number):Promise
   if(!row||row.attempts>limit)throw new HttpError(429,"Too many requests. Try again later.");
 }
 function liveReady(env:PortalEnv):boolean{
-  return hybridGatewayReady()&&provisioningConfigured(env)&&!!env.CONTAINER_ORIGIN&&!!env.CONTAINER_ADMIN_PASSWORD;
+  return hybridGatewayReady(env.GATEWAY_MODE)&&!!env.PORTAL_DB&&!!env.PORTAL_ORIGIN;
 }
 function paymentMode(env:PortalEnv):PaymentEnvironment|null{
   return (env.PAYWAY_MODE==="sandbox"||env.PAYWAY_MODE==="live")&&!!env.PAYWAY_MERCHANT_ID&&!!env.PAYWAY_API_KEY?env.PAYWAY_MODE:null;
@@ -95,7 +96,7 @@ async function checkOrder(db:D1Database,env:PortalEnv,id:string,subject?:string)
     await db.prepare("UPDATE portal_checkouts SET state=?,paid_at=? WHERE id=? AND state='pending'").bind(state,t,id).run();
     if(state==="paid"){
       const row=await managedFor(db,order.telegram_sub);
-      if(row)await syncManaged(db,env,row,t);
+      if(row&&!liveReady(env))await syncManaged(db,env,row,t);
     }
     return {id,state};
   }
@@ -111,23 +112,29 @@ export async function reconcilePortal(env:PortalEnv):Promise<void>{
     const orders=await db.prepare("SELECT id FROM portal_checkouts WHERE environment=? AND state='pending' AND created_at>=? AND checked_at<=? ORDER BY checked_at LIMIT 10").bind(mode,t-7*86400,t-60).all<{id:string}>();
     await Promise.allSettled(orders.results.map(order=>checkOrder(db,env,order.id)));
   }
-  await reconcileManaged(db,env,t);
+  if(liveReady(env))await db.prepare("DELETE FROM vpn_leases WHERE deadline<unixepoch()-300").run();
+  else await reconcileManaged(db,env,t);
 }
 async function profile(db:D1Database,env:PortalEnv,s:Session){
   const member=await db.prepare("SELECT * FROM portal_members WHERE telegram_sub=?").bind(s.subject).first<Member>();
   if(!member)throw new HttpError(401,"Member not found");
   let expiry:string|null=null,status="No subscription",link:string|null=null,usedBytes:number|null=null;
   let managed=await managedFor(db,s.subject);
-  if(managed&&managed.synced_revision<managed.revision){
+  if(!liveReady(env)&&managed&&managed.synced_revision<managed.revision){
     if(await syncManaged(db,env,managed,now()))managed=await managedFor(db,s.subject);
   }
   const uuid=managed?.uuid??member.vpn_uuid;
   const eligible=trialEligibility(managed,now());
   if(managed){
     expiry=new Date(managed.expires_at*1000).toISOString();
-    status=managed.blocked?"Disabled":managed.expires_at<=now()?"Expired":managed.synced_revision<managed.revision?"Provisioning":"Active";
+    status=managed.blocked?"Disabled":managed.expires_at<=now()?"Expired":!liveReady(env)&&managed.synced_revision<managed.revision?"Provisioning":"Active";
   }
-  if(uuid&&(!managed||status==="Active")){
+  if(managed&&liveReady(env)){
+    const meter=await db.prepare("SELECT used FROM vpn_meter WHERE uuid=? AND epoch=?").bind(managed.uuid,managed.quota_epoch).first<{used:number}>();
+    usedBytes=meter?.used??0;
+    if(status==="Active"&&managed.plan_id==="trial"&&usedBytes>=TRIAL.bytes)status="Quota reached";
+    if(status==="Active")link=vlessLink(managed.uuid,new URL(origin(env)).hostname);
+  }else if(uuid&&(!managed||status==="Active")){
     try{
       const account=(await backend(env).accounts()).find(a=>a.uuid.toLowerCase()===uuid.toLowerCase());
       if(account){
@@ -137,7 +144,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
         usedBytes=used;
         const active=account.enabled&&valid&&(!quota||used<quota);
         status=!account.enabled?"Disabled":!valid?"Expired":!active?"Quota reached":!expiry&&account.validityDays?"Starts on first use":"Active";
-        if(active&&liveReady(env))link=vlessLink(account.uuid,new URL(origin(env)).hostname);
+
       }else status="Account unavailable";
     }catch{status="VPN backend unavailable";}
   }
@@ -214,7 +221,7 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       await rate(db,"trial:"+user.subject,5,600);
       const row=await claimTrial(db,user.subject,now());
       if(!row)throw new HttpError(409,"Trial unavailable: an active subscription, manual account, suspension, or cooldown prevents a new trial");
-      await syncManaged(db,env,row,now());
+      if(!liveReady(env))await syncManaged(db,env,row,now());
       return json(await profile(db,env,user),201);
     }
     if(path==="/api/portal/orders"&&method==="POST"){
@@ -239,9 +246,9 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       }
       if(path==="/api/portal/admin/members"&&method==="GET"){
         const members=await db.prepare("SELECT m.telegram_sub,m.display_name,COALESCE(p.uuid,m.vpn_uuid) AS vpn_uuid,COALESCE(p.plan_id,m.plan_id) AS plan_id,m.created_at,p.expires_at,p.trial_retry_at,p.blocked,p.revision,p.synced_revision FROM portal_members m LEFT JOIN portal_managed p ON p.telegram_sub=m.telegram_sub ORDER BY m.created_at DESC LIMIT 1000").all<Member>();
-        return json({members:members.results,plans:PLANS});
+        return json({members:members.results,plans:PLANS,managed:liveReady(env)});
       }
-      if(path==="/api/portal/admin/accounts"&&method==="GET")return json({accounts:await backend(env).accounts()});
+      if(path==="/api/portal/admin/accounts"&&method==="GET")return json({accounts:env.CONTAINER_ORIGIN?await backend(env).accounts():[]});
       if(path==="/api/portal/admin/accounts"&&method==="POST"){
         const b=await readBody(request);let data;
         try{data=accountPatch(b,true);}catch{throw new HttpError(400,"Invalid account settings");}
@@ -252,7 +259,7 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
         const body=await readBody(request);
         if(typeof body.blocked!=="boolean")throw new HttpError(400,"Invalid suspension");
         const row=await db.prepare("UPDATE portal_managed SET blocked=?,revision=revision+1,sync_attempt_at=0 WHERE telegram_sub=? AND blocked<>? RETURNING *").bind(body.blocked?1:0,managedPath[1],body.blocked?1:0).first<Managed>();
-        if(row)await syncManaged(db,env,row,now());
+        if(row){if(!liveReady(env))await syncManaged(db,env,row,now());}
         else if(!await managedFor(db,managedPath[1]))throw new HttpError(404,"Managed member not found");
         return json({ok:true});
       }

@@ -90,3 +90,23 @@ BEGIN
     revision=portal_managed.revision+1,
     sync_attempt_at=0;
 END;
+
+CREATE TABLE IF NOT EXISTS vpn_meter (
+ uuid TEXT NOT NULL, epoch INTEGER NOT NULL, ip TEXT NOT NULL,
+ used INTEGER NOT NULL CHECK(used>=0),PRIMARY KEY(uuid,epoch)
+);
+CREATE TABLE IF NOT EXISTS vpn_leases (
+ id TEXT PRIMARY KEY,uuid TEXT NOT NULL,epoch INTEGER NOT NULL,revision INTEGER NOT NULL,
+ ip TEXT NOT NULL,deadline INTEGER NOT NULL,budget INTEGER NOT NULL CHECK(budget>0),
+ spent INTEGER CHECK(spent BETWEEN 0 AND budget), successor TEXT
+);
+CREATE INDEX IF NOT EXISTS vpn_active ON vpn_leases(uuid,spent,deadline);
+CREATE INDEX IF NOT EXISTS vpn_gc ON vpn_leases(deadline);
+CREATE TRIGGER IF NOT EXISTS vpn_reserve AFTER INSERT ON vpn_leases BEGIN
+ INSERT INTO vpn_meter(uuid,epoch,ip,used) VALUES(NEW.uuid,NEW.epoch,NEW.ip,NEW.budget)
+ ON CONFLICT(uuid,epoch) DO UPDATE SET used=used+NEW.budget;
+END;
+CREATE TRIGGER IF NOT EXISTS vpn_refund AFTER UPDATE OF spent ON vpn_leases
+WHEN OLD.spent IS NULL AND NEW.spent IS NOT NULL BEGIN
+ UPDATE vpn_meter SET used=used-NEW.budget+NEW.spent WHERE uuid=NEW.uuid AND epoch=NEW.epoch;
+END;
