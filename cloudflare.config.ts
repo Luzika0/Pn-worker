@@ -1,18 +1,20 @@
 import { bindings, defineConfig, triggers, defineContainer, exports } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
+// Unit tests mock the private probe. Avoid compiling Rust in Vitest pool startup.
+const testing = (globalThis as {process?:{env?:{VITEST?:string}}}).process?.env?.VITEST === "true";
 const relay = defineContainer({
   name:"pn-worker-udp",
   schedulingPolicy:"durable-object",
   images:{base:{dockerfile:"./Dockerfile"}},
 });
 export default defineConfig({
-  containers:[relay],
+  containers:testing?[]:[relay],
   worker: {
     name: "pn-worker",
     compatibilityDate: "2026-12-17",
     entrypoint,
-    exports:{PnRelay:exports.durableObject({storage:'sqlite',container:relay})},
+    exports:{PnRelay:exports.durableObject({storage:'sqlite',...(testing?{}:{container:relay})})},
     observability: { enabled: true, logs: { enabled: true }, traces: { enabled: true, headSamplingRate: 0.05 }, issues: { enabled: true } },
     triggers: [triggers.scheduled({schedule:"*/5 * * * *"})],
     env: {
