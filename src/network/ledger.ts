@@ -8,6 +8,19 @@ export class Ledger {
   }
   async release(l:Lease,u:LeaseUsage){await this.settle(l,u).run();}
   async renew(l:Lease,u:LeaseUsage){return this.issue({l,u});}
+  private async denial(){
+    // Snapshot for server diagnostics only. The atomic INSERT remains authoritative.
+    const reason=await this.db.prepare(`SELECT CASE
+      WHEN m.blocked!=0 THEN 'blocked'
+      WHEN m.expires_at<=unixepoch() THEN 'expired'
+      WHEN m.plan_id='trial' AND q.ip<>? THEN 'ip_mismatch'
+      WHEN m.plan_id='trial' AND q.used>=30000000000 THEN 'quota_exhausted'
+      WHEN (SELECT count(*) FROM vpn_leases WHERE uuid=m.uuid AND spent IS NULL AND deadline>unixepoch())>=64 THEN 'connection_limit'
+      ELSE 'state_changed' END AS reason
+      FROM portal_managed m LEFT JOIN vpn_meter q ON m.uuid=q.uuid AND m.quota_epoch=q.epoch
+      WHERE m.uuid=?`).bind(this.ip,this.uuid).first<string>("reason");
+    return reason??"unknown_account";
+  }
   async issue(previous?:{l:Lease;u:LeaseUsage}):Promise<Lease>{
     const id=crypto.randomUUID();
     const batch=previous?[this.settle(previous.l,previous.u)]:[];
@@ -20,10 +33,10 @@ export class Ledger {
       AND (? IS NULL OR EXISTS(SELECT 1 FROM vpn_leases WHERE id=? AND revision=m.revision AND uuid=m.uuid AND deadline>unixepoch() AND spent IS NOT NULL AND successor IS NULL))
       AND (SELECT count(*) FROM vpn_leases WHERE uuid=m.uuid AND spent IS NULL AND deadline>unixepoch())<64
       RETURNING deadline,budget`).bind(id,this.ip,this.uuid,this.ip,previous?.l.id??null,previous?.l.id??null));
-    if(previous)batch.push(this.db.prepare("UPDATE vpn_leases SET successor=? WHERE id=? AND successor IS NULL").bind(id,previous.l.id));
+    if(previous)batch.push(this.db.prepare("UPDATE vpn_leases SET successor=? WHERE id=? AND successor IS NULL AND EXISTS(SELECT 1 FROM vpn_leases WHERE id=?)").bind(id,previous.l.id,id));
     const result=await this.db.batch<{deadline:number;budget:number}>(batch);
     const row=result[previous?1:0].results[0];
-    if(!row)throw Error("Admission denied");
+    if(!row)throw Error(await this.denial());
     return {id,sessionId:this.session,generation:(previous?.l.generation??0)+1,expiresAt:row.deadline,byteBudget:row.budget};
   }
 }

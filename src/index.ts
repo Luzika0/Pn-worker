@@ -31,7 +31,7 @@ export default {
         const ip=request.headers.get("CF-Connecting-IP");
         if(!ip||!/^[a-f0-9:.]{2,64}$/i.test(ip))return json({error:"missing_ip"},403);
         const [client,server]=Object.values(new WebSocketPair());
-        void serve(server,env.PORTAL_DB!,ip,relay).catch(()=>{try{server.close(1011,"Unavailable");}catch{}});
+        ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
         return new Response(null,{status:101,webSocket:client});
       }
       return json({error:"gateway_unavailable",message:"Live VPN gateway remains disabled until shared admission and relay verification"},503);
@@ -39,4 +39,3 @@ export default {
     return json({error:"not_found"},404);
   }
 } satisfies ExportedHandler<Env>;
-

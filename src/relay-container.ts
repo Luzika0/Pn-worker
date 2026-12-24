@@ -1,3 +1,4 @@
+import { openRelay } from "./network/upgrade";
 import { DurableObject } from "cloudflare:workers";
 
 export class PnRelay extends DurableObject {
@@ -16,28 +17,36 @@ export class PnRelay extends DurableObject {
         env:{VLESS_UUIDS:key}});
     }
     await container.setInactivityTimeout(900000);
-    const port=container.getTcpPort(8080);
-    for(let i=0;i<60;i++){
-      const socket=port.connect("10.0.0.1:8080");
-      try{await socket.opened;return;}
-      catch{await new Promise(resolve=>setTimeout(resolve,200));}
-      finally{void socket.close().catch(()=>{});}
-    }
-    throw Error("Relay listener unavailable");
+  }
+  private async upgrade(){
+    return openRelay(async signal=>{
+      this.starting??=this.start().finally(()=>{this.starting=undefined;});
+      await this.starting;
+      const port=this.ctx.container!.getTcpPort(8080);
+      return port.fetch("http://vpn:8080/ws",{headers:{Upgrade:"websocket"},signal});
+    });
   }
   async fetch(request:Request):Promise<Response>{
     if(new URL(request.url).pathname!=="/udp"||request.headers.get("Upgrade")?.toLowerCase()!=="websocket")return new Response(null,{status:404});
-    await this.probe();
+    let r:Response;
+    try { r=await this.upgrade(); }
+    catch(error){
+      const message=error instanceof Error ? error.message : "";
+      const status=message==="Relay listener unavailable"?503:502;
+      console.error("[PnRelay]",status===503?"listener_timeout":message==="Relay upgrade rejected"?"upgrade_rejected":"startup_failed");
+      return new Response(null,{status});
+    }
     const key=await this.ctx.storage.get<string>("service-uuid");
     if(!key)throw Error("Missing service credential");
-    const r=await this.ctx.container!.getTcpPort(8080).fetch("http://vpn:8080/ws",{headers:{Upgrade:"websocket"}});
     if(!r.webSocket)return new Response(null,{status:502});
     // Private DO response only. The outer Worker constructs a fresh handshake.
     return new Response(null,{status:101,webSocket:r.webSocket,headers:{"X-Relay-Key":key.replaceAll("-","")}});
   }
   async probe(){
-    this.starting??=this.start().finally(()=>{this.starting=undefined;});
-    await this.starting;
+    const response=await this.upgrade();
+    const ws=response.webSocket!;
+    ws.accept();
+    ws.close(1000,"probe");
     return {listener:true,service:"pn-worker-udp"};
   }
 }

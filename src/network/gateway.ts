@@ -5,10 +5,29 @@ import {Ledger} from "./ledger";
 import {relayTcp,type ByteChannel} from "./relay";
 import type {PnRelay} from "../relay-container";
 
-export function webChannel(ws:WebSocket):ByteChannel & {prepend(b:Uint8Array):void}{
+const safeReasons=new Set([
+  "blocked","expired","ip_mismatch","quota_exhausted","connection_limit","state_changed","unknown_account",
+  "Extensions unsupported","Incomplete header","Disable mux for hybrid transport","Unsupported VLESS version",
+  "Destination blocked","Blocked","Ambiguous destination","DNS unavailable","DNS no A records",
+  "Blocked DNS result","Expired","Relay unavailable","Relay listener unavailable","Socket unavailable",
+  "invalid renewal","lease exhausted","session closed","Invalid port","Unsupported address type",
+]);
+export function gatewayReason(error:unknown){
+  if(!(error instanceof Error))return "unexpected";
+  if(safeReasons.has(error.message))return error.message;
+  if(/D1_ERROR|SQLITE/i.test(error.message))return "database_error";
+  if(/prohibited|disallowed|forbidden|not allowed/i.test(error.message))return "egress_restricted";
+  if(/refused/i.test(error.message))return "connection_refused";
+  if(/timeout|timed out/i.test(error.name+" "+error.message))return "timeout";
+  if(/reset|connection lost/i.test(error.message))return "connection_lost";
+  return error instanceof TypeError?"type_error":"unexpected";
+}
+
+export function webChannel(ws:WebSocket):ByteChannel & {prepend(b:Uint8Array):void; fail(code:number):void}{
   const q:Uint8Array[]=[];
   let size=0,ended=false,wake:undefined|(()=>void);
-  const close=()=>{if(ended)return;ended=true;wake?.();try{ws.close(1000,"closed");}catch{}};
+  const finish=(code:number)=>{if(ended)return;ended=true;wake?.();try{ws.close(code,code===1000?"closed":"Unavailable");}catch{}};
+  const close=()=>finish(1000);
   ws.binaryType="arraybuffer";
   ws.addEventListener("close",close);
   ws.addEventListener("error",close);
@@ -18,7 +37,7 @@ export function webChannel(ws:WebSocket):ByteChannel & {prepend(b:Uint8Array):vo
     if(e.data.byteLength){q.push(new Uint8Array(e.data));size+=e.data.byteLength;wake?.();}
   });
   ws.accept();
-  return {close,prepend(b){if(b.length){q.unshift(b);size+=b.length;}},
+  return {close,fail:finish,prepend(b){if(b.length){q.unshift(b);size+=b.length;}},
     async read(){while(!ended&&!q.length)await new Promise<void>(r=>{wake=r;});
       if(ended)return null;const b=q.shift()!;size-=b.length;return b;},
     async write(b){if(ended||ws.readyState!==1||(ws as unknown as {bufferedAmount?:number}).bufferedAmount!>1048576)throw Error("Socket unavailable");ws.send(b);}
@@ -38,16 +57,29 @@ export async function header(client:ByteChannel){
 }
 function literal(host:string){return /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(host);}
 export async function destination(host:string,port:number):Promise<string>{
+  return (await addresses(host,port))[0];
+}
+export async function addresses(host:string,port:number,lookup:typeof fetch=fetch):Promise<string[]>{
   if(!isAllowedDestination(host,port))throw Error("Blocked");
-  if(literal(host))return host;
+  if(literal(host))return [host];
   if(/^[\d.]+$/.test(host)||new URL("https://"+host).hostname!==host.toLowerCase())throw Error("Ambiguous destination");
-  const r=await fetch("https://cloudflare-dns.com/dns-query?type=A&name="+encodeURIComponent(host),{
+  const r=await lookup("https://cloudflare-dns.com/dns-query?type=A&name="+encodeURIComponent(host),{
     headers:{accept:"application/dns-json"},redirect:"error",signal:AbortSignal.timeout(5000)});
   if(!r.ok)throw Error("DNS unavailable");
   const data=await r.json() as {Answer?:{type:number;data:string}[]};
-  const ip=data.Answer?.find(x=>x.type===1)?.data;
-  if(!ip||!literal(ip)||!isAllowedDestination(ip,port))throw Error("Blocked DNS result");
-  return ip;
+  const records=data.Answer?.filter(x=>x.type===1)??[];
+  if(!records.length)throw Error("DNS no A records");
+  const ips=records.map(x=>x.data).filter(ip=>literal(ip)&&isAllowedDestination(ip,port));
+  if(!ips.length)throw Error("Blocked DNS result");
+  return [...new Set(ips)].slice(0,2);
+}
+async function connectTcp(ips:string[],port:number){
+  try{return await tcp(ips[0],port);}
+  catch(error){
+    if(!ips[1])throw error;
+    // No payload has been sent. Only try another validated A record.
+    return tcp(ips[1],port);
+  }
 }
 async function tcp(hostname:string,port:number):Promise<ByteChannel>{
   const socket=connect({hostname,port});
@@ -60,6 +92,7 @@ async function tcp(hostname:string,port:number):Promise<ByteChannel>{
 }
 async function udp(stub:DurableObjectStub<PnRelay>,ip:string,port:number){
   const r=await stub.fetch("https://relay.invalid/udp",{headers:{Upgrade:"websocket"}});
+  if(r.status===503)throw Error("Relay listener unavailable");
   const key=r.headers.get("X-Relay-Key");
   if(!r.webSocket||!key||!/^[a-f0-9]{32}$/.test(key))throw Error("Relay unavailable");
   const channel=webChannel(r.webSocket);
@@ -82,10 +115,10 @@ export async function serve(ws:WebSocket,db:D1Database,ip:string,relay:()=>Durab
     let upstream:ByteChannel|undefined,started=false;
     try{
       stage="destination";
-      const host=await destination(v.address,v.port);
+      const ips=await addresses(v.address,v.port);
       if(lease.expiresAt*1000<=Date.now()||ws.readyState!==1)throw Error("Expired");
       stage=route==="worker"?"tcp-connect":"udp-connect";
-      upstream=route==="worker"?await tcp(host,v.port):await udp(relay(),host,v.port);
+      upstream=route==="worker"?await connectTcp(ips,v.port):await udp(relay(),ips[0],v.port);
       if(lease.expiresAt*1000<=Date.now()||ws.readyState!==1)throw Error("Expired");
       stage="response";
       if(route==="worker")await client.write(new Uint8Array([0,0]));
@@ -94,10 +127,12 @@ export async function serve(ws:WebSocket,db:D1Database,ip:string,relay:()=>Durab
       stage="relay";
       await relayTcp(client,upstream,lease,ledger);
     }finally{
-      if(!started){await upstream?.close();await ledger.release(lease,{uploadedBytes:0,downloadedBytes:0});}
+      if(!started){try{await upstream?.close();}finally{await ledger.release(lease,{uploadedBytes:0,downloadedBytes:0});}}
     }
   }catch(e){
-    console.error("[VPN Gateway]",stage,e instanceof Error?e.name:"Unknown error");
+    const reason=gatewayReason(e);
+    console.error("[VPN Gateway]",stage,reason);
+    client.fail(stage==="header"||stage==="admission"&&reason!=="database_error"?1008:1011);
     throw e;
   }finally{clearTimeout(timeout);client.close();}
 }
