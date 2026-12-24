@@ -52,3 +52,18 @@ it("blocks cross-origin administrator mutations",async()=>{
   const r=await handlePortal(new Request("https://worker.kh-host.site/api/portal/admin/accounts",{method:"POST",headers:{Origin:"https://evil.invalid","Content-Type":"application/json"},body:"{}"}),{PORTAL_DB:{} as D1Database,PORTAL_ORIGIN:"https://worker.kh-host.site"});
   expect(r.status).toBe(403);
 });
+
+it("separates sandbox and live PayWay checkout destinations",async()=>{
+  const p=await purchaseForm("merchant","secret",id,PLANS[0],"https://worker.kh-host.site","a".repeat(48),new Date("2026-12-24T02:00:00Z"),"live");
+  expect(p.action).toBe("https://checkout.payway.com.kh/api/payment-gateway/v1/payments/purchase");
+  expect(p.fields.amount).toBe("0.89");
+});
+it("does not open live checkout or claim a trial before gateway readiness",async()=>{
+  const {handlePortal}=await import("../src/portal/http");
+  const fakeDb={prepare(sql:string){expect(sql).toContain("portal_sessions");return {bind(){return {async first(){return {role:"user",subject:"42"}}}}}}} as unknown as D1Database;
+  const env={PORTAL_DB:fakeDb,PORTAL_ORIGIN:"https://worker.kh-host.site",PAYWAY_MODE:"live",PAYWAY_MERCHANT_ID:"merchant",PAYWAY_API_KEY:"secret",PROVISION_ORIGIN:"https://authority.example",PROVISION_TOKEN:"a".repeat(32)};
+  const plans=await handlePortal(new Request("https://worker.kh-host.site/api/portal/plans"),env);
+  expect((await plans.json() as {paymentsEnabled:boolean}).paymentsEnabled).toBe(false);
+  const r=await handlePortal(new Request("https://worker.kh-host.site/api/portal/trial",{method:"POST",headers:{Origin:"https://worker.kh-host.site",Cookie:"__Host-pn_session="+"a".repeat(64)}}),env);
+  expect(r.status).toBe(503);
+});

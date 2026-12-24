@@ -1,9 +1,10 @@
-import { handlePortal, type PortalEnv } from "./portal/http";
+import { handlePortal, reconcilePortal, type PortalEnv } from "./portal/http";
 
 interface Env extends PortalEnv {}
 const json=(data:object,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
 
 export default {
+  async scheduled(_controller:ScheduledController,env:Env):Promise<void>{await reconcilePortal(env);},
   async fetch(request:Request,env:Env):Promise<Response>{
     const path=new URL(request.url).pathname;
     if(path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/"))return handlePortal(request,env);
@@ -16,3 +17,4 @@ export default {
     return json({error:"not_found"},404);
   }
 } satisfies ExportedHandler<Env>;
+

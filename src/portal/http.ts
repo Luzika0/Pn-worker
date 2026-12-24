@@ -2,11 +2,11 @@ import { randomHex, sha256, sameSecret, cookieValue, secureCookie, pkce } from "
 import { exchangeTelegram, telegramAuthUrl } from "./telegram";
 import { PLANS, getPlan, UUID, vlessLink } from "./plans";
 import { accountPatch, ContainerApi } from "./container";
-import { checkPayment, purchaseForm } from "./payway";
+import { checkPayment, purchaseForm, type PaymentEnvironment } from "./payway";
 import { portalPage } from "./ui";
 import { hybridGatewayReady } from "../vless/hybrid";
 
-export interface PortalEnv {
+export interface PortalEnv extends ProvisionEnv {
   PORTAL_DB?:D1Database;
   PORTAL_ORIGIN?:string;
   PORTAL_ADMIN_USERNAME?:string;
@@ -21,7 +21,7 @@ export interface PortalEnv {
 }
 type Session={role:"admin"|"user";subject:string};
 type Member={telegram_sub:string;display_name:string;vpn_uuid:string|null;plan_id:string|null;created_at:number};
-type Order={id:string;callback_hash:string;telegram_sub:string;plan_id:string;amount_cents:number;state:"pending"|"paid_sandbox";created_at:number;checked_at:number;paid_at:number|null};
+type Order={id:string;callback_hash:string;telegram_sub:string;plan_id:string;amount_cents:number;state:"pending"|"paid_sandbox"|"paid";environment:PaymentEnvironment;created_at:number;checked_at:number;paid_at:number|null};
 class HttpError extends Error { constructor(public status:number,message:string){super(message);} }
 const SESSION="__Host-pn_session", OIDC="__Host-pn_oidc";
 const now=()=>Math.floor(Date.now()/1000);
@@ -69,44 +69,83 @@ async function rate(db:D1Database,key:string,limit:number,window:number):Promise
   const row=await db.prepare("INSERT INTO portal_login_limits(key,bucket,attempts) VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN bucket=excluded.bucket THEN attempts+1 ELSE 1 END,bucket=excluded.bucket RETURNING attempts").bind(key,bucket).first<{attempts:number}>();
   if(!row||row.attempts>limit)throw new HttpError(429,"Too many requests. Try again later.");
 }
+function liveReady(env:PortalEnv):boolean{
+  return hybridGatewayReady()&&provisioningConfigured(env)&&!!env.CONTAINER_ORIGIN&&!!env.CONTAINER_ADMIN_PASSWORD;
+}
+function paymentMode(env:PortalEnv):PaymentEnvironment|null{
+  return (env.PAYWAY_MODE==="sandbox"||env.PAYWAY_MODE==="live")&&!!env.PAYWAY_MERCHANT_ID&&!!env.PAYWAY_API_KEY?env.PAYWAY_MODE:null;
+}
 function paymentEnabled(env:PortalEnv):boolean{
-  return env.PAYWAY_MODE==="sandbox"&&!!env.PAYWAY_MERCHANT_ID&&!!env.PAYWAY_API_KEY;
+  const mode=paymentMode(env);return mode==="sandbox"||mode==="live"&&liveReady(env);
 }
 async function checkOrder(db:D1Database,env:PortalEnv,id:string,subject?:string):Promise<{id:string;state:string}>{
   if(!/^[a-f0-9]{20}$/.test(id))throw new HttpError(404,"Order not found");
-  const order=await db.prepare("SELECT * FROM portal_orders WHERE id=?").bind(id).first<Order>();
+  const order=await db.prepare("SELECT * FROM portal_checkouts WHERE id=?").bind(id).first<Order>();
   if(!order||(subject!==undefined&&order.telegram_sub!==subject))throw new HttpError(404,"Order not found");
-  if(order.state==="paid_sandbox")return {id,state:order.state};
-  if(!paymentEnabled(env))throw new HttpError(503,"Sandbox payment is not configured");
+  if(order.state!=="pending")return {id,state:order.state};
+  if(paymentMode(env)!==order.environment)throw new HttpError(503,"Order payment environment not configured");
   const t=now();
-  const claimed=await db.prepare("UPDATE portal_orders SET checked_at=? WHERE id=? AND state='pending' AND checked_at<=? RETURNING id").bind(t,id,t-15).first<{id:string}>();
+  const claimed=await db.prepare("UPDATE portal_checkouts SET checked_at=? WHERE id=? AND state='pending' AND checked_at<=? RETURNING id").bind(t,id,t-15).first<{id:string}>();
   if(!claimed)return {id,state:"pending"};
-  // The callback body is never treated as proof of payment.
-  if(await checkPayment(env.PAYWAY_MERCHANT_ID!,env.PAYWAY_API_KEY!,id,order.amount_cents)){
-    await db.prepare("UPDATE portal_orders SET state='paid_sandbox',paid_at=? WHERE id=? AND state='pending'").bind(t,id).run();
-    return {id,state:"paid_sandbox"};
+  // The callback is never proof of payment. The verified state transition and
+  // entitlement trigger commit atomically, before the authority network request.
+  if(await checkPayment(env.PAYWAY_MERCHANT_ID!,env.PAYWAY_API_KEY!,id,order.amount_cents,fetch,order.environment)){
+    const state=order.environment==="live"?"paid":"paid_sandbox";
+    await db.prepare("UPDATE portal_checkouts SET state=?,paid_at=? WHERE id=? AND state='pending'").bind(state,t,id).run();
+    if(state==="paid"){
+      const row=await managedFor(db,order.telegram_sub);
+      if(row)await syncManaged(db,env,row,t);
+    }
+    return {id,state};
   }
   return {id,state:"pending"};
+}
+export async function reconcilePortal(env:PortalEnv):Promise<void>{
+  const db=env.PORTAL_DB;if(!db)return;
+  const t=now(),mode=paymentMode(env);
+  if(mode){
+    // Callback-independent recovery for recent orders. ABA's check endpoint
+    // only covers seven days; older unresolved orders need reconciliation via
+    // the transaction-detail endpoint or merchant support.
+    const orders=await db.prepare("SELECT id FROM portal_checkouts WHERE environment=? AND state='pending' AND created_at>=? AND checked_at<=? ORDER BY checked_at LIMIT 10").bind(mode,t-7*86400,t-60).all<{id:string}>();
+    await Promise.allSettled(orders.results.map(order=>checkOrder(db,env,order.id)));
+  }
+  await reconcileManaged(db,env,t);
 }
 async function profile(db:D1Database,env:PortalEnv,s:Session){
   const member=await db.prepare("SELECT * FROM portal_members WHERE telegram_sub=?").bind(s.subject).first<Member>();
   if(!member)throw new HttpError(401,"Member not found");
-  let expiry:string|null=null,status="No subscription",link:string|null=null;
-  if(member.vpn_uuid){
+  let expiry:string|null=null,status="No subscription",link:string|null=null,usedBytes:number|null=null;
+  let managed=await managedFor(db,s.subject);
+  if(managed&&managed.synced_revision<managed.revision){
+    if(await syncManaged(db,env,managed,now()))managed=await managedFor(db,s.subject);
+  }
+  const uuid=managed?.uuid??member.vpn_uuid;
+  const eligible=trialEligibility(managed,now());
+  if(managed){
+    expiry=new Date(managed.expires_at*1000).toISOString();
+    status=managed.blocked?"Disabled":managed.expires_at<=now()?"Expired":managed.synced_revision<managed.revision?"Provisioning":"Active";
+  }
+  if(uuid&&(!managed||status==="Active")){
     try{
-      const account=(await backend(env).accounts()).find(a=>a.uuid.toLowerCase()===member.vpn_uuid!.toLowerCase());
+      const account=(await backend(env).accounts()).find(a=>a.uuid.toLowerCase()===uuid.toLowerCase());
       if(account){
-        expiry=account.expiresAt??null;
+        if(!managed)expiry=account.expiresAt??null;
         const valid=!expiry||Number.isFinite(Date.parse(expiry))&&Date.parse(expiry)>Date.now();
-        const quota=account.bandwidthLimitBytes??0, used=account.usedBytes??0;
+        const quota=account.bandwidthLimitBytes??0,used=account.usedBytes??0;
+        usedBytes=used;
         const active=account.enabled&&valid&&(!quota||used<quota);
         status=!account.enabled?"Disabled":!valid?"Expired":!active?"Quota reached":!expiry&&account.validityDays?"Starts on first use":"Active";
-        if(active&&hybridGatewayReady())link=vlessLink(account.uuid,new URL(origin(env)).hostname);
+        if(active&&liveReady(env))link=vlessLink(account.uuid,new URL(origin(env)).hostname);
       }else status="Account unavailable";
     }catch{status="VPN backend unavailable";}
   }
-  const orders=await db.prepare("SELECT id,plan_id,amount_cents,state,created_at FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10").bind(s.subject).all();
-  return {role:"user",name:member.display_name,plan:getPlan(member.plan_id)?.label??null,expiresAt:expiry,status,vless:link,orders:orders.results,plans:PLANS,paymentsEnabled:paymentEnabled(env)};
+  const orders=await db.prepare("SELECT id,plan_id,amount_cents,state,created_at,environment,0 AS legacy FROM portal_checkouts WHERE telegram_sub=? UNION ALL SELECT id,plan_id,amount_cents,state,created_at,environment,1 AS legacy FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10").bind(s.subject,s.subject).all();
+  return {role:"user",name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
+    expiresAt:expiry,status,vless:link,orders:orders.results,plans:PLANS,paymentsEnabled:paymentEnabled(env)&&(!member.vpn_uuid||paymentMode(env)==="sandbox"),
+    paymentMode:paymentMode(env),trial:{...TRIAL,eligible:eligible.eligible&&!member.vpn_uuid,available:liveReady(env),retryAt:eligible.retryAt?new Date(eligible.retryAt*1000).toISOString():null},
+    usage:{usedBytes,limitBytes:managed?.plan_id==="trial"?TRIAL.bytes:null,clientIpLimit:managed?.plan_id==="trial"?1:null}};
+
 }
 export async function handlePortal(request:Request,env:PortalEnv):Promise<Response>{
   const url=new URL(request.url),path=url.pathname,method=request.method;
@@ -119,8 +158,8 @@ export async function handlePortal(request:Request,env:PortalEnv):Promise<Respon
     if(url.origin!==base)throw new HttpError(403,"Use the configured portal domain");
     const callback=path.match(/^\/api\/portal\/payway\/notify\/([a-f0-9]{20})\/([a-f0-9]{48})$/);
     if(callback&&method==="POST"){
-      if(!paymentEnabled(env))throw new HttpError(404,"Not found");
-      const order=await db.prepare("SELECT callback_hash FROM portal_orders WHERE id=?").bind(callback[1]).first<{callback_hash:string}>();
+      if(!paymentMode(env))throw new HttpError(404,"Not found");
+      const order=await db.prepare("SELECT callback_hash FROM portal_checkouts WHERE id=?").bind(callback[1]).first<{callback_hash:string}>();
       if(!order||!await sameSecret(order.callback_hash,await sha256(callback[2])))throw new HttpError(404,"Not found");
       const data=await readBody(request);
       if(data.tran_id!==callback[1])throw new HttpError(400,"Invalid transaction");
@@ -168,22 +207,33 @@ export async function handlePortal(request:Request,env:PortalEnv):Promise<Respon
       if(!s)throw new HttpError(401,"Sign in first");
       return s.role==="admin"?json({role:"admin"}):json(await profile(db,env,s));
     }
+    if(path==="/api/portal/trial"&&method==="POST"){
+      const user=requireRole(s,"user");
+      if(!liveReady(env))throw new HttpError(503,"Trial activation will open when the VPN gateway is ready");
+      await rate(db,"trial:"+user.subject,5,600);
+      const row=await claimTrial(db,user.subject,now());
+      if(!row)throw new HttpError(409,"Trial unavailable: an active subscription, manual account, suspension, or cooldown prevents a new trial");
+      await syncManaged(db,env,row,now());
+      return json(await profile(db,env,user),201);
+    }
     if(path==="/api/portal/orders"&&method==="POST"){
       const user=requireRole(s,"user");
-      if(!paymentEnabled(env))throw new HttpError(503,"PayWay sandbox is not configured");
+      if(!paymentEnabled(env))throw new HttpError(503,"Checkout is not enabled");
+      const mode=paymentMode(env)!;
       await rate(db,"order:"+user.subject,5,600);
       const b=await readBody(request),plan=getPlan(b.planId);
       if(!plan)throw new HttpError(400,"Invalid plan");
       const id=randomHex(10),callbackKey=randomHex(24);
-      await db.prepare("INSERT INTO portal_orders(id,telegram_sub,plan_id,amount_cents,created_at,callback_hash) VALUES(?,?,?,?,?,?)").bind(id,user.subject,plan.id,plan.cents,now(),await sha256(callbackKey)).run();
-      return json({id,...await purchaseForm(env.PAYWAY_MERCHANT_ID!,env.PAYWAY_API_KEY!,id,plan,base,callbackKey)},201);
+      const created=await db.prepare("INSERT INTO portal_checkouts(id,telegram_sub,plan_id,amount_cents,created_at,callback_hash,candidate_uuid,environment) SELECT ?,telegram_sub,?,?,?,?,?,? FROM portal_members WHERE telegram_sub=? AND (?='sandbox' OR vpn_uuid IS NULL) AND NOT EXISTS(SELECT 1 FROM portal_managed WHERE telegram_sub=? AND blocked=1) RETURNING id").bind(id,plan.id,plan.cents,now(),await sha256(callbackKey),crypto.randomUUID(),mode,user.subject,mode,user.subject).first();
+      if(!created)throw new HttpError(409,"Account not eligible for self-service checkout");
+      return json({id,...await purchaseForm(env.PAYWAY_MERCHANT_ID!,env.PAYWAY_API_KEY!,id,plan,base,callbackKey,new Date(),mode)},201);
     }
     const orderPath=path.match(/^\/api\/portal\/orders\/([a-f0-9]{20})\/check$/);
     if(orderPath&&method==="POST"){const user=requireRole(s,"user");return json(await checkOrder(db,env,orderPath[1],user.subject));}
     if(path.startsWith("/api/portal/admin/")){
       requireRole(s,"admin");
       if(path==="/api/portal/admin/members"&&method==="GET"){
-        const members=await db.prepare("SELECT telegram_sub,display_name,vpn_uuid,plan_id,created_at FROM portal_members ORDER BY created_at DESC LIMIT 1000").all<Member>();
+        const members=await db.prepare("SELECT m.telegram_sub,m.display_name,COALESCE(p.uuid,m.vpn_uuid) AS vpn_uuid,COALESCE(p.plan_id,m.plan_id) AS plan_id,m.created_at,p.expires_at,p.trial_retry_at,p.blocked,p.revision,p.synced_revision FROM portal_members m LEFT JOIN portal_managed p ON p.telegram_sub=m.telegram_sub ORDER BY m.created_at DESC LIMIT 1000").all<Member>();
         return json({members:members.results,plans:PLANS});
       }
       if(path==="/api/portal/admin/accounts"&&method==="GET")return json({accounts:await backend(env).accounts()});
@@ -192,21 +242,32 @@ export async function handlePortal(request:Request,env:PortalEnv):Promise<Respon
         try{data=accountPatch(b,true);}catch{throw new HttpError(400,"Invalid account settings");}
         return json(await backend(env).create({...data,uuid:crypto.randomUUID()}),201);
       }
+      const managedPath=path.match(/^\/api\/portal\/admin\/members\/([0-9]{1,32})\/suspension$/);
+      if(managedPath&&method==="POST"){
+        const body=await readBody(request);
+        if(typeof body.blocked!=="boolean")throw new HttpError(400,"Invalid suspension");
+        const row=await db.prepare("UPDATE portal_managed SET blocked=?,revision=revision+1,sync_attempt_at=0 WHERE telegram_sub=? AND blocked<>? RETURNING *").bind(body.blocked?1:0,managedPath[1],body.blocked?1:0).first<Managed>();
+        if(row)await syncManaged(db,env,row,now());
+        else if(!await managedFor(db,managedPath[1]))throw new HttpError(404,"Managed member not found");
+        return json({ok:true});
+      }
       const link=path.match(/^\/api\/portal\/admin\/members\/([0-9]{1,32})\/link$/);
       if(link&&method==="POST"){
         const b=await readBody(request),plan=getPlan(b.planId),uuid=typeof b.uuid==="string"?b.uuid.toLowerCase():"";
         if(!plan||!UUID.test(uuid))throw new HttpError(400,"Valid account UUID and plan required");
+        if(await db.prepare("SELECT uuid FROM portal_managed WHERE uuid=?").bind(uuid).first())throw new HttpError(409,"Automatically managed accounts cannot be linked manually");
         if(!(await backend(env).accounts()).some(a=>a.uuid.toLowerCase()===uuid))throw new HttpError(404,"VPN account not found");
         const already=await db.prepare("SELECT telegram_sub FROM portal_members WHERE vpn_uuid=? AND telegram_sub<>?").bind(uuid,link[1]).first();
         if(already)throw new HttpError(409,"VPN account already linked to another member");
         try{
-          const result=await db.prepare("UPDATE portal_members SET vpn_uuid=?,plan_id=? WHERE telegram_sub=? RETURNING telegram_sub").bind(uuid,plan.id,link[1]).first();
-          if(!result)throw new HttpError(404,"Member not found");
+          const result=await db.prepare("UPDATE portal_members SET vpn_uuid=?,plan_id=? WHERE telegram_sub=? AND NOT EXISTS(SELECT 1 FROM portal_managed WHERE telegram_sub=portal_members.telegram_sub OR uuid=?) AND NOT EXISTS(SELECT 1 FROM portal_checkouts WHERE telegram_sub=portal_members.telegram_sub AND environment='live') RETURNING telegram_sub").bind(uuid,plan.id,link[1],uuid).first();
+          if(!result)throw new HttpError(409,"Member unavailable for manual linking");
         }catch(e){if(e instanceof HttpError)throw e;throw new HttpError(409,"Could not link account");}
         return json({ok:true});
       }
       const acct=path.match(/^\/api\/portal\/admin\/accounts\/([0-9a-f-]+)$/i);
       if(acct&&UUID.test(acct[1])){
+        if(await db.prepare("SELECT uuid FROM portal_managed WHERE uuid=?").bind(acct[1].toLowerCase()).first())throw new HttpError(409,"Manage this automatic account in Telegram members");
         if(method==="PATCH"){let data;try{data=accountPatch(await readBody(request));}catch{throw new HttpError(400,"Invalid account settings");}return json(await backend(env).patch(acct[1].toLowerCase(),data));}
         if(method==="DELETE"){const result=await backend(env).remove(acct[1].toLowerCase());await db.prepare("UPDATE portal_members SET vpn_uuid=NULL,plan_id=NULL WHERE vpn_uuid=?").bind(acct[1].toLowerCase()).run();return json(result);}
       }
@@ -214,3 +275,4 @@ export async function handlePortal(request:Request,env:PortalEnv):Promise<Respon
     throw new HttpError(404,"Not found");
   }catch(e){return e instanceof HttpError?json({error:e.message},e.status):json({error:"Service unavailable"},503);}
 }
+

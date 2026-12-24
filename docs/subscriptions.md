@@ -1,0 +1,35 @@
+# Automatic subscriptions and trial lifecycle
+
+Telegram's verified stable subject is the account identity. Each new customer receives one random UUID when a trial is claimed or a verified live payment is settled; renewals reuse the UUID. No manual administrator assignment. The trial starts at claim time, not first VPN use.
+
+| Plan | Price (USD) | Duration | Traffic | Client IP |
+|---|---:|---:|---:|---:|
+| Free trial | 0 | 3 days | 30,000,000,000 bytes (combined upload + download) | 1 registered IP |
+| 14 days | 0.89 | 14 days | Unlimited | No trial IP restriction |
+| 1 month | 1.49 | 30 days | Unlimited | No trial IP restriction |
+| 3 months | 3.99 | 90 days | Unlimited | No trial IP restriction |
+
+A new trial can be **claimed** seven full days after previous trial expiry, not after initial claim. Exhausting the data cap early does not shorten that cooldown. An active paid plan or a suspension blocks new trials. A paid purchase during a trial starts paid validity immediately; renewal extends from the later of payment time and current *paid* expiry. Existing legacy/manual accounts are not converted automatically. A paid entitlement keeps the single UUID but removes the trial quota and IP limit. Both account types have a 64 concurrent stream ceiling as a safety bound; this is not a device count. Trial IP registration must be reset only on a new trial quota epoch. One Telegram identity is not proof of one human; additional fraud controls can be added later.
+
+## Database
+
+Apply the full idempotent schema.sql to the separate portal D1 **before** deploying the new code. New tables portal_managed and portal_checkouts leave earlier sandbox history intact. One conditional UPSERT serializes trial claims. A verified live order's transition from pending to paid and its entitlement update are one SQLite transaction via a trigger. Repeated callbacks cannot add time twice. Sandbox is explicitly isolated. The managed row is a durable latest-state outbox: revision > synced_revision means delivery is pending. A five-minute scheduled reconciler checks recent pending payment orders and retries pending snapshots. ABA Check Transaction covers only seven days, so older unresolved live orders require transaction-detail reconciliation and support; refunds/chargebacks require a controlled operational process. No live checkout is enabled by default.
+
+## Authority integration contract (not yet implemented on the existing backend)
+
+Configure PROVISION_ORIGIN for a separate HTTPS VPN authority service and PROVISION_TOKEN as a scoped Cloudflare secret (at least 32 characters); never provide the portal's raw admin credentials to browsers. Worker sends PUT /internal/v1/entitlements/{uuid}, with Bearer token and JSON:
+
+    {uuid, planId, expiresAt, enabled, revision, quotaEpoch,
+     bandwidthLimitBytes, clientIpLimit, deviceLimit}
+
+The endpoint must implement:
+- Authenticate with constant-time comparison (prefer private service binding or mTLS in production). Only this provisioning service may mutate the managed namespace.
+- Atomically insert/update account by UUID. Reject collisions with legacy accounts, reject older revisions, and treat an identical revision/payload as an idempotent replay. Do not advance expiry, quota epoch or counters on delivery retries.
+- Persist absolute UTC expiry from the payload, including if the account has never connected; reject expired or disabled accounts on every admission and disconnect existing sessions at expiry. A delayed delivery must never restart the clock. Resume must not revive an expired plan.
+- Enforce one registered original client IP per free trial, a single shared upload/download quota across TCP and UDP sessions, and reservation-based byte accounting. Reset byte accounting and registered trial IP exactly once when the quota epoch changes. Paid plan bandwidthLimitBytes=0 and clientIpLimit=0 are unlimited by design. DeviceLimit is a concurrent stream safety ceiling.
+- Atomically persist the latest revision and acknowledge {uuid, revision, applied:true} only once this exact snapshot is durably effective. On any networking failure, the portal retries; reject stale deliveries even if they arrive after a newer revision (e.g. suspension). Ensure the existing account status API returns current expiry and usage.
+- Keep both legacy and managed namespaces separate and restrict admin mutation of managed subscriptions to the portal. An administrator can suspend/resume a managed member; the state is revision-synchronized, so an unreachable authority may delay enforcement. Admin must investigate delivery failures.
+
+Current public /ws and /vless remain disabled until shared admission/relay is integrated and tested. Trial claims and new live checkout are likewise closed to avoid starting a paid or free timer before the VPN is usable. Sandbox checkout, DB settlement and signed delivery are testable without deployment. Set PAYWAY_MODE=live and merchant-specific live credentials only after merchant approval, webhook verification, real authority integration and rollout tests; never convert a sandbox order to live. Verify CA trust and configured origins. Neither the Go API nor Cloudflare Container repository is changed by this PR.
+
+Run node --test scripts/subscriptions.test.mjs for real SQLite state transition tests, then npm run typecheck, npm run test and npm run build. Test exact usage exhaustion and original client IP across real concurrent TCP + UDP streams before turning on production service.
