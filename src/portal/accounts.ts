@@ -63,9 +63,13 @@ export async function accountRoute(db:D1Database,path:string,method:string,hosts
   if(!match||!UUID.test(match[1]))return;
   const [,id,action]=match;
   if(action==="config"&&method==="GET"){
-    if(!await db.prepare("SELECT uuid FROM vpn_access WHERE uuid=?").bind(id).first())throw new HttpError(404,"Unknown account");
+    const account=await db.prepare(`SELECT coalesce(p.plan_id,m.plan_id) AS plan_id
+      FROM vpn_access a LEFT JOIN portal_managed p ON p.uuid=a.uuid
+      LEFT JOIN portal_members m ON m.vpn_uuid=a.uuid WHERE a.uuid=?`)
+      .bind(id).first<{plan_id:string|null}>();
+    if(!account)throw new HttpError(404,"Unknown account");
     const {host,address}=await settings(db,hosts);
-    const link=vlessLink(id,host,address);
+    const link=vlessLink(id,host,address,account.plan_id);
     const code=qr(0,"M");
     code.addData(link);code.make();
     return result({link,image:code.createDataURL(4,16)});

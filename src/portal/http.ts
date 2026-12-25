@@ -142,7 +142,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
     if(status==="Active"&&managed.plan_id==="trial"&&usedBytes>=TRIAL.bytes)status="Quota reached";
     if(status==="Active"){
       const cfg=await settings(db,vpnHosts(origin(env),env.VPN_CUSTOM_DOMAINS));
-      link=vlessLink(managed.uuid,cfg.host,cfg.address);
+      link=vlessLink(managed.uuid,cfg.host,cfg.address,managed.plan_id);
     }
   }else if(uuid&&(!managed||status==="Active")){
     try{
@@ -155,7 +155,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
         status=manual.blocked?"Disabled":manual.expires_at<=now()?"Expired":manual.quota_bytes&&manual.used>=manual.quota_bytes?"Quota reached":manual.validity_days&&!manual.first_used?"Starts on first use":"Active";
         if(liveReady(env)&&(status==="Active"||status==="Starts on first use")){
           const cfg=await settings(db,vpnHosts(origin(env),env.VPN_CUSTOM_DOMAINS));
-          link=vlessLink(uuid,cfg.host,cfg.address);
+          link=vlessLink(uuid,cfg.host,cfg.address,member.plan_id);
         }
       }else{
       const account=(await backend(env).accounts()).find(a=>a.uuid.toLowerCase()===uuid.toLowerCase());

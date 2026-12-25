@@ -1,3 +1,6 @@
+import {brandIcon,favicon} from "./brand";
+import manrope from "./fonts/manrope.woff2?inline";
+import shield from "./art/shield.svg?raw";
 import {randomHex} from "./crypto";
 
 // Layout adapted from Luzika0/cloudlfare-container public/admin.html.
@@ -5,7 +8,8 @@ export function adminPage(){
  const nonce=randomHex(24);
  return new Response(String.raw`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PN-CAM Control Panel</title>
-<style>
+${favicon}<style>
+@font-face{font-family:Manrope;src:url("${manrope}") format("woff2");font-weight:200 800;font-display:swap}
 :root{color-scheme:light;--bg:#f6fbfa;--surface:#fff;--mint:#2AE8C6;--mint-dark:#079e86;--mint-soft:#e7fbf6;--ink:#142c29;--muted:#718581;--line:#e4efec;--danger:#c34d59;--danger-soft:#fff0f1;--shadow:0 14px 40px rgba(23,75,65,.075);--shadow-hover:0 18px 46px rgba(23,75,65,.12)}
 *{box-sizing:border-box}html{scroll-behavior:smooth}
 body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 8% 0%,rgba(42,232,198,.14),transparent 32%),radial-gradient(ellipse at 95% 18%,rgba(42,232,198,.10),transparent 27%),var(--bg);font:15px/1.6 'DM Sans',system-ui,sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
@@ -311,13 +315,82 @@ input,select{min-width:0}
 .card:has(#members) thead{display:none}
 .card:has(#members) td:before{content:attr(data-label);display:block;color:var(--muted);font-size:11px}
 }
+/* Shared PN-CAM palette and responsive management views */
+:root{--bg:#F0FFFF;--orange:#ff9000;--ink:#102e38;--line:#c8e0e2;--muted:#48636b;--mint:var(--orange);--mint-dark:#984600;--mint-soft:#fff2de;--shadow:0 6px 22px #12394108}
+body{font-family:Manrope,system-ui,sans-serif;background:radial-gradient(#20748016 .85px,transparent 1px) center/20px 20px,var(--bg)}
+.top{align-items:center;border-color:var(--line);margin-bottom:22px;padding-bottom:18px}
+.brand{display:flex;align-items:center}.brand svg{margin-right:9px}.brand span{color:#af4c00}
+.top .sub{margin-left:43px;color:var(--muted);letter-spacing:1.3px}
+h1{font-size:clamp(24px,4vw,34px);letter-spacing:-.04em;margin:0 0 18px}
+.card,.top,.grid .card{animation:none;backdrop-filter:none}
+.card,.create-card{border:1px solid var(--line);box-shadow:var(--shadow)}
+.card:hover,button:hover{transform:none}
+.label,.helper-note,.create-form small,.create-heading p,.card:has(#rows) .row .sub{color:var(--muted)}
+.grid .card{min-height:0;border-radius:16px}
+.grid .card:after{background:none;right:-22px;top:auto;bottom:-40px;border:1px solid #ff900055;box-shadow:0 0 0 12px #ff900013,0 0 0 25px #ff90000c}
+.grid .card:nth-child(2){background:#103541;border-color:#103541}
+.grid .card:nth-child(2) .label{color:#d2fafa}.grid .card:nth-child(2) .stat{color:var(--orange)}
+.stat{font-variant-numeric:tabular-nums;line-height:1.2}
+#views{display:flex;gap:6px;flex-wrap:wrap;margin:24px 0 16px}
+button,.create-btn,.login button,#views button:last-child{background:var(--orange)!important;color:var(--ink);box-shadow:none}
+button:hover,.create-btn:hover,.login button:hover{background:#ffac42!important;color:var(--ink)}
+button.secondary,#views button{background:white!important;color:var(--ink);border:1px solid var(--line)}
+button.secondary:hover,#views button:hover{background:#fff3df!important;border-color:#ff9000}
+button.danger{background:#fff1f1!important;color:#a12936}
+#views button{min-height:44px;font-size:14px;padding:9px 18px}
+#views button:last-child{margin-left:auto;border-color:var(--orange)}
+#views button[aria-pressed=true]{background:var(--ink)!important;color:white;border-color:var(--ink)}
+#views button:last-child[aria-pressed=true]{background:var(--ink)!important}
+.create-icon,.generate-btn{color:#954400!important;background:#fff3de!important;border-color:#ffdbab!important}
+.eyebrow,.config-link{color:#994400}
+input:focus,.create-form input:focus,select:focus,button:focus-visible{outline:3px solid #ff900068;outline-offset:2px;border-color:#b55700;box-shadow:none}
+.login{margin:5vh auto;max-width:470px;padding:clamp(18px,5vw,36px)}
+.lock{height:clamp(90px,18svh,165px);background:url("data:image/svg+xml,${encodeURIComponent(shield)}") center/contain no-repeat,radial-gradient(ellipse,#cff8fc,transparent 70%);margin-bottom:16px}
+.login h2,.login p{text-align:center}.login h2{font-size:25px}.login input{font-size:16px;min-height:46px}
+#configAccount{overflow-wrap:anywhere}
+#accountsView .row{gap:12px}#search{margin-left:auto}
+#accountsView tbody#rows tr td .sub,#accountsView tbody#rows tr td:before{color:var(--muted);font-size:11px}
+#accountsView tbody#rows tr td:nth-child(2):before,#accountsView tbody#rows tr td:nth-child(3):before{color:var(--muted);font-size:11px}
+#accountsView tbody#rows tr td:nth-child(2) code{font-size:12px}
+#search::placeholder{color:var(--muted)}
+.create-btn{color:var(--ink)!important}
+@media(min-width:901px){
+ #accountsView tbody#rows tr:only-child{grid-column:1/-1;grid-template-columns:repeat(4,minmax(0,1fr))}
+ #accountsView tbody#rows tr:only-child td:nth-child(1){grid-column:span 2}
+ #accountsView tbody#rows tr:only-child td:nth-child(2){grid-column:span 2}
+ #accountsView tbody#rows tr:only-child td:nth-child(9) .actions{max-width:none}
+ #accountsView tbody#rows tr:only-child td[colspan]{grid-column:1/-1}
+}
+#accountsView tbody#rows tr td .actions button{font-size:12px;padding:8px 10px}
+@media(max-width:900px){
+ .grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+ .grid .card{padding:14px}.label{font-size:10px;letter-spacing:.4px}
+ #views{display:grid;grid-template-columns:1fr 1fr}
+ #views button{margin:0!important;font-size:13px;padding:8px 4px}
+ #accountsView,#membersView{padding:14px}
+ #search{max-width:none;width:100%}
+ input,select,.create-form input{font-size:16px}
+ #accountsView tbody#rows tr td .actions button,#members button{min-height:42px}
+}
+@media(max-width:520px){
+ .grid .card{padding:12px 8px}.grid .label{min-height:30px;overflow-wrap:anywhere;font-size:9px}
+ .grid .stat{font-size:23px}.grid .card:after{display:none}
+ .top .sub{font-size:9px}.top button{padding:10px}
+}
+@media(max-width:350px){.grid{grid-template-columns:1fr}.grid .label{min-height:0}.grid .card{display:flex;align-items:center;justify-content:space-between}.grid .stat{margin:0}}
 </style></head><body><main class="wrap">
-<header class="top"><div><div class="brand">PN-<span>CAM</span></div><div class="sub">VPN CONTROL PANEL</div></div><button id="logout" class="secondary hidden">Sign out</button></header><p id="notice" role="status" class="hidden"></p>
-<section id="login" class="card login"><h2>Administrator login</h2><p class="muted">Sign in to manage VPN accounts and simultaneous device limits.</p><form id="adminForm"><label for="username">Username</label><input id="username" autocomplete="username" required maxlength="128"><label for="password">Admin password</label><input id="password" type="password" autocomplete="current-password" required><p><button>Sign in</button></p></form><div id="loginError" class="error"></div></section>
-<section id="panel" class="hidden"><div class="grid"><div class="card"><div class="label">TOTAL ACCOUNTS</div><div class="stat" id="total">0</div></div><div class="card"><div class="label">ONLINE CONNECTIONS</div><div class="stat" id="online">0</div></div><div class="card"><div class="label">ENABLED ACCOUNTS</div><div class="stat" id="enabled">0</div></div></div>
-<section class="card domain-card"><div><h2>VPN Connection Settings</h2><p class="muted">Manually assign the VPN server address and choose the Cloudflare custom domain for TLS SNI and WebSocket Host.</p></div><div class="domain-controls"><div class="field"><label for="vpnAddress">VPN Address</label><input id="vpnAddress" type="text" value="104.18.36.89" placeholder="VPN server IP or hostname" autocomplete="off" spellcheck="false" required></div><div class="field"><label for="vpnSniHost">TLS SNI / WebSocket Host</label><select id="vpnSniHost" required><option value="">Loading Worker custom domains…</option></select><small>Choose an enabled custom domain attached to this Worker. SNI and WebSocket Host will use the same domain.</small></div><button type="button" id="saveVpnHost">Save settings</button></div><p id="vpnHostMessage" class="muted" role="status" aria-live="polite">Port 443 · TLS · WebSocket /ws. These values are used for every generated VLESS link and QR code.</p></section>
-<section class="card create-card"><div class="create-heading"><div><span class="eyebrow">ACCOUNT MANAGEMENT</span><h2>Create VPN account</h2><p>Set up a new VPN identity and choose the maximum simultaneous connections.</p></div><span class="create-icon" aria-hidden="true">＋</span></div><form id="createForm" class="create-form"><div class="field uuid-field"><label for="uuid">VPN UUID</label><div class="uuid-control"><input id="uuid" placeholder="A UUID will be generated automatically" autocomplete="off" spellcheck="false"><button type="button" class="secondary generate-btn" id="generateUuid">↻ Generate UUID</button></div><small>Unique identifier used by the VPN client.</small></div><div class="field"><label for="deviceLimit">Simultaneous connection limit</label><input id="deviceLimit" max="65535" type="number" min="1" step="1" value="1" required><small>Enter a positive whole number.</small></div><div class="field"><label for="clientIpLimit">Allowed client IPs</label><input id="clientIpLimit" type="number" min="0" max="65535" step="1" value="0"><small>0 = unlimited. 1 = one live public IP at a time.</small></div><div class="field"><label for="name">Account name</label><input id="name" required placeholder="e.g. User 01" maxlength="64"></div><div class="field"><label for="validityDays">Validity (days)</label><input id="validityDays" type="number" min="0" max="36500" step="1" value="0"><small>0 = unlimited. Countdown starts at first VPN admission.</small></div><div class="field"><label for="bandwidthLimitGb">Bandwidth quota (GB)</label><input id="bandwidthLimitGb" type="number" min="0" max="1000000" step="0.1" value="0"><small>0 = unlimited. Total upload + download.</small></div><div class="create-submit"><button type="submit" class="create-btn">Create VPN account <span aria-hidden="true">→</span></button><p class="helper-note">Connection, expiry and bandwidth limits are enforced by the Worker.</p></div></form><p id="message" class="create-message" role="status" aria-live="polite"></p></section>
-<div class="card" style="margin-top:18px"><div class="row" style="justify-content:space-between"><div><h2 style="margin:0">Accounts</h2><div class="sub">Online sessions are counted against each account's connection limit.</div></div><input type="search" id="search" placeholder="Search name or UUID" aria-label="Search accounts"><button class="secondary" id="refresh">Refresh</button></div><div class="table-wrap"><table><thead><tr><th>Account</th><th>VPN UUID</th><th>Connections</th><th>Client IPs</th><th>Expiry</th><th>Bandwidth</th><th>Account status</th><th>Connection</th><th>Actions</th></tr></thead><tbody id="rows"></tbody></table></div></div><section class="card" style="margin-top:18px"><h2>Telegram members</h2><p class="muted">Trials and purchases activate automatically. Link an existing manual account only when needed.</p><div class="table-wrap"><table><thead><tr><th>Member</th><th>Telegram ID</th><th>VPN account</th><th>Plan</th><th>Actions</th></tr></thead><tbody id="members"></tbody></table></div></section><div id="configModal" class="config-modal hidden" role="dialog" aria-modal="true" aria-labelledby="configTitle"><div class="config-box"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h2 id="configTitle">VLESS client configuration</h2><button class="secondary" id="closeConfig">Close</button></div><p id="configAccount" class="sub"></p><div id="configQr" class="config-qr"></div><a id="configLink" class="config-link" href="#" target="_blank" rel="noopener"></a><div class="config-actions"><button id="copyConfig">Copy VLESS link</button><button id="copyUuid" class="secondary">Copy UUID</button></div><p class="config-note">Scan the QR code or import the VLESS share link in a compatible client. The link contains the account UUID; keep it private. Disabled accounts cannot connect.</p></div></div></section></main>
+<header class="top"><div><div class="brand">${brandIcon}PN-<span>CAM</span></div><div class="sub">ADMIN CONSOLE</div></div><button id="logout" class="secondary hidden">Sign out</button></header><p id="notice" role="status" class="hidden"></p>
+<section id="login" class="card login"><div class="lock" aria-hidden="true"></div><h2>Administrator login</h2><p class="muted">Sign in to manage VPN accounts and simultaneous device limits.</p><form id="adminForm"><label for="username">Username</label><input id="username" autocomplete="username" required maxlength="128"><label for="password">Admin password</label><input id="password" type="password" autocomplete="current-password" required><p><button>Sign in</button></p></form><div id="loginError" class="error"></div></section>
+<section id="panel" class="hidden"><h1>VPN overview</h1><div class="grid"><div class="card"><div class="label">TOTAL ACCOUNTS</div><div class="stat" id="total">0</div></div><div class="card"><div class="label">ONLINE CONNECTIONS</div><div class="stat" id="online">0</div></div><div class="card"><div class="label">ENABLED ACCOUNTS</div><div class="stat" id="enabled">0</div></div></div>
+<nav id="views" aria-label="Administration">
+  <button aria-controls="accountsView" aria-pressed="true">Accounts</button>
+  <button aria-controls="membersView" aria-pressed="false">Telegram members</button>
+  <button aria-controls="settingsView" aria-pressed="false">Settings</button>
+  <button aria-controls="createView" aria-pressed="false">+ New account</button>
+</nav>
+<section id="settingsView" class="card domain-card hidden"><div><h2>VPN Connection Settings</h2><p class="muted">Manually assign the VPN server address and choose the Cloudflare custom domain for TLS SNI and WebSocket Host.</p></div><div class="domain-controls"><div class="field"><label for="vpnAddress">VPN Address</label><input id="vpnAddress" type="text" value="104.18.36.89" placeholder="VPN server IP or hostname" autocomplete="off" spellcheck="false" required></div><div class="field"><label for="vpnSniHost">TLS SNI / WebSocket Host</label><select id="vpnSniHost" required><option value="">Loading Worker custom domains…</option></select><small>Choose an enabled custom domain attached to this Worker. SNI and WebSocket Host will use the same domain.</small></div><button type="button" id="saveVpnHost">Save settings</button></div><p id="vpnHostMessage" class="muted" role="status" aria-live="polite">Port 443 · TLS · WebSocket /ws. These values are used for every generated VLESS link and QR code.</p></section>
+<section id="createView" class="card create-card hidden"><div class="create-heading"><div><span class="eyebrow">ACCOUNT MANAGEMENT</span><h2>Create VPN account</h2><p>Set up a new VPN identity and choose the maximum simultaneous connections.</p></div><span class="create-icon" aria-hidden="true">＋</span></div><form id="createForm" class="create-form"><div class="field uuid-field"><label for="uuid">VPN UUID</label><div class="uuid-control"><input id="uuid" placeholder="A UUID will be generated automatically" autocomplete="off" spellcheck="false"><button type="button" class="secondary generate-btn" id="generateUuid">↻ Generate UUID</button></div><small>Unique identifier used by the VPN client.</small></div><div class="field"><label for="deviceLimit">Simultaneous connection limit</label><input id="deviceLimit" max="65535" type="number" min="1" step="1" value="1" required><small>Enter a positive whole number.</small></div><div class="field"><label for="clientIpLimit">Allowed client IPs</label><input id="clientIpLimit" type="number" min="0" max="65535" step="1" value="0"><small>0 = unlimited. 1 = one live public IP at a time.</small></div><div class="field"><label for="name">Account name</label><input id="name" required placeholder="e.g. User 01" maxlength="64"></div><div class="field"><label for="validityDays">Validity (days)</label><input id="validityDays" type="number" min="0" max="36500" step="1" value="0"><small>0 = unlimited. Countdown starts at first VPN admission.</small></div><div class="field"><label for="bandwidthLimitGb">Bandwidth quota (GB)</label><input id="bandwidthLimitGb" type="number" min="0" max="1000000" step="0.1" value="0"><small>0 = unlimited. Total upload + download.</small></div><div class="create-submit"><button type="submit" class="create-btn">Create VPN account <span aria-hidden="true">→</span></button><p class="helper-note">Connection, expiry and bandwidth limits are enforced by the Worker.</p></div></form><p id="message" class="create-message" role="status" aria-live="polite"></p></section>
+<div id="accountsView" class="card" style="margin-top:18px"><div class="row" style="justify-content:space-between"><div><h2 style="margin:0">Accounts</h2><div class="sub">Online sessions are counted against each account's connection limit.</div></div><input type="search" id="search" placeholder="Search name or UUID" aria-label="Search accounts"><button class="secondary" id="refresh">Refresh</button></div><div class="table-wrap"><table><thead><tr><th>Account</th><th>VPN UUID</th><th>Connections</th><th>Client IPs</th><th>Expiry</th><th>Bandwidth</th><th>Account status</th><th>Connection</th><th>Actions</th></tr></thead><tbody id="rows"></tbody></table></div></div><section id="membersView" class="card hidden" style="margin-top:18px"><h2>Telegram members</h2><p class="muted">Trials and purchases activate automatically. Link an existing manual account only when needed.</p><div class="table-wrap"><table><thead><tr><th>Member</th><th>Telegram ID</th><th>VPN account</th><th>Plan</th><th>Actions</th></tr></thead><tbody id="members"></tbody></table></div></section><div id="configModal" class="config-modal hidden" role="dialog" aria-modal="true" aria-labelledby="configTitle"><div class="config-box"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h2 id="configTitle">VLESS client configuration</h2><button class="secondary" id="closeConfig">Close</button></div><p id="configAccount" class="sub"></p><div id="configQr" class="config-qr"></div><a id="configLink" class="config-link" href="#" target="_blank" rel="noopener"></a><div class="config-actions"><button id="copyConfig">Copy VLESS link</button><button id="copyUuid" class="secondary">Copy UUID</button></div><p class="config-note">Scan the QR code or import the VLESS share link in a compatible client. The link contains the account UUID; keep it private. Disabled accounts cannot connect.</p></div></div></section></main>
 <script nonce="${nonce}">
 const $=id=>document.getElementById(id);
 const visible=(id,on)=>$(id).classList.toggle("hidden",!on);
@@ -473,7 +546,7 @@ async function refreshLive(){
 async function config(a){
   const data=await api(endpoint(a)+"/config");
   selected=a.uuid;
-  $("configAccount").textContent=a.name+(a.blocked?" · Disabled":"");
+  $("configAccount").textContent=a.name+" · "+decodeURIComponent(new URL(data.link).hash.slice(1))+(a.blocked?" · Disabled":"");
   $("configLink").href=data.link;$("configLink").textContent=data.link;
   const img=el("img");img.alt="VLESS QR code";img.src=data.image;
   $("configQr").replaceChildren(img);visible("configModal",true);$("closeConfig").focus();
@@ -489,6 +562,14 @@ for(const id of ["copyUuid","copyConfig"])$(id).onclick=action(async()=>{
   await navigator.clipboard.writeText(id==="copyUuid"?selected:$("configLink").textContent);
   const label=$(id).textContent;$(id).textContent="Copied";setTimeout(()=>$(id).textContent=label,1400);
 });
+function showView(id){
+  for(const button of $("views").children){
+    const target=button.getAttribute("aria-controls");
+    button.setAttribute("aria-pressed",String(target===id));
+    visible(target,target===id);
+  }
+}
+for(const button of $("views").children)button.onclick=()=>showView(button.getAttribute("aria-controls"));
 async function boot(){
   await api("admin/me");
   active=true;visible("login",false);visible("panel",true);visible("logout",true);
@@ -513,7 +594,7 @@ $("createForm").onsubmit=action(async()=>{
  const data={name:$("name").value.trim(),uuid:$("uuid").value.trim()||crypto.randomUUID()};
  for(const k of ["deviceLimit","clientIpLimit","validityDays","bandwidthLimitGb"])data[k]=Number($(k).value);
  await api("admin/accounts","POST",data);
- $("createForm").reset();$("generateUuid").click();$("search").value="";await load();notice("Account created.");
+ $("createForm").reset();$("generateUuid").click();$("search").value="";await load();showView("accountsView");$("views").scrollIntoView({block:"nearest"});notice("Account created.");
 });
 $("search").oninput=render;
 $("refresh").onclick=action(load);
@@ -523,6 +604,6 @@ boot().catch(e=>{if(e.status!==401)notice(e.message)});
 </script></body></html>`,{headers:{
    "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
    "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
-   "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+   "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; font-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
  }});
 }

@@ -115,6 +115,10 @@ it("serves independent dashboards and isolates their session cookies",async()=>{
   const admin=await (await handlePortal(new Request(origin+"/admin"),env)).text();
   const member=await (await handlePortal(new Request(origin+"/portal"),env)).text();
   expect(admin).toContain("adminForm");
+  for(const id of ["accountsView","membersView","settingsView","createView"]){
+    expect(admin).toContain('aria-controls="'+id+'"');
+    expect(admin).toContain('id="'+id+'"');
+  }
   expect(admin).not.toContain("login/telegram");
   expect(member).toContain('href="/api/portal/login/telegram"');
   expect(member).toContain("Sign in to PN-CAM");
@@ -168,4 +172,13 @@ it("only generates a private QR for a currently usable customer link",async()=>{
   expect((await qr.json<{image:string}>()).image).toMatch(/^data:image\/gif;base64,/);
   managed.expires_at=1;
   expect((await get()).status).toBe(409);
+});
+
+it("labels VLESS imports without changing the connection",()=>{
+  const id="b5b2a785-5290-4182-8ac8-2511ad9b2248";
+  for(const plan of [...PLANS,{id:"trial",label:"Free trial"},{id:null,label:"Manual"}]){
+    const link=new URL(vlessLink(id,"worker.kh-host.site",undefined,plan.id));
+    expect(decodeURIComponent(link.hash.slice(1))).toBe("PN-CAM · "+plan.label);
+    expect(link.searchParams.get("path")).toBe("/ws");
+  }
 });
