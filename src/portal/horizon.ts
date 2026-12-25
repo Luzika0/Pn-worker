@@ -2,7 +2,7 @@ import manrope from "./fonts/manrope.woff2?inline";
 import khmer from "./fonts/khmer.woff2?inline";
 import shield from "./art/shield.svg?raw";
 
-// A single scene fills the public page. Portal panels include their own control.
+// The plans illustration uses the header control. Portal panels include their own.
 export const motionToggle = `<button type="button" class="motion-toggle" hidden>
     <span class="stop"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4h3v12H5zm7 0h3v12h-3z"/></svg><span data-km="ផ្អាកចលនា">Pause animation</span></span>
     <span class="play"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3l10 7-10 7z"/></svg><span data-km="បន្តចលនា">Play animation</span></span>
@@ -17,15 +17,22 @@ export const horizon = networkScene();
 export const horizonStyles = `
 @font-face{font-family:Manrope;src:url("${manrope}") format("woff2");font-weight:200 800;font-display:swap}
 @font-face{font-family:"Noto Sans Khmer";src:url("${khmer}") format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+1780-17FF,U+19E0-19FF,U+200B-200D,U+25CC}
-:root{--azure:#F0FFFF;--orange:#FF9000;--ink:#102e38;--accent:#a54600;--font:Manrope,"Noto Sans Khmer",system-ui,sans-serif}
+:root{--glass:url("data:image/svg+xml,${encodeURIComponent(shield)}");--azure:#F0FFFF;--orange:#FF9000;--ink:#102e38;--accent:#a54600;--font:Manrope,"Noto Sans Khmer",system-ui,sans-serif}
 .horizon{position:absolute;inset:0;overflow:hidden;pointer-events:none;isolation:isolate;background:var(--azure)}
 .horizon:before{position:absolute;inset:0;content:"";background:radial-gradient(#45959f36 .85px,transparent 1px) 50% 50%/19px 19px;mask-image:linear-gradient(90deg,#0005,transparent 42%,#000)}
 .network{position:absolute;aspect-ratio:3.6;height:100%;left:50%;top:50%;transform:translate(-50%,-50%);
  background:radial-gradient(ellipse 35% 50%,#85e6f477,transparent)}
 .network canvas{position:absolute;inset:0;width:100%;height:100%;mask-image:linear-gradient(90deg,transparent,#000 32%,#000 68%,transparent)}
-.shield{position:absolute;height:100%;aspect-ratio:1;left:50%;translate:-50% 0;--glass:url("data:image/svg+xml,${encodeURIComponent(shield)}");background:var(--glass) center/contain no-repeat;overflow:hidden}
-.shield:after{content:"";position:absolute;inset:0;mask:var(--glass) center/contain no-repeat;
- background:linear-gradient(112deg,transparent 39%,#ffffff8c 47%,#fff3 49%,transparent 57%) var(--glint,150%) center / 260% 100% no-repeat}
+.shield{position:absolute;height:100%;aspect-ratio:1;left:50%;translate:-50% 0;background:var(--glass) center/contain no-repeat;overflow:hidden}
+.shield:after{content:"";position:absolute;inset:0;
+ background:linear-gradient(112deg,transparent 30%,#ffffff8c 47%,#fff3 49%,transparent 67%);transform:translateX(-110%)}
+@media(prefers-reduced-motion:no-preference){
+ @keyframes float-shield{from{transform:translateY(-1.45%)}to{transform:translateY(1.45%)}}
+ @keyframes sweep-shield{0%{transform:translateX(-110%)}32%,100%{transform:translateX(110%)}}
+ .shield{mask:var(--glass) center/contain no-repeat;animation:float-shield 1.9s ease-in-out infinite alternate paused}
+ .shield:after{animation:sweep-shield 6s linear infinite paused}
+ .horizon.moving .shield,.horizon.moving .shield:after{animation-play-state:running}
+}
 .motion-toggle{pointer-events:auto;position:absolute;z-index:3;top:18px;right:18px;display:grid;place-items:center;cursor:pointer;border-radius:50%;padding:0;min-height:0;width:38px;height:38px;color:var(--ink);background:#ffffffbf;border:1px solid #b0d7db}
 .motion-toggle:hover{color:var(--accent);background:white}
 .motion-toggle[hidden],.motion-toggle .play,.motion-toggle.paused .stop{display:none}
@@ -41,6 +48,7 @@ export const horizonScript = `
   const reduced=matchMedia("(prefers-reduced-motion:reduce)");
   let paused=false;
   try{paused=localStorage.getItem("pn-motion")==="paused"}catch{}
+  if(!("Path2D" in window) || !("ResizeObserver" in window) || !("IntersectionObserver" in window))return;
   const tau=Math.PI*2,orange="#ff9000",cyan="#15a8bd";
   // Project the two banks of circuit traces onto the plane under the lock.
   const routes=[];
@@ -114,43 +122,49 @@ export const horizonScript = `
   const scenes=[];
   for(const root of document.querySelectorAll(".horizon")){
     const canvas=root.querySelector("canvas"),button=root.querySelector(".motion-toggle") ?? document.querySelector("header .motion-toggle");
-    if(!("Path2D" in window)||!("ResizeObserver" in window) || !("IntersectionObserver" in window))continue;
     const g=canvas.getContext("2d");
     if(!g)continue;
-    const shield=root.querySelector(".shield");
-    function render(){
-      draw(g,elapsed);
-      // Sweep a glint across the glass once every six seconds.
-      const sweep=elapsed%6;
-      if(sweep<1.9)shield.style.setProperty("--glint",(150-160*sweep)+"%");
-      shield.style.transform="translateY("+(-1.45*Math.sin(elapsed*1.65))+"%)";
-    }
+    // Only the packet canvas is painted in JS. CSS handles the floating shield.
+    // Retain the frame remainder for an even cadence on 60/90/120 Hz displays.
+    const step=1000/30;
     let frame=0,elapsed=0,last=0,visible=false;
     function loop(now){
       frame=requestAnimationFrame(loop);
-      // At most 30 updates per second on a typical 60 Hz display.
-      if(now-last<32)return;
-      elapsed+=Math.min(now-last,100)/1000;last=now;
-      render();
+      const delta=now-last;
+      if(delta<step-.5)return;
+      const ticks=Math.max(1,Math.floor((delta+.5)/step));
+      last+=ticks*step;
+      elapsed+=Math.min(ticks,3)*step/1000;
+      draw(g,elapsed);
     }
-    function sync(){
-      cancelAnimationFrame(frame);frame=0;
-      button.hidden=reduced.matches;
-      button.classList.toggle("paused",paused);
-      if(!visible||document.hidden)return;
+    function paint(){
+      if(!visible || document.hidden)return;
       const size=canvas.clientHeight;
       if(!size)return;
-      const height=Math.min(700,Math.round(size*Math.min(devicePixelRatio||1,2)));
-      if(canvas.height!==height){
-        canvas.height=height;canvas.width=Math.round(height*3.6);
+      // Cap pixel work on high-density phones and when using a wide desktop.
+      const height=Math.min(540,Math.round(size*Math.min(devicePixelRatio||1,1.6)));
+      const width=Math.round(height*3.6);
+      if(canvas.height!==height || canvas.width!==width){
+        canvas.width=width;canvas.height=height;
+        g.setTransform(width/1440,0,0,height/400,width/2,0);
       }
-      g.setTransform(canvas.width/1440,0,0,height/400,canvas.width/2,0);
-      render();
-      if(!paused&&!reduced.matches){last=performance.now();frame=requestAnimationFrame(loop)}
+      draw(g,elapsed);
+    }
+    function sync(){
+      const play=visible&&!document.hidden&&!paused&&!reduced.matches;
+      button.hidden=reduced.matches;
+      button.classList.toggle("paused",paused);
+      root.classList.toggle("moving",play);
+      if(frame&&!play){cancelAnimationFrame(frame);frame=0}
+      paint();
+      if(play&&!frame){last=performance.now();frame=requestAnimationFrame(loop)}
     }
     scenes.push(sync);
-    new ResizeObserver(sync).observe(canvas);
-    new IntersectionObserver(entries=>{visible=entries[0].isIntersecting;sync()}).observe(root);
+    new ResizeObserver(paint).observe(canvas);
+    // Edge contact alone counts as intersecting on some mobile browsers.
+    new IntersectionObserver(entries=>{
+      visible=entries[entries.length-1].isIntersecting;sync();
+    },{rootMargin:"-2px 0px"}).observe(root);
     button.onclick=()=>{
       paused=!paused;
       try{localStorage.setItem("pn-motion",paused?"paused":"play")}catch{}

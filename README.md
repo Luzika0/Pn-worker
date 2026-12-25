@@ -6,11 +6,24 @@ The VPN gateway defaults to disabled. Set `GATEWAY_MODE` to `managed` after appl
 
 Opening `/` in a browser takes visitors to `/#plan` to compare the trial and paid plans in English or Khmer before signing in. The browser replaces the current history entry without another HTTP request. Existing links to `/#plans` and `/#plann` also land on `/#plan`. Use `/#home` for the VPN overview, `/#setup` for instructions and `/#faq` for questions. The page uses the Worker’s own plan definitions and bundled artwork. The language preference is shared with the customer portal on the same origin. A paid plan selection is remembered in the current tab for up to ten minutes during Telegram login. Customers confirm their trial or payment separately in `/portal`.
 
-One animated network scene stays behind all four public sections. The sign-in screen and account overview use the same shield and circuit paths. The animation is decorative. It uses no live connection data. The browser stops the animation when the scene is offscreen or the tab is hidden, honors reduced motion and saves the pause preference in local storage. The shared colors are azure `#F0FFFF` and orange `#FF9000`.
+A single azure background covers the public page. The home section has a static shield. The live network illustration is anchored beside the plan heading, so scrolling does not move it between sections or resize its canvas. The sign-in screen and account overview use the same shield and circuit paths. The animation is decorative. It uses no live connection data. The browser stops the animation when the scene is offscreen or the tab is hidden, honors reduced motion and saves the pause preference in local storage. The shared colors are azure `#F0FFFF` and orange `#FF9000`.
 
 The public page and customer portal bundle their SVG artwork and variable fonts locally. Manrope and Noto Sans Khmer are distributed under the SIL Open Font License. Their licenses are in `src/portal/fonts/`.
 
 Use `/health` for JSON health checks and `/ready` to check gateway readiness. A GET request to `/` with `Accept: application/json` also returns the health response.
+
+### Mobile layout checks
+
+Run the optional browser checks after `npm ci`. The script renders the local pages with their response headers, simulates a signed-out session and intercepts requests. It needs no Docker, Cloudflare credentials or live Telegram account.
+
+```sh
+npx playwright install chromium webkit firefox
+npm run test:mobile
+npm run test:mobile -- webkit
+npm run test:mobile -- firefox
+```
+
+The checks exercise English and Khmer layouts, portrait and landscape rotation, section links, menu taps and the animation controls. Set `BROWSER_PATH` to use a local executable for the selected browser.
 
 ## Current features
 - VLESS parser, signed admission lease contract, protocol-aware dispatch (TCP Worker / UDP Container) and bounded relay core.

@@ -6,7 +6,7 @@ const plane = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentCo
 export const signInStyles = `
 body.guest{background:var(--azure)}
 .guest header{position:relative;background:white;border:0}
-.guest nav{width:min(1140px,88%);height:82px;gap:24px}
+.guest nav{width:min(1140px,88%);min-height:82px;height:auto;gap:24px;padding-block:8px}
 .guest .brand{font-size:23px;color:var(--ink);letter-spacing:-1px}
 .guest .brand svg{width:35px;height:38px}
 
@@ -55,11 +55,11 @@ html:lang(km) #signin p,html:lang(km) #signin small{line-height:1.85}
   .guest nav{width:92%}
 }
 @media(max-width:820px){
-  .guest nav{height:68px;gap:12px}
+  .guest nav{min-height:68px;gap:12px}
   .guest main{min-height:calc(100vh - 68px);min-height:calc(100svh - 68px)}
   .guest .brand{font-size:19px;gap:6px}
   .guest .brand svg{width:28px;height:32px}
-  .guest main{--scene:clamp(160px,28svh,295px)}
+  .guest main{--scene:clamp(148px,26svh,295px)}
   #signin{justify-content:center;padding:calc(var(--scene) + 16px) 0 34px}
   .sign-card{width:100%;padding:26px 24px 24px}
   .guest main>.horizon .network{left:50%;top:calc(var(--scene)*.5 + 6px);height:var(--scene)}
@@ -86,7 +86,39 @@ html:lang(km) #signin p,html:lang(km) #signin small{line-height:1.85}
   .sign-card{padding-inline:14px}
   html:lang(km) #signin .offer strong{font-size:13px}
 }
-@media(max-height:620px) and (max-width:820px){.guest main{--scene:125px}}
+@media(max-width:460px) and (max-height:740px){
+  .guest main{--scene:clamp(112px,20svh,148px)}
+  .sign-card{padding-block:18px}
+  .plane-orbit{height:54px;width:54px;margin-bottom:12px}
+  .plane-orbit svg{width:46px;height:46px}
+  #signin p{margin-bottom:12px}
+  #signin .btn{min-height:48px;margin:12px 0}
+  .sign-help{padding-top:12px}
+}
+@media(max-width:319px){
+  .guest .brand{font-size:0;gap:0}
+  .offer{flex-wrap:wrap}
+}
+@media(max-height:620px) and (orientation:landscape){
+  .guest nav{min-height:54px;padding-block:5px}
+  .guest main{min-height:calc(100svh - 54px);--scene:0px}
+  #signin{width:94%;padding:10px 0 16px;justify-content:flex-end}
+  .sign-card{width:min(62%,430px);padding:13px 18px;border-radius:18px}
+  .guest main>.horizon .network{left:18%;top:48%;height:min(35vw,64svh)}
+  .guest .motion-toggle{top:8px;left:8px;right:auto}
+  .plane-orbit{display:none}
+  #signin h1,html:lang(km) #signin h1{font-size:21px;line-height:1.4}
+  #signin p,html:lang(km) #signin p{font-size:14px;line-height:1.45;margin:5px auto 9px}
+  #signin .btn{font-size:14px;min-height:44px;margin:9px 0;padding:8px 6px}
+  .offer{padding:6px 10px;gap:8px}.offer svg{display:none}
+  .offer strong,.offer a{font-size:14px}
+  .sign-help{padding-top:8px}
+}
+@media(max-height:620px) and (max-width:509px) and (orientation:landscape){
+  .guest main>.horizon{display:none}
+  #signin{justify-content:center}.sign-card{width:100%}
+  .guest .motion-toggle{display:none}
+}
 `;
 
 export const signInPanel = `

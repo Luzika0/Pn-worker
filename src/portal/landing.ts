@@ -1,4 +1,4 @@
-import { brandIcon } from "./brand";
+import { brandIcon, favicon } from "./brand";
 import { PLANS } from "./plans";
 import { TRIAL } from "./subscriptions";
 import { randomHex } from "./crypto";
@@ -98,12 +98,11 @@ export function landingPage(origin?: string, head=false) {
   const portal=portalURL(origin);
   const html=head?null:`<!doctype html>
 <html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8">${favicon}<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PN-CAM VPN · Plans and free trial</title>
 <meta name="description" content="Explore PN-CAM VPN for your phone or computer. Compare plans, try ${gb} GB free for ${TRIAL.days} days and connect with a VLESS app.">
 <style nonce="${nonce}">${horizonStyles}${pageStyles}</style></head>
 <body id="home">
-${networkScene("")}
 <header><div class="wrap top">
   ${brand}
   <nav id="nav">${navLinks}</nav>
@@ -113,6 +112,7 @@ ${networkScene("")}
   </div>
 </div></header>
 <main><section class="wrap hero">
+  <div class="hero-art" aria-hidden="true"></div>
   <div class="intro">
     <a class="built" href="#provider"><svg viewBox="0 0 40 22" aria-hidden="true"><path fill="#f6821f" d="M1 20q-1-6 5-7a5 5 0 0 1 7-5 10 10 0 0 1 19 4l-3 7H1"/><path fill="#ffaf46" d="M30 20l3-8q7 0 7 8Z"/><path d="M8 16h18q4 0 6-4" fill="none" stroke="white" stroke-width="1.2"/></svg>${label("Built on Cloudflare","ដំណើរការលើ Cloudflare")}</a>
     <h1>${label("Your everyday","សេវា VPN")}<br><em>${label("VPN, simplified.","ងាយស្រួលប្រើ")}</em></h1>
@@ -124,7 +124,9 @@ ${networkScene("")}
 </section>
 <section id="plan" class="section" aria-labelledby="plans-heading">
   <div class="wrap">
-  <div class="plan-intro"><h2 id="plans-heading">${label("Choose your VPN plan","ជ្រើសរើសគម្រោង VPN")}</h2>
+  <div class="plan-intro">
+    ${networkScene("")}
+    <h2 id="plans-heading">${label("Choose your VPN plan","ជ្រើសរើសគម្រោង VPN")}</h2>
   <p>${label("Start free or go unlimited. Pay once, with no auto-renewal.","សាកល្បងឥតគិតថ្លៃ ឬបង់ប្រាក់តែម្ដង ដោយគ្មានការបន្តស្វ័យប្រវត្តិ។")}</p>
   </div>
   <div class="tiers">${pricing(portal)}</div>

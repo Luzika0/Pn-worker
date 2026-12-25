@@ -25,6 +25,8 @@ it("serves a bilingual public landing page with the same offers as checkout",asy
   }
   expect(html.match(/class="horizon"/g)).toHaveLength(1);
   expect(html.match(/<canvas>/g)).toHaveLength(1);
+  expect(html).toMatch(/<div class="plan-intro">\s*<div class="horizon">/);
+  expect(html).not.toContain("--lift");
   expect(html.match(/class="shield"/g)).toHaveLength(1);
   expect(html).toContain("--azure:#F0FFFF");
   expect(html).toContain("--orange:#FF9000");

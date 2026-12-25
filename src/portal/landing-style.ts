@@ -6,29 +6,33 @@ export const pageStyles = `
 *{box-sizing:border-box}
 #plan,#setup,#faq{scroll-margin-top:var(--bar)}
 body{margin:0;font-size:1.0625rem;line-height:1.55;color:var(--ink);font-weight:500;background:var(--azure);isolation:isolate;-webkit-font-smoothing:antialiased}
-body>.horizon{position:fixed;z-index:-1}
-body>.horizon .network{height:calc(var(--showcase)*.88);left:calc(50% + min(25vw,330px));top:calc(var(--bar) + var(--showcase)*.49);
- mask-image:linear-gradient(90deg,transparent 23%,#000 37%)}
-body:has(nav a[href="#home"][aria-current]) .network{
-  height:min(44vw,590px,70svh);top:calc(50% + var(--bar)/2);left:calc(50% + min(26vw,340px));mask-image:linear-gradient(90deg,transparent 34%,#000 42%)}
-body:has(nav a[href="#setup"][aria-current]) .network{height:146px;top:calc(var(--bar) + 82px)}
+/* Keep the artwork in normal page sections so scrolling never resizes the canvas. */
+body{background-image:radial-gradient(#45959f1c .8px,transparent 1px);background-size:19px 19px}
+main{overflow:hidden;overflow:clip}
+.hero{position:relative}
+.hero-art{position:absolute;right:0;width:44%;height:min(44vw,590px,70svh);pointer-events:none;
+ background:var(--glass) center/contain no-repeat,radial-gradient(ellipse 37% 5% at 50% 87%,#0c939c5c,transparent),radial-gradient(closest-side,#85e6f46b,transparent)}
+.plan-intro{position:relative}
+.plan-intro>.horizon{background:none;overflow:visible;z-index:-1}
+.plan-intro>.horizon:before{display:none}
+.plan-intro .network{height:calc(var(--showcase)*.88);left:78%;mask-image:linear-gradient(90deg,transparent 26%,#000 39%)}
 a,button{color:inherit;cursor:pointer;text-decoration:none;font:inherit}
 button{background:none;border:0;padding:0}a:hover,button:hover{color:var(--accent)}
 a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #a54a00;outline-offset:5px}
 h1,h2,h3,p,ol,ul{margin:0;padding:0}
 h1,h2,h3{font-weight:780;line-height:1.16;text-wrap:balance}
 h1,h2{letter-spacing:-.047em}
-h2{font-size:clamp(2.15rem,3.75vw,3.25rem)}
+h2{line-height:1.28;font-size:clamp(2.15rem,3.75vw,3.25rem)}
 h3{font-size:1.375rem;letter-spacing:-.023em}
 p{color:var(--muted);text-wrap:pretty}
 .wrap{width:min(1192px,90%);margin-inline:auto}
 .icon{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;flex-shrink:0}
-header{position:sticky;top:0;z-index:3;border-bottom:1px solid var(--line);background:#f0ffffee;backdrop-filter:blur(16px)}
+header{position:sticky;top:0;z-index:3;border-bottom:1px solid var(--line);background:var(--azure)}
 .top,.brand,nav,.tools,#language,.actions,.note,.button,.built,footer .wrap{display:flex;align-items:center}
 .top{height:calc(var(--bar) - 1px);justify-content:space-between}
 .brand{gap:10px;font-size:1.45rem;font-weight:800;letter-spacing:-.035em;white-space:nowrap}
 nav{gap:clamp(22px,3vw,42px);font-size:1rem;font-weight:620;color:#354e55}
-nav a{position:relative;padding:10px 0}
+nav a{position:relative;white-space:nowrap;padding:10px 0}
 nav a[aria-current]{color:var(--accent)}
 nav a:after{content:"";position:absolute;bottom:0;left:0;right:0;transform:scaleX(0);border-radius:5px;height:2px;background:var(--orange)}
 nav a[aria-current]:after{transform:scaleX(1)}
@@ -56,7 +60,7 @@ em{font-style:normal;color:#ae4a00}
 .note .icon,.tier .check{color:#057e75;width:19px;height:19px;stroke-width:2.4}
 .section{padding:72px 0}
 #plan{min-height:calc(100svh - var(--bar));padding:0 0 36px}
-.plan-intro{min-height:var(--showcase);display:flex;flex-direction:column;justify-content:center;padding:24px 0 30px;width:62%}
+.plan-intro{min-height:var(--showcase);display:flex;flex-direction:column;justify-content:center;padding:24px 38% 30px 0}
 #plan h2{font-size:clamp(2.625rem,4.35vw,3.875rem)}
 .plan-intro p{font-size:clamp(1.125rem,1.45vw,1.25rem);margin:14px 0 0}
 .tiers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;text-align:left;margin:0 auto}
@@ -109,12 +113,11 @@ html:lang(km) #plan h2{font-size:clamp(2rem,3.65vw,3.25rem)}
  :root{--bar:70px}
  .wrap{width:92%}.top{gap:15px}.tools{gap:14px}.brand{font-size:1.25rem;gap:7px}.brand svg{width:30px}
  :root{--showcase:clamp(210px,30vw,244px)}
- body>.horizon .network{left:78%}
- body:has(nav a[href="#home"][aria-current]) .network{left:80%;height:37vw}
- body:has(nav a[href="#faq"][aria-current]) .network{opacity:.13}
+ .hero-art{width:38%;height:37vw}
  #menu{display:grid;place-items:center;width:32px;height:44px}#menu .icon{width:25px;height:25px}
  nav{display:none;background:var(--azure);position:absolute;top:100%;width:100%;left:0;gap:0;box-shadow:0 20px 25px #163f461a}
- nav.open{display:grid}nav a{padding:14px 6%}nav a:after{display:none}
+ nav.open{display:grid;max-height:calc(100dvh - var(--bar));overflow-y:auto;overscroll-behavior:contain}
+ nav a{padding:12px 6%}nav a:after{display:none}
  .hero{padding:48px 0}.intro{max-width:61%}.intro p{max-width:95%}
  .actions{margin:24px 0 16px;gap:12px}
  .login{min-height:44px;padding:8px 16px;gap:8px}
@@ -134,16 +137,14 @@ html:lang(km) #plan h2{font-size:clamp(2rem,3.65vw,3.25rem)}
  .top{gap:6px}.tools{gap:9px}.tools .motion-toggle{width:34px;height:34px}
  #language{font-size:.9375rem;gap:4px}.login{padding:8px 13px;font-size:.9375rem}
  :root{--showcase:clamp(200px,44vw,228px)}
- body>.horizon .network{height:min(41vw,205px);left:79%;mask-image:linear-gradient(90deg,transparent 30%,#000 40%)}
- body:has(nav a[href="#home"][aria-current]) .network{height:clamp(188px,35svh,300px);left:50%;top:calc(var(--bar) + clamp(94px,17.5svh,150px));mask-image:none}
- body:has(nav a[href="#setup"][aria-current]) .network{height:min(33vw,119px);left:82%;top:calc(var(--bar) + 70px)}
- body:has(nav a[href="#home"][aria-current]) .network{translate:0 var(--lift,0px)}
- .hero{align-items:flex-start;padding-top:calc(clamp(188px,35svh,300px) + 24px)}
+ .plan-intro .network{height:min(41vw,205px);left:81%;mask-image:linear-gradient(90deg,transparent 30%,#000 41%)}
+ .hero{flex-direction:column;align-items:flex-start;justify-content:center;gap:22px;padding:24px 0 44px}
+ .hero-art{position:static;align-self:center;width:100%;height:clamp(155px,32svh,300px)}
  .intro{max-width:100%}.intro p{font-size:1.0625rem;max-width:90%}
  h1{font-size:clamp(2.1rem,9.4vw,3rem)}
  .actions .button{padding:11px 14px;gap:8px;font-size:1rem;min-height:48px}
  #plan{padding-bottom:28px}
- .plan-intro{width:60%;padding:22px 0 30px}
+ .plan-intro{padding:22px 40% 30px 0}
  #plan .wrap{width:93%}
  #plan h2{font-size:clamp(1.6rem,6.9vw,2.15rem)}
  .plan-intro p{font-size:1rem;margin-top:9px;line-height:1.5;text-wrap:pretty}
@@ -186,12 +187,45 @@ html:lang(km) #plan h2{font-size:clamp(2rem,3.65vw,3.25rem)}
  #plan h2{font-size:1.49rem}
  html:lang(km) #plan h2{font-size:1.4rem}
 }
-@media(max-width:339px){
+@media(max-width:359px){
  .tiers{grid-template-columns:1fr}
- .tier{padding:19px}.tier h3{font-size:1.25rem}
- .price{position:absolute;right:17px;top:16px;font-size:1.65rem;margin:0}
+ .tier{padding:20px 17px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 6px}
+ .tier h3{font-size:1.16rem;min-width:0}.tier h3 span{overflow-wrap:anywhere}
+ .price{font-size:1.6rem;margin:0;align-self:center}
+ .tier ul,.tier .button{grid-column:1/-1}
  .tier ul{margin-top:13px}.tier li{font-size:.95rem}
  #menu{width:24px}.login{padding-inline:7px}
+}
+@media(max-width:319px){
+ .brand{font-size:0;gap:0}.brand svg{width:29px}
+ .plan-intro{padding-right:36%}#plan h2{font-size:1.33rem}
+ .plan-intro .network{height:34vw;left:82%}
+ .tier{padding-inline:13px}
+ .actions .button{width:100%}
+}
+@media(max-height:500px) and (orientation:landscape){
+ :root{--bar:56px;--showcase:clamp(132px,40svh,184px)}
+ .hero{min-height:0;padding:26px 0}
+ h1{font-size:clamp(1.95rem,4.8vw,2.7rem);margin:10px 0}
+ .actions{margin:16px 0 10px}
+ .plan-intro{padding-block:18px 26px}
+ .plan-intro .network{height:calc(var(--showcase)*.91)}
+ #plan h2{font-size:clamp(1.55rem,4vw,2.25rem)}
+ .plan-intro p{margin-top:7px;font-size:1rem}
+ nav.open{grid-template-columns:1fr 1fr}
+ nav.open a{padding:10px 8%}
+ .tiers{gap:22px 14px}
+ .tier{padding:18px 18px 15px}
+ .tier h3{font-size:1.17rem}
+ .price{font-size:2rem;margin:12px 0}
+ .tier li{margin:7px 0;font-size:.9375rem}
+ .tier ul{padding-top:6px;margin-bottom:10px}
+ .tier .button{min-height:44px;padding-block:8px}
+ #setup .wrap,#faq{padding-top:32px}
+}
+@media(min-width:510px) and (max-width:640px) and (max-height:500px){
+ .hero{display:block}.hero-art{position:absolute;top:30px;width:35%;height:34vw}
+ .intro{max-width:64%}
 }
 @media(hover:hover) and (pointer:fine){
  .tier:hover{border-color:var(--orange)}
@@ -201,14 +235,12 @@ html:lang(km) #plan h2{font-size:clamp(2rem,3.65vw,3.25rem)}
  html.ready{scroll-behavior:smooth}
  @keyframes enter{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
  nav a:after{transition:transform .25s ease}
- html.ready .network{transition:height .44s ease,top .44s ease,left .44s ease,opacity .32s ease}
- @media(max-width:640px){html.ready .network{transition:opacity .32s ease}}
  .tier{animation:enter .4s ease-out backwards;transition:transform .24s ease,border-color .2s}
  .tier:nth-child(2){animation-delay:.045s}
  .tier:nth-child(3){animation-delay:.09s}
  .tier:nth-child(4){animation-delay:.135s}
  nav.open{animation:enter .19s ease-out}
- .tier:active{transform:scale(.985)}
+
  .button{transition:background-color .2s,border-color .2s}
 }
 @media(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){
@@ -236,19 +268,26 @@ try{translate(localStorage.getItem("pn-lang")==="km")}catch{}
 // bare visit neither reloads the Worker nor leaves an extra stop for Back.
 const plan=document.getElementById("plan");
 const bar=document.querySelector("header");
-const scene=document.querySelector(".network");
-const stacked=matchMedia("(max-width:640px)");
+
 const links=Array.from(nav.querySelectorAll("a"));
 const sections=links.map(link=>document.getElementById(link.hash.slice(1)));
+// Remember an aligned section across orientation changes and late font loads.
+// A reader partway down a section keeps native scroll anchoring.
+let pinned=null,pinnedY=0;
 function updateNavigation(){
-  const edge=bar.offsetHeight+Math.min(innerHeight*.27,180);
+  const height=bar.offsetHeight;
+  const edge=height+Math.min(innerHeight*.27,180);
+  pinned=null;
   let active=0;
   sections.forEach((section,index)=>{
-    if(section.getBoundingClientRect().top<=edge)active=index;
+    const top=section.getBoundingClientRect().top;
+    if(top<=edge)active=index;
+    if(index>0 && Math.abs(top-height)<2){
+      pinned=section;
+      pinnedY=scrollY+top-height;
+    }
   });
   if(innerHeight+scrollY>=document.documentElement.scrollHeight-2)active=links.length-1;
-  // On narrow screens the heading scrolls underneath the art unless they move together.
-  if(stacked.matches && active===0)scene.style.setProperty("--lift",-Math.max(scrollY,0)+"px");
   links.forEach((link,index)=>{
     if(index===active && !link.hasAttribute("aria-current"))link.setAttribute("aria-current","location");
     else if(index!==active)link.removeAttribute("aria-current");
@@ -267,7 +306,24 @@ function queueNavigation(){
   if(!frame)frame=requestAnimationFrame(()=>{frame=0;updateNavigation()});
 }
 window.addEventListener("scroll",queueNavigation,{passive:true});
-window.addEventListener("resize",queueNavigation);
+function reflow(){
+  if(pinned){
+    // Mobile browser controls can resize the viewport during a swipe.
+    // Restore alignment only if the section itself moved in the document.
+    const target=scrollY+pinned.getBoundingClientRect().top-bar.offsetHeight;
+    if(Math.abs(target-pinnedY)>1 && Math.abs(target-scrollY)>1){
+      pinned.scrollIntoView({behavior:"instant",block:"start"});
+    }
+    pinnedY=target;
+  }
+  queueNavigation();
+}
+if("ResizeObserver" in window){
+  const layout=new ResizeObserver(reflow);
+  for(const el of [bar,document.querySelector(".hero"),plan,document.getElementById("setup")])layout.observe(el);
+}
+window.addEventListener("resize",reflow);
+matchMedia("(max-width:900px)").addEventListener("change",()=>expand(false));
 window.addEventListener("pageshow",queueNavigation);
 requestAnimationFrame(()=>requestAnimationFrame(()=>document.documentElement.classList.add("ready")));
 language.onclick=()=>{
@@ -284,6 +340,7 @@ function expand(show){
 }
 menu.onclick=()=>expand(!nav.classList.contains("open"));
 document.addEventListener("click",event=>{if(!menu.contains(event.target))expand(false)});
+window.addEventListener("hashchange",()=>expand(false));
 document.addEventListener("keydown",event=>{
   if(event.key==="Escape"&&nav.classList.contains("open")){expand(false);menu.focus()}
 });

@@ -1,4 +1,4 @@
-import { brandIcon } from "./brand";
+import { brandIcon, favicon } from "./brand";
 import { PLANS } from "./plans";
 import { randomHex } from "./crypto";
 
@@ -13,7 +13,7 @@ button:hover,.btn:hover{filter:brightness(.94)}button:disabled{opacity:.55;curso
 :focus-visible{outline:3px solid var(--accent);outline-offset:3px}
 header{background:white;border-bottom:1px solid #c8e0e2}
 nav,main{width:min(94%,1000px);margin:auto}nav,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-nav{height:74px;gap:8px}#lang svg{width:18px;fill:none;stroke:currentColor;stroke-width:1.8}.brand{display:flex;align-items:center;gap:9px;margin-right:auto;font-size:21px;letter-spacing:-.7px;font-weight:850}
+nav{min-height:74px;padding-block:8px;gap:8px}#lang svg{width:18px;fill:none;stroke:currentColor;stroke-width:1.8}.brand{display:flex;align-items:center;gap:9px;margin-right:auto;font-size:21px;letter-spacing:-.7px;font-weight:850}
 nav button,.soft{background:#e7f8f9;color:#17555d}nav button{padding:8px 13px;font-size:14px}#logout{background:none;color:#4c5961}
 main{padding:34px 0 65px}.spread{justify-content:space-between}
 h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,4vw,32px);overflow-wrap:anywhere;line-height:1.35}h2{font-size:21px}h3{font-size:17px}
@@ -28,20 +28,20 @@ p,small{color:#45616a}small{font-size:13px}
 @media(max-width:520px){body:not(.guest) #lang svg{display:none}}
 .plan.chosen{outline:3px solid #008092;outline-offset:3px;scroll-margin:85px}
 #notice{position:sticky;top:10px;z-index:3;padding:14px;background:var(--ink);color:white;border-radius:12px;margin-bottom:18px}
-#overview{display:grid;grid-template-columns:1.35fr 1fr;gap:18px;margin:22px 0 35px}
+#overview{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:18px;margin:22px 0 35px}
 #overview .pass{min-height:265px;display:flex;flex-direction:column;justify-content:center;gap:16px}
 #overview .pass>div:not(.horizon):not(#usage){max-width:57%}
 .pill{display:inline-flex;padding:5px 12px;border-radius:100px;align-items:center;font-size:13px;font-weight:650;background:#fff0d8;color:var(--accent)}
 .good{color:#005947;background:#b9f7dd}.warn{background:#ffefd7;color:#884307}
-#currentPlan{font-size:29px;line-height:1.32}#expiry{color:#365763;margin-top:5px}
+#currentPlan{overflow-wrap:anywhere;font-size:29px;line-height:1.32}#expiry{color:#365763;margin-top:5px}
 #usage{background:#fffffff2;border-radius:12px;padding:11px 15px;font-size:14px}
 progress{display:block;width:100%;height:7px;border:none;border-radius:8px;overflow:hidden;margin-top:9px;background:#d7eaeb}
 progress::-webkit-progress-bar{background:#d7eaeb}progress::-webkit-progress-value{background:#06877f}
 #task{display:flex;flex-direction:column;justify-content:center;gap:14px;min-width:0}
-#actions>*{flex:1}#actions{gap:8px}summary{font-weight:650;color:var(--accent);padding:8px 0}ol{padding-left:22px;color:#415963}li{margin:6px 0}
+#actions>*{flex:1 1 110px}#actions{gap:8px}summary{font-weight:650;color:var(--accent);padding:8px 0}ol{padding-left:22px;color:#415963}li{margin:6px 0}
 textarea{padding:10px;width:100%;border:1px solid #c2dcde;background:#f6ffff;border-radius:10px}
-#plans{display:grid;grid-template-columns:repeat(3,1fr);gap:15px;margin:16px 0 30px}
-.plan{padding:21px;display:flex;flex-direction:column;gap:9px}.best{border:2px solid var(--orange);background:#fffdf7}
+#plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px;margin:16px 0 30px}
+.plan{min-width:0;overflow-wrap:anywhere;padding:21px;display:flex;flex-direction:column;gap:9px}.best{border:2px solid var(--orange);background:#fffdf7}
 .price{font-size:30px;font-weight:750;letter-spacing:-1px}.plan button{margin-top:auto;width:100%}
 #orders .row{border-top:1px solid #dbe8e9;margin-top:16px;padding-top:16px}
 #orders small{display:block}#orders p{margin-top:8px}
@@ -49,11 +49,25 @@ dialog{color:inherit;max-width:min(93vw,405px);text-align:center}dialog::backdro
 dialog img{display:block;margin:14px auto;width:min(100%,260px);image-rendering:pixelated}dialog button{margin-top:16px}
 @media(max-width:780px){#overview{grid-template-columns:1fr}#overview .pass{min-height:210px}#plans{grid-template-columns:1fr;gap:10px}.plan{display:grid;grid-template-columns:1fr auto;align-items:center}.price{grid-row:1;grid-column:2;font-size:25px}.plan button{grid-column:1/-1}.plan small{grid-column:1/-1}}
 @media(max-width:520px){nav,main{width:92%}nav{min-height:65px;height:auto;gap:4px}nav button{padding:7px;font-size:13px}.brand{font-size:17px;gap:5px}main{padding-top:22px}.card,.pass{padding:18px;border-radius:17px}#overview{gap:12px;margin:16px 0 24px}#actions button{padding:10px 8px;flex:auto}.pass .network{height:min(33vw,140px);left:77%;top:31%}.pass .motion-toggle{width:32px;height:32px;top:6px;right:6px}#currentPlan{font-size:24px}#refresh{font-size:13px}}
+@media(max-width:359px){
+ body:not(.guest) .brand{font-size:0;gap:0}
+ body:not(.guest) .brand svg{width:29px}
+ #plans .plan{padding:14px;gap:7px}
+ #currentPlan{font-size:21px}
+ #actions button{padding-inline:9px}
+ #overview .pass{padding:14px}
+}
+@media(max-height:500px) and (orientation:landscape){
+ body:not(.guest) nav{min-height:56px;padding-block:6px}
+ main{padding-top:16px}
+ dialog{max-height:92dvh;overflow:auto}
+ dialog img{width:min(100%,230px,64svh)}
+}
 `;
 
 export function customerPage(){
   const nonce=randomHex(24);
-  const html=`<!doctype html><html lang="en"><head><meta charset="utf-8">
+  const html=`<!doctype html><html lang="en"><head><meta charset="utf-8">${favicon}
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}${horizonStyles}${signInStyles}</style></head><body class="guest">
 <header><nav><a href="/" class="brand">${brandIcon}PN-CAM</a>
