@@ -1,25 +1,8 @@
 import { PLANS } from "./plans";
 import { randomHex } from "./crypto";
 
-// The landscape is embedded so the portal never requests third-party images.
-const landscape = `<svg class="sky" viewBox="0 0 720 360" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
-<defs>
-<linearGradient id="sky" x2=".2" y2="1"><stop stop-color="#293ba1"/><stop offset=".48" stop-color="#5987ef"/><stop offset=".8" stop-color="#f6bdac"/></linearGradient>
-<linearGradient id="mist"><stop stop-color="#15276e"/><stop offset="1" stop-color="#15276e" stop-opacity="0"/></linearGradient>
-<radialGradient id="sun"><stop stop-color="#fff6d7"/><stop offset=".28" stop-color="#ffecce"/><stop offset=".3" stop-color="#ffc59b" stop-opacity=".68"/><stop offset="1" stop-color="#ffccb4" stop-opacity="0"/></radialGradient>
-</defs><path fill="url(#sky)" d="M0 0h720v360H0z"/>
-<circle cx="517" cy="133" r="109" fill="url(#sun)"/>
-${Array.from({length:62},(_,i)=>'<circle fill="white" opacity=".6" cx="'+(i*127%720)+'" cy="'+(i*i*47%123)+'" r="'+(.45+i%3*.35)+'"/>').join("")}
-<path d="M0 215L162 128l46 36 20-7 54 27 63-38 28 22 43-17 58 31 78-17 57-41 111 39v197H0" fill="#8396e9"/>
-<path d="M98 265l116-76 32-1 45-37 28 2 64-61 21 29 14 5 23 33 39 18 44 48 88 35v100H0" fill="#3a56c0"/>
-<path d="M290 154l29-1 64-61-18 44-16 7-29 40 9-28-30 22zm93-62 21 29 14 5 23 33 39 18 44 48-68-38-25-22-18-10-17-29 2 22-18-28z" fill="#b2d5ff"/>
-<path d="M720 92l-43 29-37-3-72 72-22 5-59 38-122 11-84 116h439" fill="#283b9c"/>
-<path d="M640 118l-72 72-22 5-59 38 80-27 37-33 9-1zm37 3 43-29-44 57-36 28 22-44z" fill="#7598ef"/>
-<path fill="#1c3082" d="M0 216l240-38 84 38 30 2 57 35 122 38 187-74v143H0z"/>
-<path d="M0 306l246-40 158 38 123-21 116-55 77-22v154H0" fill="#111e59"/>
-<path d="M305 180Q475 23 599 174T770 159" stroke="white" stroke-dasharray="4 6" opacity=".75" fill="none"/>
-<g fill="#fff" stroke="#fff5" stroke-width="12"><circle cx="305" cy="180" r="5"/><circle cx="599" cy="174" r="5"/></g>
-<path fill="url(#mist)" d="M0 0h361v360H0z"/></svg>`;
+import {horizon, horizonScript, horizonStyles} from "./horizon";
+import {signInPanel, signInStyles} from "./sign-in";
 
 const css=`
 *{box-sizing:border-box}body{margin:0;color:#172044;background:#f4f6fc;font:15px/1.55 system-ui,"Noto Sans Khmer",sans-serif}
@@ -29,7 +12,7 @@ button:hover,.btn:hover{filter:brightness(.94)}button:disabled{opacity:.55;curso
 :focus-visible{outline:3px solid #f3a742;outline-offset:3px}
 header{background:white;border-bottom:1px solid #e6eaf4}
 nav,main{width:min(94%,1000px);margin:auto}nav,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-nav{height:74px;gap:8px}.brand{display:flex;align-items:center;gap:9px;margin-right:auto;font-size:21px;letter-spacing:-.7px;font-weight:850}
+nav{height:74px;gap:8px}#lang svg{width:18px;fill:none;stroke:currentColor;stroke-width:1.8}.brand{display:flex;align-items:center;gap:9px;margin-right:auto;font-size:21px;letter-spacing:-.7px;font-weight:850}
 nav button,.soft{background:#edf1ff;color:#3046b9}nav button{padding:8px 13px;font-size:14px}#logout{background:none;color:#515e78}
 main{padding:34px 0 65px}.spread{justify-content:space-between}
 h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,4vw,32px);overflow-wrap:anywhere;line-height:1.35}h2{font-size:21px}h3{font-size:17px}
@@ -37,15 +20,12 @@ h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,4vw,32px);overflow-wrap:anywhere;lin
 p,small{color:#596583}small{font-size:13px}
 .card,.pass,dialog{border-radius:22px;background:white;border:1px solid #e0e6f3;box-shadow:0 5px 15px #182b6606;padding:25px}
 .pass{background:#15276e;color:white;position:relative;overflow:hidden;isolation:isolate;border:none}
-.sky{position:absolute;right:0;top:0;width:76%;height:100%;z-index:-2}
-.sky+div{position:relative}
-#signin{max-width:850px;margin:6vh auto 0;display:grid;grid-template-columns:1fr 1fr;padding:0;overflow:hidden}
-#signin .pass{border-radius:0;display:flex;align-items:flex-end;min-height:390px}
-#signin .sky{width:100%}
-#signin h2{font-size:28px}#signin .intro{align-self:center;padding:36px}
-.intro a:not(.btn){color:#3046b9}.plan.chosen{outline:3px solid #245cff;outline-offset:3px;scroll-margin:85px}
-.intro p{margin:14px 0 25px}.intro small{display:block;margin-top:15px;text-align:center}
-.btn{width:100%;background:#0974bc}
+.pass .horizon{z-index:-2}
+.pass .planet{width:430px;left:86%;top:60%}
+.pass .motion-toggle{top:10px;right:10px}
+#overview .pass:before{pointer-events:none}
+@media(max-width:520px){body:not(.guest) #lang svg{display:none}}
+.plan.chosen{outline:3px solid #245cff;outline-offset:3px;scroll-margin:85px}
 #notice{position:sticky;top:10px;z-index:3;padding:14px;background:#152451;color:white;border-radius:12px;margin-bottom:18px}
 #overview{display:grid;grid-template-columns:1.35fr 1fr;gap:18px;margin:22px 0 35px}
 #overview .pass{min-height:265px;display:flex;flex-direction:column;justify-content:center;gap:16px}
@@ -66,26 +46,21 @@ textarea{padding:10px;width:100%;border:1px solid #cfd7e8;background:#f8faff;bor
 #orders small{display:block}#orders p{margin-top:8px}
 dialog{color:inherit;max-width:min(93vw,405px);text-align:center}dialog::backdrop{background:#0b153caa}
 dialog img{display:block;margin:14px auto;width:min(100%,260px);image-rendering:pixelated}dialog button{margin-top:16px}
-@media(max-width:780px){#overview,#signin{grid-template-columns:1fr}#signin{margin:0 auto;max-width:460px}#signin .pass{min-height:200px}#signin .intro{padding:24px}#overview .pass{min-height:210px}#plans{grid-template-columns:1fr;gap:10px}.plan{display:grid;grid-template-columns:1fr auto;align-items:center}.price{grid-row:1;grid-column:2;font-size:25px}.plan button{grid-column:1/-1}.plan small{grid-column:1/-1}}
-@media(max-width:520px){nav,main{width:92%}nav{min-height:65px;height:auto;gap:4px}nav button{padding:7px;font-size:13px}.brand{font-size:17px;gap:5px}main{padding-top:22px}.card,.pass{padding:18px;border-radius:17px}#overview{gap:12px;margin:16px 0 24px}#actions button{padding:10px 8px;flex:auto}.sky{width:90%}#currentPlan{font-size:24px}#refresh{font-size:13px}}
+@media(max-width:780px){#overview{grid-template-columns:1fr}#overview .pass{min-height:210px}#plans{grid-template-columns:1fr;gap:10px}.plan{display:grid;grid-template-columns:1fr auto;align-items:center}.price{grid-row:1;grid-column:2;font-size:25px}.plan button{grid-column:1/-1}.plan small{grid-column:1/-1}}
+@media(max-width:520px){nav,main{width:92%}nav{min-height:65px;height:auto;gap:4px}nav button{padding:7px;font-size:13px}.brand{font-size:17px;gap:5px}main{padding-top:22px}.card,.pass{padding:18px;border-radius:17px}#overview{gap:12px;margin:16px 0 24px}#actions button{padding:10px 8px;flex:auto}.pass .planet{width:320px;left:90%}#currentPlan{font-size:24px}#refresh{font-size:13px}}
 `;
 
 export function customerPage(){
   const nonce=randomHex(24);
   const html=`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}</style></head><body>
+<title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}${horizonStyles}${signInStyles}</style></head><body class="guest">
 <header><nav><a href="/" class="brand"><svg width="31" height="34" viewBox="0 0 32 36" aria-hidden="true"><path fill="#364fda" d="M16 0 31 6V16Q30 28 16 36 2 28 1 16V6Z"/><path fill="white" d="M6 22 15 8 26 22H21L15 15 11 22Z"/></svg>PN-CAM</a>
-<button id="lang">ភាសាខ្មែរ</button><button hidden id="logout" data-km="ចាកចេញ">Sign out</button></nav></header>
+<button id="lang"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg><span>ភាសាខ្មែរ</span></button><a id="viewPlans" href="/#plan" data-km="មើលគម្រោង">View plans</a><button hidden id="logout" data-km="ចាកចេញ">Sign out</button></nav></header>
 <main><div hidden id="notice" role="status"></div><p id="loading" data-km="កំពុងផ្ទុក…">Loading your account…</p>
-<section id="signin" class="card" hidden><div class="pass">${landscape.replaceAll('id="','id="login').replaceAll('url(#','url(#login')}
-<div><span id="passTitle" class="pill good" data-km="សាកល្បងឥតគិតថ្លៃ">Free trial</span><h2 id="passTerms" data-km="៣ ថ្ងៃ • ៣០ GB">3 days · 30 GB</h2></div></div>
-<div class="intro"><h1 data-km="សូមស្វាគមន៍មកកាន់ PN-CAM">Welcome to PN-CAM</h1>
-<p data-km="ចូលដើម្បីសាកល្បង VPN ឥតគិតថ្លៃ ភ្ជាប់ឧបករណ៍ ឬបន្តគម្រោងរបស់អ្នក។">Sign in to start a free trial, connect your device or renew your VPN plan.</p>
-<a class="btn" href="/api/portal/login/telegram"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="white" d="M2 11 22 3 18 21 11 16 17 9 8 14Z"/></svg><span data-km="ចូលតាម Telegram">Continue with Telegram</span></a>
-<small data-km="ប្រើគណនី Telegram ដដែលរាល់ពេល។">Use the same Telegram account each time.</small><small><a href="/#plan" data-km="មើលគម្រោងទាំងអស់">View all plans</a></small></div></section>
+${signInPanel}
 <section id="member" hidden><div class="row spread"><h1 id="greeting"></h1><button class="soft" id="refresh" data-km="ផ្ទុកឡើងវិញ">Refresh</button></div>
-<div id="overview"><div class="pass">${landscape}<div><span id="status" class="pill"></span></div>
+<div id="overview"><div class="pass">${horizon}<div><span id="status" class="pill"></span></div>
 <div><h2 id="currentPlan"></h2><p id="expiry"></p></div><div id="usage" hidden></div></div>
 <div id="task" class="card"></div></div>
 <h2 id="plansTitle"></h2><p id="payment"></p><div id="plans"></div>
@@ -93,7 +68,7 @@ export function customerPage(){
 </main><dialog id="qr" aria-labelledby="scan"><h2 id="scan" data-km="ស្កេនដោយកម្មវិធី VPN">Scan with your VPN app</h2>
 <img id="code" alt="VLESS QR"><p data-km="រក្សាកូដនេះជាសម្ងាត់។ អ្នកដែលមានកូដនេះអាចប្រើ VPN របស់អ្នក។">Keep this code private. Anyone who scans it can use your VPN.</p>
 <button id="close" data-km="បិទ">Close</button></dialog>
-<script nonce="${nonce}">${script}</script></body></html>`;
+<script nonce="${nonce}">${script}\n${horizonScript}</script></body></html>`;
   return new Response(html,{headers:{
     "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
     "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; img-src data:; connect-src 'self'; form-action https://checkout-sandbox.payway.com.kh https://checkout.payway.com.kh; frame-ancestors 'none'; base-uri 'none'"
@@ -127,11 +102,13 @@ async function checkout(planId){const result=await api("/orders","POST",{planId}
 function notice(msg=""){$("notice").textContent=msg;$("notice").hidden=!msg}
 function language(){
   document.documentElement.lang=km?"km":"en";
-  $("lang").textContent=t("ភាសាខ្មែរ","English");
+  $("lang").lastElementChild.textContent=t("ភាសាខ្មែរ","English");
   for(const el of document.querySelectorAll("[data-km]")){
     el.dataset.en??=el.textContent;
     el.textContent=t(el.dataset.en,el.dataset.km);
   }
+  // Direct sign-ins should not suggest a plan for an existing customer.
+  $("offer").hidden=!choice&&requested!=="trial";
   if(choice){
     $("passTitle").textContent=t("Selected plan","គម្រោងដែលបានជ្រើស");
     $("passTerms").textContent=planName(choice)+" · "+money(choice.cents);
@@ -144,6 +121,7 @@ function clearPrivate(){
 }
 function signedOut(){
   clearPrivate();profile=null;
+  document.body.classList.add("guest");
   $("member").hidden=$("logout").hidden=true;
   $("signin").hidden=false;
   for(const id of ["greeting","currentPlan","expiry","usage","orders","plans"])$(id).replaceChildren();
@@ -229,6 +207,7 @@ function billing(p){
 }
 function render(p){
   clearPrivate();profile=p;
+  document.body.classList.remove("guest");
   $("signin").hidden=true;$("member").hidden=$("logout").hidden=false;
   $("greeting").textContent=t("Hello, ","សួស្តី ")+p.name;
   const trial=!!p.usage?.limitBytes,plan=p.plans.find(x=>x.label===p.plan);

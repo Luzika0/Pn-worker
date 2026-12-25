@@ -7,7 +7,7 @@ import aqua from "./art/aqua.webp?inline";
 import bolt from "./art/bolt.webp?inline";
 import violet from "./art/violet.webp?inline";
 import crystal from "./art/crystal.webp?inline";
-import { horizon } from "./horizon";
+import { horizon, horizonStyles, horizonScript } from "./horizon";
 import { pageStyles, pageScript } from "./landing-style";
 
 // All copy comes from the site and plan definitions. No account data or session is needed.
@@ -113,7 +113,7 @@ export function landingPage(origin?: string, head=false) {
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PN-CAM VPN · Plans and free trial</title>
 <meta name="description" content="Explore PN-CAM VPN for your phone or computer. Compare plans, try ${gb} GB free for ${TRIAL.days} days and connect with a VLESS app.">
-<style nonce="${nonce}">${pageStyles}</style></head>
+<style nonce="${nonce}">${horizonStyles}${pageStyles}</style></head>
 <body id="home">
 <header><div class="wrap top">
   ${brand}
@@ -156,7 +156,7 @@ export function landingPage(origin?: string, head=false) {
 </main>
 <footer><div class="wrap">${brand}<a href="#plan">${label("Plans","គម្រោង")}</a><a href="#faq">${label("FAQ","សំណួរញឹកញាប់")}</a>
   <a href="${portal}">${label("My account","គណនីរបស់ខ្ញុំ")}</a></div></footer>
-<script nonce="${nonce}">${pageScript}</script></body></html>`;
+<script nonce="${nonce}">${pageScript}\n${horizonScript}</script></body></html>`;
   return new Response(html,{headers:{
     "Content-Type":"text/html; charset=utf-8",
     "Cache-Control":"public, max-age=0, must-revalidate",

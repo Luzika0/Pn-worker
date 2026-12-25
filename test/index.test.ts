@@ -13,6 +13,9 @@ it("serves a bilingual public landing page with the same offers as checkout",asy
   expect(response.headers.get("Content-Type")).toMatch(/^text\/html/);
   const html=await response.text();
   expect(html).toContain("Built on Cloudflare");
+  expect(html).toContain("<canvas>");
+  expect(html).toContain("Pause animation");
+  expect(html).toContain("prefers-reduced-motion");
   expect(html).toContain("គម្រោង");
   expect(html).toContain('id="plan"');
   expect(html).toContain('href="#plan"');

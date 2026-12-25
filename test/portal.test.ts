@@ -77,7 +77,12 @@ it("serves independent dashboards and isolates their session cookies",async()=>{
   const member=await (await handlePortal(new Request(origin+"/portal"),env)).text();
   expect(admin).toContain("adminForm");
   expect(admin).not.toContain("login/telegram");
-  expect(member).toContain("login/telegram");
+  expect(member).toContain('href="/api/portal/login/telegram"');
+  expect(member).toContain("Sign in to PN-CAM");
+  expect(member).toContain('id="offer"');
+  expect(member).toContain('href="/#plan"');
+  expect(member).toContain("Pause animation");
+  expect(admin).not.toContain("Continue with Telegram");
   expect(member).not.toContain("/admin");
   expect(member).toContain("config-qr");
   expect(member).toContain("ភាសាខ្មែរ");

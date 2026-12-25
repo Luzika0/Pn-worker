@@ -59,13 +59,13 @@ em{font-style:normal;color:var(--blue)}
 .one{left:21%;top:9%;width:6%}.two{right:4%;bottom:30%}.three{right:27%;top:6%;width:3%;background:#558cff}
 .section{text-align:center;padding:72px 0 82px}
 h2{font-size:clamp(30px,3.2vw,44px);letter-spacing:-.045em}
-#plan{position:relative;isolation:isolate;overflow:clip;background:#f4f8ff;padding:clamp(50px,7vh,84px) 0 42px}
-.horizon{position:absolute;inset:0 0 auto;z-index:-1;height:clamp(390px,33vw,520px);background:radial-gradient(circle clamp(81px,11vw,169px) at var(--sun-x,82.5%) 29.5%,#fff3c9 22%,#ffd1a4dc 23%,#f8a9a674 46%,transparent),linear-gradient(180deg,#182e87 0%,#415fc9 21%,#8da8f3 39%,#ffc5c7 51%,#f4f8ff 85%)}
-.horizon svg{width:100%;height:100%;display:block}
-.horizon:after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#f4f8ff 0%,#e5efffcf 19%,#d9ebff00 53%),radial-gradient(ellipse 33% 51% at 50% 21%,#1a3eacbd 0%,#1a3eac70 51%,transparent 99%)}
+#plan{position:relative;isolation:isolate;overflow:clip;background:#f4f8ff;padding:clamp(65px,9vh,99px) 0 42px}
+#plan .horizon{bottom:auto;height:clamp(470px,40vw,600px);z-index:-1}
+#plan .horizon:after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#f4f8ff 1%,#d2e5ffb5 14%,transparent 48%),linear-gradient(90deg,#08173d70,transparent 75%)}
+#plan h2,#plan .wrap>p{text-align:left;max-width:58%}
 #plan h2{font-size:clamp(36px,4.1vw,58px);color:#fff;text-shadow:0 2px 16px #19378333}
-#plan .wrap>p{color:white;font-size:17px;font-weight:450;margin:13px auto 0;text-shadow:0 1px 7px #142c92}
-.tiers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;text-align:left;margin:clamp(46px,6.3vh,72px) auto 0}
+#plan .wrap>p{color:white;font-size:17px;font-weight:450;margin:13px 0 0;text-shadow:0 1px 7px #142c92}
+.tiers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;text-align:left;margin:clamp(56px,7.5vh,90px) auto 0}
 .tier{position:relative;border:1px solid white;box-shadow:0 18px 44px -18px #132c713b,0 3px 9px #23347308;background:linear-gradient(165deg,#f5f9ff 0%,#fff 45%);border-radius:24px;padding:23px;display:flex;flex-direction:column}
 .tier h3,.tier li{display:flex;align-items:center;gap:10px}
 h3{font-size:20px;letter-spacing:-.025em}
@@ -129,9 +129,11 @@ html:lang(km) h1{font-size:clamp(38px,4.25vw,58px);line-height:1.48}
   :root{--bar:69px}
   #plan{padding:40px 0 28px}
   #plan h2{font-size:clamp(27px,5.2vw,36px)}
-  #plan .wrap>p{font-size:15px;margin:10px auto 0;max-width:75%;text-wrap:balance}
-  .horizon{height:350px}
-  .horizon svg{width:106%;margin-inline:-3%}
+  #plan .wrap>p{font-size:15px;margin:10px 0 0;max-width:75%;text-wrap:balance}
+  #plan .horizon{height:390px}
+  #plan .planet{width:510px;left:88%;top:56%}
+  #plan .horizon:after{background:linear-gradient(0deg,#f4f8ff,transparent 60%),linear-gradient(90deg,#091539eb,#0b1d61b8 45%,#0b1d6175 64%,transparent 90%)}
+  #plan h2,#plan .wrap>p{max-width:70%}
   .tiers{margin-top:38px;gap:24px 15px}
   .guide-link{margin-top:24px}
 }
@@ -139,10 +141,11 @@ html:lang(km) h1{font-size:clamp(38px,4.25vw,58px);line-height:1.48}
   #plan{padding-top:30px}
   #plan .wrap{width:93%}
   #plan .wrap>p{max-width:73%;font-size:14px;line-height:1.45}
-  .horizon{height:300px;--sun-x:85%}
-  .horizon svg{position:absolute;top:23px;height:calc(100% - 23px);width:100%;margin:0}
-  .horizon svg>g:nth-of-type(2){display:none}
-  .horizon:after{background:linear-gradient(0deg,#f4f8ff 1%,#e5efffcf 21%,#d9ebff00 56%),radial-gradient(ellipse 43% 58% at 50% 22%,#203faac9 0%,#203faa60 55%,transparent 100%)}
+  #plan .horizon{height:346px}
+  #plan .planet{width:330px;left:96%;top:45%}
+  #plan .wrap>p,#plan h2{padding-left:6px}
+  #plan .wrap>p{max-width:66%;text-wrap:pretty}
+  #plan h2{font-size:clamp(23px,6vw,30px);max-width:100%}
   .tiers{gap:21px 11px;margin-top:31px}
   .tier{padding:13px 12px 12px;border-radius:18px}
   .tier h3{gap:6px;font-size:17px;letter-spacing:-.03em}
@@ -162,7 +165,6 @@ html:lang(km) h1{font-size:clamp(38px,4.25vw,58px);line-height:1.48}
 }
 @media(max-width:370px){
   .tier{padding:12px 8px 10px}
-  .horizon{--sun-x:87%}
   .tier h3{font-size:15px}
   .tier img{width:30px}
   .tier li{font-size:12px;gap:4px}
@@ -170,7 +172,8 @@ html:lang(km) h1{font-size:clamp(38px,4.25vw,58px);line-height:1.48}
   .price{font-size:28px}
   .price small{display:none}
   html:lang(km) .tier h3{font-size:13px}
-  #plan h2{font-size:24px}
+  #plan h2{font-size:20px}
+  html:lang(km) #plan h2{font-size:20px}
   #plan .wrap>p{font-size:13px}
   html:lang(km) .tier li{font-size:11px}
 }
