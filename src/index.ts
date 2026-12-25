@@ -1,3 +1,4 @@
+import {landingPage} from "./portal/landing";
 import {vpnHosts} from "./portal/accounts";
 import {serve} from "./network/gateway";
 export { PnRelay } from "./relay-container";
@@ -20,7 +21,19 @@ export default {
       const ns=(ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay;
       return ns.getByName("pn-worker-udp-v1").probe();
     });
-    if(path==="/"||path==="/health")return json({name:"Pn-worker",status:"healthy",version:"0.3.0"});
+    if(path==="/"&&(request.method==="GET"||request.method==="HEAD")){
+      const accept=request.headers.get("Accept")??"";
+      if(!accept.includes("application/json")||accept.includes("text/html")){
+        const page=landingPage(env.PORTAL_ORIGIN,request.method==="HEAD");
+        page.headers.set("Vary","Accept");
+        return page;
+      }
+    }
+    if(path==="/"||path==="/health"){
+      const status=json({name:"Pn-worker",status:"healthy",version:"0.3.0"});
+      if(path==="/")status.headers.set("Vary","Accept");
+      return status;
+    }
     if(path==="/ready"&&configured){
       try{await env.PORTAL_DB!.prepare("SELECT a.uuid FROM vpn_access a LEFT JOIN vpn_leases l ON l.uuid=a.uuid LIMIT 1").first();return json({ready:true,mode:"managed",relay:"on-demand"});}
       catch{return json({ready:false},503);}

@@ -1,3 +1,4 @@
+import { PLANS } from "./plans";
 import { randomHex } from "./crypto";
 
 // The landscape is embedded so the portal never requests third-party images.
@@ -42,6 +43,7 @@ p,small{color:#596583}small{font-size:13px}
 #signin .pass{border-radius:0;display:flex;align-items:flex-end;min-height:390px}
 #signin .sky{width:100%}
 #signin h2{font-size:28px}#signin .intro{align-self:center;padding:36px}
+.intro a:not(.btn){color:#3046b9}.plan.chosen{outline:3px solid #245cff;outline-offset:3px;scroll-margin:85px}
 .intro p{margin:14px 0 25px}.intro small{display:block;margin-top:15px;text-align:center}
 .btn{width:100%;background:#0974bc}
 #notice{position:sticky;top:10px;z-index:3;padding:14px;background:#152451;color:white;border-radius:12px;margin-bottom:18px}
@@ -73,15 +75,15 @@ export function customerPage(){
   const html=`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}</style></head><body>
-<header><nav><div class="brand"><svg width="31" height="34" viewBox="0 0 32 36" aria-hidden="true"><path fill="#364fda" d="M16 0 31 6V16Q30 28 16 36 2 28 1 16V6Z"/><path fill="white" d="M6 22 15 8 26 22H21L15 15 11 22Z"/></svg>PN-CAM</div>
+<header><nav><a href="/" class="brand"><svg width="31" height="34" viewBox="0 0 32 36" aria-hidden="true"><path fill="#364fda" d="M16 0 31 6V16Q30 28 16 36 2 28 1 16V6Z"/><path fill="white" d="M6 22 15 8 26 22H21L15 15 11 22Z"/></svg>PN-CAM</a>
 <button id="lang">ភាសាខ្មែរ</button><button hidden id="logout" data-km="ចាកចេញ">Sign out</button></nav></header>
 <main><div hidden id="notice" role="status"></div><p id="loading" data-km="កំពុងផ្ទុក…">Loading your account…</p>
 <section id="signin" class="card" hidden><div class="pass">${landscape.replaceAll('id="','id="login').replaceAll('url(#','url(#login')}
-<div><span class="pill good" data-km="សាកល្បងឥតគិតថ្លៃ">Free trial</span><h2 data-km="៣ ថ្ងៃ • ៣០ GB">3 days · 30 GB</h2></div></div>
+<div><span id="passTitle" class="pill good" data-km="សាកល្បងឥតគិតថ្លៃ">Free trial</span><h2 id="passTerms" data-km="៣ ថ្ងៃ • ៣០ GB">3 days · 30 GB</h2></div></div>
 <div class="intro"><h1 data-km="សូមស្វាគមន៍មកកាន់ PN-CAM">Welcome to PN-CAM</h1>
 <p data-km="ចូលដើម្បីសាកល្បង VPN ឥតគិតថ្លៃ ភ្ជាប់ឧបករណ៍ ឬបន្តគម្រោងរបស់អ្នក។">Sign in to start a free trial, connect your device or renew your VPN plan.</p>
 <a class="btn" href="/api/portal/login/telegram"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="white" d="M2 11 22 3 18 21 11 16 17 9 8 14Z"/></svg><span data-km="ចូលតាម Telegram">Continue with Telegram</span></a>
-<small data-km="ប្រើគណនី Telegram ដដែលរាល់ពេល។">Use the same Telegram account each time.</small></div></section>
+<small data-km="ប្រើគណនី Telegram ដដែលរាល់ពេល។">Use the same Telegram account each time.</small><small><a href="/#plans" data-km="មើលគម្រោងទាំងអស់">View all plans</a></small></div></section>
 <section id="member" hidden><div class="row spread"><h1 id="greeting"></h1><button class="soft" id="refresh" data-km="ផ្ទុកឡើងវិញ">Refresh</button></div>
 <div id="overview"><div class="pass">${landscape}<div><span id="status" class="pill"></span></div>
 <div><h2 id="currentPlan"></h2><p id="expiry"></p></div><div id="usage" hidden></div></div>
@@ -103,6 +105,20 @@ const $=id=>document.getElementById(id);
 let km=false, profile=null, busy=false;
 try{km=localStorage.getItem("pn-lang")==="km"}catch{}
 const t=(en,kh)=>km?kh:en;
+// Remember the price card for this tab through Telegram. Checkout still needs a click.
+const options=${JSON.stringify(PLANS)};
+const requested=new URLSearchParams(location.search).get("plan");
+let choice=options.find(plan=>plan.id===requested);
+try{
+  const key="pn-intent";
+  if(requested!==null)sessionStorage.removeItem(key);
+  if(choice)sessionStorage.setItem(key,JSON.stringify({id:choice.id,until:Date.now()+600000}));
+  else if(requested===null){
+    const intent=JSON.parse(sessionStorage.getItem(key)||"null");
+    if(intent?.until>Date.now())choice=options.find(plan=>plan.id===intent.id);
+  }
+}catch{}
+let revealChoice=!!choice;
 const date=v=>new Date(v).toLocaleString(km?"km-KH":"en-GB",{timeZone:"Asia/Phnom_Penh",day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"})+" GMT+7";
 function money(v){return "$"+(v/100).toFixed(2)}
 function element(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(cls)e.className=cls;return e}
@@ -115,6 +131,10 @@ function language(){
   for(const el of document.querySelectorAll("[data-km]")){
     el.dataset.en??=el.textContent;
     el.textContent=t(el.dataset.en,el.dataset.km);
+  }
+  if(choice){
+    $("passTitle").textContent=t("Selected plan","គម្រោងដែលបានជ្រើស");
+    $("passTerms").textContent=planName(choice)+" · "+money(choice.cents);
   }
   if(profile)render(profile);
 }
@@ -181,7 +201,10 @@ function billing(p){
     const best=plan.id==="3m",card=element("article",undefined,"plan card"+(best?" best":""));
     const title=element("div",undefined,"row");
     title.append(element("h3",planName(plan)));
-    if(best)title.append(element("span",t("Best value","ចំណេញបំផុត"),"pill"));
+    if(choice?.id===plan.id){
+      card.classList.add("chosen");
+      title.append(element("span",t("Selected","បានជ្រើស"),"pill good"));
+    }else if(best)title.append(element("span",t("Best value","ចំណេញបំផុត"),"pill"));
     card.append(title,element("div",money(plan.cents),"price"),element("small",plan.days+t(" days · Unlimited data"," ថ្ងៃ · ទិន្នន័យគ្មានកំណត់")));
     if(p.paymentsEnabled){
       const buy=button(sandbox?t("Test checkout","សាកល្បងទូទាត់"):t("Pay with ABA","ទូទាត់តាម ABA"),()=>checkout(plan.id),best?"":"soft");
@@ -238,10 +261,15 @@ function render(p){
         t("Choose a plan below to get started.","ជ្រើសរើសគម្រោងខាងក្រោមដើម្បីចាប់ផ្ដើម។")));
   }
   billing(p);
+  try{sessionStorage.removeItem("pn-intent")}catch{}
+  if(revealChoice){
+    revealChoice=false;
+    document.querySelector(".chosen")?.scrollIntoView({block:"center"});
+  }
 }
 async function refresh(){render(await api("/me"))}
 $("refresh").onclick=()=>run($("refresh"),refresh);
-$("logout").onclick=()=>run($("logout"),async()=>{await api("/logout","POST",{});signedOut()});
+$("logout").onclick=()=>run($("logout"),async()=>{await api("/logout","POST",{});signedOut();location.replace("/")});
 $("close").onclick=()=>$("qr").close();
 $("qr").onclose=()=>$("code").removeAttribute("src");
 $("lang").onclick=()=>{

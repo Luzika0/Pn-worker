@@ -2,6 +2,12 @@
 
 The VPN gateway defaults to disabled. Set `GATEWAY_MODE` to `managed` after applying the D1 schema.
 
+## Public homepage
+
+Visitors can compare the trial and paid plans at `/` in English or Khmer before signing in. The page uses the Worker’s own plan definitions and bundled artwork. The language preference is shared with the customer portal on the same origin. A paid plan selection is remembered in the current tab for up to ten minutes during Telegram login. Customers confirm their trial or payment separately in `/portal`.
+
+Use `/health` for JSON health checks and `/ready` to check gateway readiness. A GET request to `/` with `Accept: application/json` also returns the health response.
+
 ## Current features
 - VLESS parser, signed admission lease contract, protocol-aware dispatch (TCP Worker / UDP Container) and bounded relay core.
 - New PN-CAM web control panel at /admin with one secret-configured administrator; member page at /portal, Telegram OAuth/OIDC authorization code + PKCE, signed ID token verification and HttpOnly sessions.
