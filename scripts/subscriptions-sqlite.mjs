@@ -45,7 +45,7 @@ test("paid activation, repeat callback idempotence, paid renewal and trial-conve
   settle("first","live",time+DAY);
   assert.equal(row().uuid,uuid);assert.equal(row().plan_id,"14d");
   assert.equal(row().expires_at,time+15*DAY);assert.equal(provisioningPayload(row()).bandwidthLimitBytes,0);
-  assert.equal(provisioningPayload(row()).clientIpLimit,0);
+  assert.equal(provisioningPayload(row()).clientIpLimit,3);
   assert.equal(settle("first","live",time+2*DAY).changes,0);
   assert.equal(row().expires_at,time+15*DAY);
   assert.equal(await claimTrial(db,"42",time+10*DAY),null);

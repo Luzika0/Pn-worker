@@ -38,7 +38,7 @@ export async function accountRoute(db:D1Database,path:string,method:string,hosts
     }
   }
   if(resource==="accounts"&&method==="GET"){
-    const accounts=await db.prepare(`SELECT a.uuid,a.revision,a.blocked,a.connection_limit,a.ip_limit,a.quota_bytes,
+    const accounts=await db.prepare(`SELECT a.uuid,a.revision,a.blocked,a.ip_limit,a.quota_bytes,
       CASE WHEN a.expires_at<253402300799 AND (v.uuid IS NULL OR v.first_used IS NOT NULL) THEN a.expires_at END expires_at,
       v.first_used,v.validity_days,coalesce(v.name,m.display_name) name,p.plan_id,p.telegram_sub,
       coalesce(q.used,0) used
@@ -55,7 +55,7 @@ export async function accountRoute(db:D1Database,path:string,method:string,hosts
     const row=await db.prepare(`INSERT OR IGNORE INTO vpn_manual(uuid,name,created_at,connection_limit,ip_limit,validity_days,quota_bytes)
       SELECT ?,?,unixepoch(),?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM portal_managed WHERE uuid=?)
       AND NOT EXISTS(SELECT 1 FROM portal_members WHERE vpn_uuid=?) RETURNING uuid`)
-      .bind(id,name(b.name),num(b.deviceLimit,1,65535),num(b.clientIpLimit??0,0,65535),num(b.validityDays??0,0,36500),quota(b.bandwidthLimitGb??0),id,id).first();
+      .bind(id,name(b.name),num(b.deviceLimit??64,1,65535),num(b.clientIpLimit??3,0,65535),num(b.validityDays??0,0,36500),quota(b.bandwidthLimitGb??0),id,id).first();
     if(!row)throw new HttpError(409,"UUID already used. Generate a new UUID.");
     return result(row,201);
   }
@@ -94,6 +94,26 @@ export async function accountRoute(db:D1Database,path:string,method:string,hosts
   }
   if(method==="PATCH"){
     const b=await body();
+    if(b.clientIpLimit!==undefined&&Object.keys(b).length===1){
+      const limit=num(b.clientIpLimit,0,65535);
+      const managed=await db.prepare("SELECT plan_id FROM portal_managed WHERE uuid=?").bind(id).first<{plan_id:string}>();
+      if(managed){
+        if(managed.plan_id==="trial")throw new HttpError(409,"Trials allow one public IP.");
+        if(limit<1)throw new HttpError(400,"Paid subscriptions require a positive IP limit.");
+        // Recheck the plan in the write. The override follows the Telegram
+        // member across renewals and never changes trial usage or expiry.
+        const [saved]=await db.batch([
+          db.prepare(`INSERT INTO portal_member_controls(telegram_sub,paid_ip_limit)
+            SELECT telegram_sub,? FROM portal_managed WHERE uuid=? AND plan_id!='trial'
+            ON CONFLICT(telegram_sub) DO UPDATE SET paid_ip_limit=excluded.paid_ip_limit,
+              request_kind=NULL,requested_at=NULL,declined=0 RETURNING telegram_sub`).bind(limit,id),
+          db.prepare(`UPDATE portal_managed SET revision=revision+1,sync_attempt_at=0
+            WHERE uuid=? AND plan_id!='trial'`).bind(id)
+        ]);
+        if(!saved.results.length)throw new HttpError(409,"Plan changed. Refresh the account.");
+        return result({uuid:id,clientIpLimit:limit});
+      }
+    }
     const set:string[]=[],values:(string|number)[]=[];
     function put(k:string,v:string|number){set.push(k+"=?");values.push(v)}
     if(b.name!==undefined)put("name",name(b.name));

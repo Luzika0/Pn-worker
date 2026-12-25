@@ -1,8 +1,10 @@
 import { UUID } from "./plans.ts";
 
 export const DAY=86400;
+export const PAID_IP_LIMIT=3;
 export const TRIAL={id:"trial",label:"Free trial",days:3,bytes:30_000_000_000,clientIpLimit:1,cooldownDays:7} as const;
 export interface Managed {
+  paid_ip_limit?:number|null;
   telegram_sub:string;uuid:string;plan_id:"trial"|"14d"|"1m"|"3m";expires_at:number;
   trial_retry_at:number;quota_epoch:number;blocked:0|1;revision:number;synced_revision:number;sync_attempt_at:number;
 }
@@ -40,7 +42,7 @@ export function provisioningPayload(row:Managed){
   const trial=row.plan_id==="trial";
   return {uuid:row.uuid,planId:row.plan_id,expiresAt:new Date(row.expires_at*1000).toISOString(),enabled:row.blocked===0,
     revision:row.revision,quotaEpoch:row.quota_epoch,bandwidthLimitBytes:trial?TRIAL.bytes:0,
-    clientIpLimit:trial?TRIAL.clientIpLimit:0,deviceLimit:64};
+    clientIpLimit:trial?TRIAL.clientIpLimit:row.paid_ip_limit??PAID_IP_LIMIT,deviceLimit:64};
 }
 export async function deliverEntitlement(env:ProvisionEnv,row:Managed,request:typeof fetch=fetch):Promise<void>{
   if(!provisioningConfigured(env))throw new Error("Provisioning authority not configured");
@@ -58,6 +60,10 @@ export async function syncManaged(db:D1Database,env:ProvisionEnv,row:Managed,now
   const claimed=await db.prepare("UPDATE portal_managed SET sync_attempt_at=? WHERE telegram_sub=? AND revision=? AND synced_revision<revision AND sync_attempt_at<=? RETURNING *").bind(now,row.telegram_sub,row.revision,now-30).first<Managed>();
   if(!claimed)return false;
   try{
+    if(claimed.plan_id!=="trial"){
+      claimed.paid_ip_limit=await db.prepare("SELECT paid_ip_limit FROM portal_member_controls WHERE telegram_sub=?")
+        .bind(claimed.telegram_sub).first<number>("paid_ip_limit");
+    }
     await deliverEntitlement(env,claimed,request);
     const done=await db.prepare("UPDATE portal_managed SET synced_revision=? WHERE telegram_sub=? AND revision=? RETURNING revision").bind(claimed.revision,claimed.telegram_sub,claimed.revision).first();
     return !!done;

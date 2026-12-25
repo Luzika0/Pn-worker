@@ -46,9 +46,9 @@ function pricing(portal: string) {
       <h3 id="title-${plan.id}">${icon(planIcons[plan.id])}${title}</h3>
       <div class="price">$${trial?"0":(plan.cents/100).toFixed(2)} <small>USD</small></div>
       <ul><li>${icon("check")}${time}</li><li>${icon("check")}${data}</li>
-      <li>${icon("check")}${trial?label("1 IP at a time","IP មួយក្នុងពេលតែមួយ"):label("Pay once","ទូទាត់តែម្តង")}</li></ul>
+      <li>${icon("check")}${trial?label("1 IP at a time","IP មួយក្នុងពេលតែមួយ"):label("3 IPs at a time","IP បីក្នុងពេលតែមួយ")}</li></ul>
       <a href="${portal}?plan=${plan.id}" class="button ${best?"primary":"secondary"}" aria-labelledby="action-${plan.id} title-${plan.id}">
-        <span id="action-${plan.id}">${trial?label("Start free trial","សាកល្បងឥតគិតថ្លៃ"):label("Choose plan","ជ្រើសគម្រោង")}</span>${icon("arrow")}
+        <span id="action-${plan.id}">${trial?label("Request free trial","ស្នើសុំសាកល្បង"):label("Choose plan","ជ្រើសគម្រោង")}</span>${icon("arrow")}
       </a>
     </article>`;
   }).join("");
@@ -58,8 +58,8 @@ const setup = [
     "Use your Telegram account to open your personal PN-CAM dashboard.",
     "ប្រើគណនី Telegram របស់អ្នកដើម្បីបើកផ្ទាំងគ្រប់គ្រងផ្ទាល់ខ្លួននៅ PN-CAM។"],
   ["bolt","Activate a plan","បើកដំណើរការគម្រោង",
-    "Start a free trial if eligible or buy a plan. Your VPN link appears automatically.",
-    "ចាប់ផ្ដើមសាកល្បងបើអ្នកមានសិទ្ធិ ឬទូទាត់ប្រាក់។ តំណ VPN របស់អ្នកនឹងបង្ហាញដោយស្វ័យប្រវត្តិ។"],
+    "Request a free trial or buy a plan. Your VPN link appears after admin approval or payment.",
+    "ស្នើសុំសាកល្បង ឬទិញគម្រោង។ តំណ VPN របស់អ្នកនឹងបង្ហាញបន្ទាប់ពីបានអនុម័ត ឬបង់ប្រាក់។"],
   ["profile","Import and connect","នាំចូល និងភ្ជាប់",
     "Copy your link or scan the QR code in a VLESS app. Select PN-CAM and tap Connect.",
     "ចម្លងតំណ ឬស្កេនកូដ QR ក្នុងកម្មវិធី VLESS។ ជ្រើស PN-CAM រួចចុចភ្ជាប់។"]
@@ -71,9 +71,12 @@ const questions = [
   ["Which devices can I use?","តើខ្ញុំអាចប្រើឧបករណ៍អ្វីខ្លះ?",
     "Use a VLESS app that supports WebSocket and TLS on your phone or computer. For example, import your link in v2rayNG on Android or v2rayN on Windows.",
     "ប្រើកម្មវិធី VLESS ដែលគាំទ្រ WebSocket និង TLS លើទូរសព្ទ ឬកុំព្យូទ័រ។ ឧទាហរណ៍ នាំចូលតំណក្នុង v2rayNG លើ Android ឬ v2rayN លើ Windows។"],
+  ["How many devices can I use?","តើខ្ញុំអាចប្រើបានប៉ុន្មានឧបករណ៍?",
+    "Paid plans include three public IPs at once. Devices sharing a public IP count as one. To request more, select Ask admin for more IPs in your account.",
+    "គម្រោងបង់ប្រាក់អនុញ្ញាតឱ្យប្រើ IP សាធារណៈបីក្នុងពេលតែមួយ។ ឧបករណ៍ដែលមាន IP ដូចគ្នារាប់តែមួយ។ អ្នកអាចស្នើសុំបន្ថែម IP ពីគណនីរបស់អ្នក។"],
   ["How does the free trial work?","តើគម្រោងសាកល្បងដំណើរការយ៉ាងដូចម្តេច?",
-    `Get ${gb} GB for ${TRIAL.days} days with one public IP at a time. Disconnect before switching networks. You can claim another trial ${TRIAL.cooldownDays} days after it expires if your account is eligible.`,
-    `ទទួលបាន ${gb} GB សម្រាប់ ${TRIAL.days} ថ្ងៃ ដោយប្រើ IP សាធារណៈមួយក្នុងពេលតែមួយ។ សូមផ្ដាច់មុនប្ដូរបណ្ដាញ។ បើមានសិទ្ធិ អ្នកអាចសាកល្បងម្ដងទៀតក្រោយផុតកំណត់ ${TRIAL.cooldownDays} ថ្ងៃ។`],
+    `Trials start after admin approval. Get ${gb} GB for ${TRIAL.days} days with one public IP at a time. Disconnect before switching networks. You can request another trial ${TRIAL.cooldownDays} days after it expires if your account is eligible.`,
+    `ការសាកល្បងចាប់ផ្តើមបន្ទាប់ពីបានអនុម័ត។ ទទួលបាន ${gb} GB សម្រាប់ ${TRIAL.days} ថ្ងៃ ដោយប្រើ IP សាធារណៈមួយក្នុងពេលតែមួយ។ សូមផ្ដាច់មុនប្ដូរបណ្ដាញ។ បើមានសិទ្ធិ អ្នកអាចសាកល្បងម្ដងទៀតក្រោយផុតកំណត់ ${TRIAL.cooldownDays} ថ្ងៃ។`],
   ["When will I be charged?","តើខ្ញុំត្រូវបង់ប្រាក់នៅពេលណា?",
     "Viewing plans and signing in are free. A paid plan requires a separate checkout with KHPAY (ABA KHQR) when available. You can check payment status in your dashboard.",
     "ការមើលគម្រោង និងការចូលគណនីមិនគិតថ្លៃទេ។ គម្រោងបង់ប្រាក់ត្រូវការការទូទាត់តាម KHPAY (ABA KHQR) នៅពេលអាចប្រើបាន។ អ្នកអាចពិនិត្យស្ថានភាពទូទាត់ក្នុងផ្ទាំងគណនី។"],
@@ -117,7 +120,7 @@ export function landingPage(origin?: string, head=false) {
     <a class="built" href="#provider"><svg viewBox="0 0 40 22" aria-hidden="true"><path fill="#f6821f" d="M1 20q-1-6 5-7a5 5 0 0 1 7-5 10 10 0 0 1 19 4l-3 7H1"/><path fill="#ffaf46" d="M30 20l3-8q7 0 7 8Z"/><path d="M8 16h18q4 0 6-4" fill="none" stroke="white" stroke-width="1.2"/></svg>${label("Built on Cloudflare","ដំណើរការលើ Cloudflare")}</a>
     <h1>${label("Your everyday","សេវា VPN")}<br><em>${label("VPN, simplified.","ងាយស្រួលប្រើ")}</em></h1>
     <p>${label(`Browse, stream and make calls with PN‑CAM VPN on your phone or computer. Try ${gb} GB free for ${TRIAL.days} days.`,`រុករកវេប មើលវីដេអូ និងហៅទូរសព្ទជាមួយ PN-CAM VPN លើទូរសព្ទ ឬកុំព្យូទ័រ។ សាកល្បងឥតគិតថ្លៃ ${gb} GB រយៈពេល ${TRIAL.days} ថ្ងៃ។`)}</p>
-    <div class="actions"><a class="button primary" href="${portal}?plan=trial">${label("Start free trial","សាកល្បងឥតគិតថ្លៃ")}${icon("arrow")}</a>
+    <div class="actions"><a class="button primary" href="${portal}?plan=trial">${label("Request free trial","ស្នើសុំសាកល្បង")}${icon("arrow")}</a>
     <a class="button secondary" href="#plan">${label("View plans","មើលគម្រោង")}${icon("down")}</a></div>
     <div class="note">${icon("check")}${label("No credit card required","មិនតម្រូវឱ្យមានកាតឥណទាន")}</div>
   </div>

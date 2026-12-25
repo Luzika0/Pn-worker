@@ -4,7 +4,7 @@ The VPN gateway defaults to disabled. Set `GATEWAY_MODE` to `managed` after appl
 
 ## Public homepage
 
-Opening `/` in a browser takes visitors to `/#plan` to compare the trial and paid plans in English or Khmer before signing in. The browser replaces the current history entry without another HTTP request. Existing links to `/#plans` and `/#plann` also land on `/#plan`. Use `/#home` for the VPN overview, `/#setup` for instructions and `/#faq` for questions. The page uses the Worker’s own plan definitions and bundled artwork. The language preference is shared with the customer portal on the same origin. A paid plan selection is remembered in the current tab for up to ten minutes during Telegram login. Customers confirm their trial or payment separately in `/portal`.
+Opening `/` in a browser takes visitors to `/#plan` to compare the trial and paid plans in English or Khmer before signing in. The browser replaces the current history entry without another HTTP request. Existing links to `/#plans` and `/#plann` also land on `/#plan`. Use `/#home` for the VPN overview, `/#setup` for instructions and `/#faq` for questions. The page uses the Worker’s own plan definitions and bundled artwork. The language preference is shared with the customer portal on the same origin. A paid plan selection is remembered in the current tab for up to ten minutes during Telegram login. Customers request trial approval or confirm a payment in `/portal`.
 
 A single azure background covers the public page. The home section has a static shield. The live network illustration is anchored beside the plan heading, so scrolling does not move it between sections or resize its canvas. The sign-in screen and account overview use the same shield and circuit paths. The animation is decorative. It uses no live connection data. The browser stops the animation when the scene is offscreen or the tab is hidden, honors reduced motion and saves the pause preference in local storage. The shared colors are azure `#F0FFFF` and orange `#FF9000`.
 
@@ -28,14 +28,14 @@ The checks exercise English and Khmer layouts, portrait and landscape rotation, 
 ## Current features
 - VLESS parser, signed admission lease contract, protocol-aware dispatch (TCP Worker / UDP Container) and bounded relay core.
 - New PN-CAM web control panel at /admin with one secret-configured administrator; member page at /portal, Telegram OAuth/OIDC authorization code + PKCE, signed ID token verification and HttpOnly sessions.
-- Manual accounts and Telegram subscriptions share the Worker’s D1 ledger. Manual accounts support a UUID, connection limit, active public IP limit, first-use validity, quota, suspension and deletion. Telegram subscriptions retain their own plan and payment rules. Previously linked external accounts are not imported automatically.
+- Manual accounts and Telegram subscriptions share the Worker’s D1 ledger. Manual accounts support a UUID, active public IP limit, first-use validity, quota, suspension and deletion. Telegram subscriptions retain their own plan and payment rules. Previously linked external accounts are not imported automatically.
 - KHPAY hosted ABA QR checkout with fixed USD prices, signed webhooks, independent payment checks and automatic D1 activation. The administrator can check KHPAY connectivity before enabling payments.
 
 ## Gateway diagnostics
 
 For the managed gateway use VLESS v0 over TLS WebSocket at `/ws`, with ordinary TCP or native VLESS UDP. Turn off Mux, XUDP and packet encoding modes that wrap multiple destinations. Standard domain, IPv4 and IPv6 destinations are supported. Public IPv6 still requires upstream IPv6 connectivity. The Worker checks both transports before reserving a slot, resolves names to validated addresses and uses AAAA only if A is empty. Private, local, reserved, ambiguous and port 25 destinations remain blocked.
 
-- `[VPN Policy]` identifies a refused destination, invalid account, expired subscription or exhausted limit. A session can use many WebSockets. Managed subscriptions have 64 slots, and trials allow one distinct active public IP. A new connection waits 180 ms and retries once on a full slot or IP limit. Manual limits still come from the account. After a lost network connection, the last unreleased reservation expires within 30 seconds of issue or renewal.
+- `[VPN Policy]` identifies a refused destination, invalid account, expired subscription or exhausted limit. A session can use many WebSockets. The internal safety limit is 64 streams. The dashboard counts distinct active public IPs, one for a trial and three by default for a paid plan. A new connection waits 180 ms and retries once on a full slot or IP limit. Manual limits still come from the account. After a lost network connection, the last unreleased reservation expires within 30 seconds of issue or renewal.
 - `[VPN Client]` identifies a partial, malformed or unsupported request. Empty disconnects are ignored. A mux warning means the client must send native VLESS instead. Keep ambiguous address types disabled.
 - `[VPN Gateway]` reports transport, DNS, backpressure, database and other operational failures. Early Container closure and WebSocket errors are distinct from a normal close. The gateway never prints the incoming header or the original exception text.
 
@@ -68,7 +68,7 @@ Set these as plain-text Worker variables in the Cloudflare dashboard under **Wor
 A setting outside its allowed range falls back to the default. Resource maxima are also subject to your Cloudflare account limits. After you change variables and deploy the Worker, the relay adopts the new values on its next UDP request. Changing instance resources restarts the relay container and closes UDP sessions currently using it.
 
 ## Plans
-Free trial: 3 days from claim, 30 GB combined traffic, one active public IP at a time. The IP claim clears after the last VPN connection from that IP disconnects or its short lease expires, so the next device or network can connect. Eligible again seven days after expiry (10 days after claim). Paid plans have unlimited data and no trial IP restriction. 14 days $0.89; 1 month (30 days) $1.49; 3 months (90 days) $3.99.
+A free trial starts on administrator approval. It lasts 3 days and includes 30 GB of combined traffic and one active public IP. A customer may request another trial seven days after expiry. Payment activates the purchased plan immediately after verification. Each paid plan includes unlimited data and three active public IPs by default. Prices are $0.89 for 14 days, $1.49 for 30 days and $3.99 for 90 days.
 VLESS client address 104.18.36.89, port 443, TLS SNI and WS Host worker.kh-host.site, path /ws. This address is a client-facing Cloudflare IP, not an outbound TCP target. Reachability must be tested on the deployed hostname.
 
 ## Enable KHPAY for ABA QR
@@ -97,17 +97,26 @@ Customers open the hosted checkout in Safari or Chrome, then scan the QR in ABA 
 
 ## Admin upgrade
 
-Use `schema.sql` on a fresh portal database. Existing installations must apply the additive upgrade **before deploying the new Worker**, because all VPN admissions use the new view. From a signed-in Cloudflare CLI on the correct account:
+Use `schema.sql` for a new database. If you already have VPN accounts and KHPAY, apply **only** `upgrade-members.sql` before deploying. It adds member controls and rebuilds the `vpn_access` view. This changes both existing and new paid subscriptions to three active IPs by default. It preserves UUIDs, expiries, traffic totals, and manual account limits. For older installations, apply `upgrade-accounts.sql` and `upgrade-khpay.sql` first if missing.
 
 ```sh
-npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-accounts.sql
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-members.sql
 ```
 
-Keep the production D1 binding, managed mode and HTTPS `PORTAL_ORIGIN`. Install dependencies with `npm ci`, start Docker and run `npm run deploy`. Check `/ready` before using the new controls at `/admin`. Manual accounts work without an external Container admin API. The private relay still handles VPN traffic.
+Keep the production D1 binding, managed mode and HTTPS `PORTAL_ORIGIN`. Install dependencies with `npm ci`, start Docker and run `npx cf deploy --secrets-file .dev.vars.deploy`. Check `/ready` before using the new controls at `/admin`. Manual accounts work without an external Container admin API. The private relay still handles VPN traffic.
 
 The SNI selector defaults to the portal host. Optionally configure `VPN_CUSTOM_DOMAINS` with comma-separated hostnames already routed to this Worker. This setting does not create DNS records. Saving the address or SNI changes newly generated links for all users. QR codes are generated by the Worker.
 
-The live table refreshes every five seconds. A public IP counts once per account until its last session closes. Disconnect and Reset IPs invalidate renewals. Existing sessions can remain active for their current lease (up to 30 seconds), and clients may reconnect. Disable the account to prevent reconnection. Deleted UUIDs remain reserved to prevent reuse. Manual validity begins at first admission. A zero IP limit, validity or quota means unlimited for that field.
+### Manage customers
+
+- In **Accounts** or **Members**, search by name, Telegram ID, UUID or active IP. Filter by plan or status, sort the results, change page size or jump to a specific page. **Manage** opens the details without losing your place.
+- In **Members**, choose an eligible Telegram member and select **Manage → Grant trial**. You can also approve or decline incoming requests under **Requests → Review**. Only approval starts the three-day clock. A manual link, active plan, suspension or cooldown prevents a new trial.
+- Paid customers can select **Ask admin for more IPs** in their portal. Under **Requests**, review the request and enter a higher limit, or decline it. To edit a paid limit directly, select **Accounts → Manage → Public IP limit → Save IP limit**. Use 1–65535. Overrides survive renewals. The trial limit is always one.
+- An IP slot represents one active public address. Phones sharing Wi-Fi usually share a slot. A single phone on two different networks may occupy two slots. This feature does not identify physical devices.
+
+The dashboard refreshes active IPs every five seconds while visible and reloads account details and requests every 30 seconds. A public IP counts once per account until its last session closes. Disconnect and Reset IPs invalidate renewals. Existing sessions can remain active for their current lease (up to 30 seconds), and clients may reconnect. Disable the account to prevent reconnection. Deleted UUIDs remain reserved to prevent reuse. Manual validity begins at first admission. For manual accounts only, a zero IP limit, validity or quota means unlimited for that field.
+
+You can run the 200-account browser check locally with `node scripts/check-admin.mjs` after installing Chromium for Playwright. It uses synthetic members and intercepts requests locally. Set `BROWSER_PATH` to use an existing Chromium executable.
 
 ## Setup
 ```sh

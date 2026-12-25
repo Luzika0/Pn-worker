@@ -222,7 +222,8 @@ function billing(p){
       card.classList.add("chosen");
       title.append(element("span",t("Selected","បានជ្រើស"),"pill good"));
     }else if(best)title.append(element("span",t("Best value","ចំណេញបំផុត"),"pill"));
-    card.append(title,element("div",money(plan.cents),"price"),element("small",plan.days+t(" days · Unlimited data"," ថ្ងៃ · ទិន្នន័យគ្មានកំណត់")));
+    card.append(title,element("div",money(plan.cents),"price"),element("small",plan.days+t(" days · Unlimited data"," ថ្ងៃ · ទិន្នន័យគ្មានកំណត់")),
+      element("p",(p.paidIpLimit??3)+t(" public IPs at a time"," IP សាធារណៈក្នុងពេលតែមួយ")));
     if(p.paymentsEnabled){
       const buy=button(t("Pay with KHPAY","ទូទាត់តាម KHPAY"),()=>checkout(plan.id),best?"":"soft");
       buy.setAttribute("aria-label",buy.textContent+" "+money(plan.cents));
@@ -263,7 +264,7 @@ function render(p){
   $("status").className="pill "+(p.vless?"good":"warn");
   $("currentPlan").textContent=trial?t("Free trial","សាកល្បងឥតគិតថ្លៃ"):plan?planName(plan):p.plan||"PN-CAM VPN";
   $("expiry").textContent=p.expiresAt?(p.status==="Expired"?t("Expired ","ផុតកំណត់នៅ "):t("Expires ","ផុតកំណត់នៅ "))+date(p.expiresAt):"";
-  const usage=$("usage");usage.hidden=!trial;usage.replaceChildren();
+  const usage=$("usage");usage.hidden=!trial&&!(p.vless&&p.usage?.clientIpLimit!=null);usage.replaceChildren();
   if(trial){
     const {usedBytes,limitBytes}=p.usage;
     if(usedBytes!=null){
@@ -271,19 +272,40 @@ function render(p){
       meter.setAttribute("aria-label",t("Trial data","ទិន្នន័យសាកល្បង"));
       usage.append((usedBytes/1e9).toFixed(2)+" / "+limitBytes/1e9+t(" GB used or reserved"," GB បានប្រើ ឬបានបម្រុងទុក"),meter);
     }else usage.append(t("Usage unavailable","មិនមានព័ត៌មានការប្រើប្រាស់"));
-    usage.append(element("div",t("One public IP at a time","អាសយដ្ឋាន IP សាធារណៈមួយក្នុងពេលតែមួយ")));
+    usage.append(element("div",p.usage.activeIps!=null?p.usage.activeIps+" / 1 "+t("public IP in use","IP សាធារណៈកំពុងប្រើ"):t("One public IP at a time","អាសយដ្ឋាន IP សាធារណៈមួយក្នុងពេលតែមួយ")));
+  }
+  if(!trial&&p.vless&&p.usage?.clientIpLimit!=null){
+    const n=p.usage.clientIpLimit;
+    const label=p.usage.activeIps!=null?p.usage.activeIps+" / "+n+t(" public IPs in use"," IP សាធារណៈកំពុងប្រើ"):
+      n?n+t(n===1?" public IP at a time":" public IPs at a time"," IP សាធារណៈក្នុងពេលតែមួយ"):t("Unlimited public IPs","អាសយដ្ឋាន IP មិនកំណត់");
+    usage.append(element("strong",label),
+      element("p",t("Devices with the same public IP share one slot.","ឧបករណ៍ដែលមាន IP សាធារណៈដូចគ្នា រាប់តែមួយ។")));
+    if(p.canRequestIps){
+      if(p.request?.kind==="ips"&&!p.request.declined)usage.append(element("p",t("Your request for more IPs is with the admin.","អ្នកគ្រប់គ្រងបានទទួលសំណើសុំបន្ថែម IP របស់អ្នក។")));
+      else{
+        if(p.request?.kind==="ips")usage.append(element("p",t("Your last request was declined.","សំណើចុងក្រោយរបស់អ្នកត្រូវបានបដិសេធ។")));
+        usage.append(button(t("Ask admin for more IPs","ស្នើអ្នកគ្រប់គ្រងបន្ថែម IP"),async()=>render(await api("/ip-request","POST",{})),"soft"));
+      }
+    }
   }
   const task=$("task");
   if(p.vless)setup(task,p.vless);
   else if(p.trial?.eligible&&p.trial.available){
-    task.append(element("h2",t("Try PN-CAM for free","សាកល្បង PN-CAM ឥតគិតថ្លៃ")),element("p",t("30 GB for 3 days on one public IP at a time. Your trial starts immediately.","៣០ GB សម្រាប់ ៣ ថ្ងៃ។ ប្រើ IP សាធារណៈមួយក្នុងពេលតែមួយ។ ចាប់ផ្តើមភ្លាមៗ។")),
-    button(t("Start free trial","ចាប់ផ្ដើមសាកល្បង"),async()=>render(await api("/trial","POST",{}))));
+    if(p.request?.kind==="trial"&&!p.request.declined){
+      task.append(element("h2",t("Trial requested","បានស្នើសុំសាកល្បង")),
+        element("p",t("Waiting for admin approval. Refresh to see your VPN link after approval.","កំពុងរង់ចាំការអនុម័ត។ ផ្ទុកឡើងវិញដើម្បីមើលតំណ VPN បន្ទាប់ពីបានអនុម័ត។")));
+    }else{
+      task.append(element("h2",t("Try PN-CAM for free","សាកល្បង PN-CAM ឥតគិតថ្លៃ")));
+      if(p.request?.kind==="trial")task.append(element("p",t("Your last request was declined.","សំណើចុងក្រោយរបស់អ្នកត្រូវបានបដិសេធ។")));
+      task.append(element("p",t("30 GB for 3 days on one public IP. Your trial starts when the admin approves it.","៣០ GB សម្រាប់ ៣ ថ្ងៃ លើ IP សាធារណៈមួយ។ ការសាកល្បងចាប់ផ្តើមនៅពេលអ្នកគ្រប់គ្រងអនុម័ត។")),
+        button(t("Request free trial","ស្នើសុំសាកល្បង"),async()=>render(await api("/trial","POST",{}))));
+    }
   }else{
     const retry=["Provisioning","VPN backend unavailable","Account unavailable"].includes(p.status);
     task.append(element("h2",retry?t("Check again shortly","សូមពិនិត្យម្ដងទៀតបន្តិចទៀត"):t("VPN access","ការប្រើប្រាស់ VPN")),
       element("p",retry?t("Refresh to check if your VPN link is ready.","ផ្ទុកឡើងវិញដើម្បីពិនិត្យតំណ VPN។"):
         p.status==="Disabled"?t("Contact support about your account.","សូមទាក់ទងផ្នែកជំនួយ។"):
-        p.trial?.retryAt&&Date.parse(p.trial.retryAt)>Date.now()?t("Next trial available ","អាចសាកល្បងម្ដងទៀតនៅ ")+date(p.trial.retryAt):
+        p.trial?.retryAt&&Date.parse(p.trial.retryAt)>Date.now()?t("Request another trial from ","អាចសាកល្បងម្ដងទៀតនៅ ")+date(p.trial.retryAt):
         t("Choose a plan below to get started.","ជ្រើសរើសគម្រោងខាងក្រោមដើម្បីចាប់ផ្ដើម។")));
   }
   billing(p);

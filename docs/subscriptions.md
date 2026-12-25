@@ -1,19 +1,21 @@
 # Automatic subscriptions and trial lifecycle
 
-Telegram's verified stable subject is the account identity. Each new customer receives one random UUID when a trial is claimed or a verified live payment is settled; renewals reuse the UUID. No manual administrator assignment. The trial starts at claim time, not first VPN use.
+Telegram's verified subject identifies a customer. The first approved trial or verified paid purchase creates a random UUID automatically. The customer keeps the same UUID on renewal.
 
 | Plan | Price (USD) | Duration | Traffic | Client IP |
 |---|---:|---:|---:|---:|
-| Free trial | 0 | 3 days | 30,000,000,000 bytes (combined upload + download) | 1 registered IP |
-| 14 days | 0.89 | 14 days | Unlimited | No trial IP restriction |
-| 1 month | 1.49 | 30 days | Unlimited | No trial IP restriction |
-| 3 months | 3.99 | 90 days | Unlimited | No trial IP restriction |
+| Free trial | 0 | 3 days | 30,000,000,000 bytes (combined upload + download) | 1 active public IP |
+| 14 days | 0.89 | 14 days | Unlimited | 3 active public IPs by default |
+| 1 month | 1.49 | 30 days | Unlimited | 3 active public IPs by default |
+| 3 months | 3.99 | 90 days | Unlimited | 3 active public IPs by default |
 
-A new trial can be **claimed** seven full days after previous trial expiry, not after initial claim. Exhausting the data cap early does not shorten that cooldown. An active paid plan or a suspension blocks new trials. A paid purchase during a trial starts paid validity immediately; renewal extends from the later of payment time and current *paid* expiry. Existing legacy/manual accounts are not converted automatically. A paid entitlement keeps the single UUID but removes the trial quota and IP limit. Both account types have a 64 concurrent stream ceiling as a safety bound; this is not a device count. Trial IP registration must be reset only on a new trial quota epoch. One Telegram identity is not proof of one human; additional fraud controls can be added later.
+Eligible customers request a trial in the portal. The administrator can approve a request or grant a trial directly to an eligible member. Trial time begins at approval. A new trial requires seven full days after expiry, even if the customer exhausted their data earlier. Active accounts, suspensions and manual links prevent a trial. A paid purchase during a trial activates the paid plan immediately. Renewal adds time from the later of payment time and the current paid expiry.
+
+The dashboard counts distinct public addresses with unexpired, unsettled leases. The gateway uses the same rule for TCP and UDP. Devices sharing one address use one slot. The 64-stream safety limit is independent of this count. An administrator can change the paid IP allowance. This override persists through renewal and is ignored during a trial.
 
 ## Database
 
-Apply `schema.sql` for a new portal. Existing installations using `portal_checkouts` should apply `upgrade-khpay.sql` before deploying. It adds `portal_khpay` to map each order to a unique KHPAY transaction, QR expiry and closure state. Historical PayWay records remain read-only. Resolve any outstanding direct PayWay payments separately.
+Apply `schema.sql` for a new portal. Existing installations using `portal_checkouts` should apply `upgrade-khpay.sql` if missing and then `upgrade-members.sql` before deploying. The latter adds member requests, per-member paid IP overrides and an updated `vpn_access` view. The KHPAY upgrade adds `portal_khpay` to map each order to a unique KHPAY transaction, QR expiry and closure state. Historical PayWay records remain read-only. Resolve any outstanding direct PayWay payments separately.
 
 ## Payment verification and recovery
 
@@ -34,7 +36,7 @@ The endpoint must implement:
 - Authenticate with constant-time comparison (prefer private service binding or mTLS in production). Only this provisioning service may mutate the managed namespace.
 - Atomically insert/update account by UUID. Reject collisions with legacy accounts, reject older revisions, and treat an identical revision/payload as an idempotent replay. Do not advance expiry, quota epoch or counters on delivery retries.
 - Persist absolute UTC expiry from the payload, including if the account has never connected; reject expired or disabled accounts on every admission and disconnect existing sessions at expiry. A delayed delivery must never restart the clock. Resume must not revive an expired plan.
-- Enforce one registered original client IP per free trial, a single shared upload/download quota across TCP and UDP sessions, and reservation-based byte accounting. Reset byte accounting and registered trial IP exactly once when the quota epoch changes. Paid plan bandwidthLimitBytes=0 and clientIpLimit=0 are unlimited by design. DeviceLimit is a concurrent stream safety ceiling.
+- Enforce the active public IP allowance for each plan, a single shared upload/download quota across TCP and UDP sessions, and reservation-based byte accounting. Reset byte accounting and registered trial IP exactly once when the quota epoch changes. Paid plan bandwidthLimitBytes=0 and clientIpLimit=0 are unlimited by design. DeviceLimit is a concurrent stream safety ceiling.
 - Atomically persist the latest revision and acknowledge {uuid, revision, applied:true} only once this exact snapshot is durably effective. On any networking failure, the portal retries; reject stale deliveries even if they arrive after a newer revision (e.g. suspension). Ensure the existing account status API returns current expiry and usage.
 - Keep both legacy and managed namespaces separate and restrict admin mutation of managed subscriptions to the portal. An administrator can suspend/resume a managed member; the state is revision-synchronized, so an unreachable authority may delay enforcement. Admin must investigate delivery failures.
 
