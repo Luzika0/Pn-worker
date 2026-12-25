@@ -79,6 +79,10 @@ it("serves independent dashboards and isolates their session cookies",async()=>{
   expect(admin).not.toContain("login/telegram");
   expect(member).toContain("login/telegram");
   expect(member).not.toContain("/admin");
+  expect(member).toContain("config-qr");
+  expect(member).toContain("ភាសាខ្មែរ");
+  const qr=await handlePortal(new Request(origin+"/api/portal/config-qr",{headers:{Cookie:"__Host-pn_admin="+"a".repeat(64)}}),env);
+  expect(qr.status).toBe(401);
   for(const [prefix,other] of [["/admin","__Host-pn_session"],["","__Host-pn_admin"]]){
     const response=await handlePortal(new Request(origin+"/api/portal"+prefix+"/me",{headers:{Cookie:other+"="+"a".repeat(64)}}),env);
     expect(response.status).toBe(401);
@@ -93,4 +97,31 @@ it("uses the saved address and selected SNI for VLESS links",()=>{
   expect(link.hostname).toBe("192.0.2.9");
   expect(link.searchParams.get("host")).toBe("edge.example.net");
   expect(link.searchParams.get("sni")).toBe("edge.example.net");
+});
+
+it("only generates a private QR for a currently usable customer link",async()=>{
+  const {handlePortal}=await import("../src/portal/http");
+  const origin="https://worker.kh-host.site";
+  const managed={uuid,plan_id:"trial",expires_at:Math.floor(Date.now()/1000)+3600};
+  const db={prepare(sql:string){
+    return {
+      bind(){return this},
+      async first(){
+        if(sql.includes("portal_sessions"))return {role:"user",subject:"1"};
+        if(sql.includes("portal_members"))return {display_name:"Customer"};
+        if(sql.includes("portal_managed"))return managed;
+        return null;
+      },
+      async all(){return {results:[]}}
+    };
+  }} as unknown as D1Database;
+  const get=()=>handlePortal(new Request(origin+"/api/portal/config-qr",{
+    headers:{Cookie:"__Host-pn_session="+"a".repeat(64)}
+  }),{PORTAL_ORIGIN:origin,PORTAL_DB:db,GATEWAY_MODE:"managed"});
+  const qr=await get();
+  expect(qr.status).toBe(200);
+  expect(qr.headers.get("Cache-Control")).toBe("no-store");
+  expect((await qr.json<{image:string}>()).image).toMatch(/^data:image\/gif;base64,/);
+  managed.expires_at=1;
+  expect((await get()).status).toBe(409);
 });

@@ -1,3 +1,4 @@
+import qr from "qrcode-generator";
 import { randomHex, sha256, sameSecret, cookieValue, secureCookie, pkce } from "./crypto";
 import { exchangeTelegram, telegramAuthUrl } from "./telegram";
 import { PLANS, getPlan, UUID, vlessLink } from "./plans";
@@ -235,6 +236,15 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       const token=cookieValue(request,cookie);
       if(/^[a-f0-9]{64}$/.test(token))await db.prepare("DELETE FROM portal_sessions WHERE token_hash=?").bind(await sha256(token)).run();
       return json({ok:true},200,{"Set-Cookie":secureCookie(cookie,"",0)});
+    }
+    if(path==="/api/portal/config-qr"&&method==="GET"){
+      const user=requireRole(s,"user");
+      const {vless}=await profile(db,env,user);
+      if(!vless)throw new HttpError(409,"No active VPN link");
+      const code=qr(0,"M");
+      code.addData(vless);
+      code.make();
+      return json({image:code.createDataURL(4,16)});
     }
     if(path==="/api/portal/me"&&method==="GET"){
       return json(await profile(db,env,requireRole(s,"user")));
