@@ -71,6 +71,12 @@ A setting outside its allowed range falls back to the default. Resource maxima a
 Free trial: 3 days from claim, 30 GB combined traffic, one active public IP at a time. The IP claim clears after the last VPN connection from that IP disconnects or its short lease expires, so the next device or network can connect. Eligible again seven days after expiry (10 days after claim). Paid plans have unlimited data and no trial IP restriction. 14 days $0.89; 1 month (30 days) $1.49; 3 months (90 days) $3.99.
 VLESS client address 104.18.36.89, port 443, TLS SNI and WS Host worker.kh-host.site, path /ws. This address is a client-facing Cloudflare IP, not an outbound TCP target. Reachability must be tested on the deployed hostname.
 
+## Try ABA PayWay in a test environment
+
+1. Obtain a sandbox merchant ID and API key from [PayWay Developer Suite](https://developer.payway.com.kh/overview). Keep the secrets out of Git and never mix sandbox and production keys.
+2. In a test deployment set the text binding `PAYWAY_MODE` in `cloudflare.config.ts` to `bindings.text("sandbox")`. Supply `PAYWAY_MERCHANT_ID` and `PAYWAY_API_KEY` as Worker secrets along with the existing secrets. The repository default is `disabled`. Enabling sandbox changes the checkout for everyone on that deployment.
+3. Sign in through Telegram, choose a plan and select **Test checkout**. Confirm the test transaction in the PayWay sandbox. Use **Check payment** in the portal if it remains pending. A verified sandbox order shows **Test payment** and does not grant or extend VPN access.
+
 ## Admin upgrade
 
 Use `schema.sql` on a fresh portal database. Existing installations must apply the additive upgrade **before deploying the new Worker**, because all VPN admissions use the new view. From a signed-in Cloudflare CLI on the correct account:

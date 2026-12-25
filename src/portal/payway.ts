@@ -33,8 +33,7 @@ export async function checkPayment(merchant:string,secret:string,id:string,amoun
   if(!ORDER_ID.test(id))return false;
   const req_time=requestTime();
   const hash=await hmac512(secret,req_time+merchant+id);
-  const r=await request(paywayOrigin(mode)+PAYMENT_PATH+"check-transaction-2",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({req_time,merchant_id:merchant,tran_id:id,hash}),redirect:"error",signal:AbortSignal.timeout(8000)});
+  const r=await request(paywayOrigin(mode)+PAYMENT_PATH+"check-transaction-2",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({req_time,merchant_id:merchant,tran_id:id,hash}),redirect:"manual",signal:AbortSignal.timeout(8000)});
   if(!r.ok)throw new Error("PayWay verification unavailable");
   return approvedPayment(await r.json(),id,amount);
 }
-

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { PLANS,vlessLink } from "../src/portal/plans";
-import { approvedPayment,purchaseForm,requestTime } from "../src/portal/payway";
+import { approvedPayment,checkPayment,purchaseForm,requestTime } from "../src/portal/payway";
 import { hasRole } from "../src/portal/http";
 import { exchangeTelegram,telegramAuthUrl,verifyTelegramIdToken } from "../src/portal/telegram";
 import { b64url } from "../src/portal/crypto";
@@ -13,6 +13,18 @@ describe("portal roles and plans",()=>{
 });
 describe("PayWay sandbox",()=>{
   const valid={status:{code:"00",tran_id:id},data:{payment_status_code:0,payment_status:"APPROVED",payment_currency:"USD",original_amount:0.89,total_amount:"0.89",payment_amount:0.89,refund_amount:0,discount_amount:0}};
+  it("checks a sandbox payment in the Worker without following redirects",async()=>{
+    const check:typeof fetch=async(input,init)=>{
+      const req=new Request(input,init);
+      expect(req.redirect).toBe("manual");
+      expect(req.method).toBe("POST");
+      expect(new URL(req.url).origin).toBe("https://checkout-sandbox.payway.com.kh");
+      return Response.json(valid);
+    };
+    expect(await checkPayment("merchant","test-key",id,89,check)).toBe(true);
+    await expect(checkPayment("merchant","test-key",id,89,async()=>Response.redirect("https://example.org/",307)))
+      .rejects.toThrow("PayWay verification unavailable");
+  });
   it("verifies approval, exact price, currency and transaction ID",()=>{expect(approvedPayment(valid,id,89)).toBe(true);for(const patch of [{payment_currency:"KHR"},{payment_amount:0.01},{refund_amount:0.01},{payment_status:"PENDING"},{payment_status_code:1}])expect(approvedPayment({...valid,data:{...valid.data,...patch}},id,89)).toBe(false);expect(approvedPayment(valid,"another",89)).toBe(false);expect(approvedPayment(valid,id,149)).toBe(false);});
   it("creates a signed checkout using only server plan prices",async()=>{const p=await purchaseForm("merchant","test-key",id,PLANS[0],"https://worker.kh-host.site","a".repeat(48),new Date("2026-12-24T02:00:00Z"));expect(p.action).toContain("checkout-sandbox.payway.com.kh");expect(p.fields.amount).toBe("0.89");expect(p.fields.currency).toBe("USD");expect(p.fields.hash.length).toBe(88);expect(p.fields.req_time).toBe("20261224020000");expect(requestTime(new Date("2026-01-02T03:04:05Z"))).toBe("20260102030405");});
 });
