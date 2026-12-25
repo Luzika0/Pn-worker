@@ -1,3 +1,4 @@
+import { getOffer, publicOffer, saveOffer } from "./trial-offer";
 import { memberControls, requestAccess, reviewRequest } from "./member-controls";
 import qr from "qrcode-generator";
 import { randomHex, sha256, sameSecret, cookieValue, secureCookie, pkce } from "./crypto";
@@ -105,11 +106,16 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
   }
   const uuid=managed?.uuid??member.vpn_uuid;
   const eligible=trialEligibility(managed,now());
+  const offer=await publicOffer(db);
+  let trialBytes:number=TRIAL.bytes;
   const controls=await memberControls(db,s.subject).catch(error=>{
     // Existing subscribers can still read their link during a rolling upgrade.
     if(error instanceof Error&&/no such table: (?:main\.)?portal_member_controls\b/i.test(error.message))return undefined;
     throw error;
   });
+  const pendingTrial=controls?.request_kind==="trial"&&!controls.declined
+    ?await db.prepare("SELECT days,quota_bytes bytes,cooldown_days cooldownDays FROM portal_trial_choice WHERE telegram_sub=?")
+      .bind(s.subject).first():null;
   const controlsReady=controls!==undefined;
   const paidLimit=controls?.paid_ip_limit??PAID_IP_LIMIT;
   let ipLimit=managed?(managed.plan_id==="trial"?1:controlsReady?paidLimit:null):null;
@@ -119,13 +125,15 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
     status=managed.blocked?"Disabled":managed.expires_at<=now()?"Expired":!liveReady(env)&&managed.synced_revision<managed.revision?"Provisioning":"Active";
   }
   if(managed&&liveReady(env)){
-    const meter=await db.prepare(`SELECT (SELECT used FROM vpn_meter WHERE uuid=? AND epoch=?) used,
+    const meter=await db.prepare(`SELECT (SELECT quota_bytes FROM vpn_access WHERE uuid=?) trial_bytes,
+      (SELECT used FROM vpn_meter WHERE uuid=? AND epoch=?) used,
       (SELECT count(DISTINCT ip) FROM vpn_leases
         WHERE uuid=? AND spent IS NULL AND deadline>unixepoch() AND ip<>'') active_ips`)
-      .bind(managed.uuid,managed.quota_epoch,managed.uuid).first<{used:number;active_ips:number}>();
+      .bind(managed.uuid,managed.uuid,managed.quota_epoch,managed.uuid).first<{used:number;active_ips:number;trial_bytes:number}>();
+    if(managed.plan_id==="trial")trialBytes=meter?.trial_bytes??TRIAL.bytes;
     usedBytes=meter?.used??0;
     activeIps=meter?.active_ips??0;
-    if(status==="Active"&&managed.plan_id==="trial"&&usedBytes>=TRIAL.bytes)status="Quota reached";
+    if(status==="Active"&&managed.plan_id==="trial"&&usedBytes>=trialBytes)status="Quota reached";
     if(status==="Active"){
       const cfg=await settings(db,vpnHosts(origin(env),env.VPN_CUSTOM_DOMAINS));
       link=vlessLink(managed.uuid,cfg.host,cfg.address,managed.plan_id);
@@ -177,11 +185,11 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
     });
   return {role:"user",name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
     expiresAt:expiry,status,vless:link,orders:orders.results,plans:PLANS,paymentsEnabled:controlsReady&&migrated&&paymentEnabled(env)&&!member.vpn_uuid&&!managed?.blocked,
-    request:controls?.request_kind?{kind:controls.request_kind,declined:!!controls.declined}:null,
+    request:controls?.request_kind?{kind:controls.request_kind,declined:!!controls.declined,...(pendingTrial?{terms:pendingTrial}:{})}:null,
     canRequestIps:controlsReady&&liveReady(env)&&!!managed&&managed.plan_id!=="trial"&&status==="Active",
     paidIpLimit:paidLimit,
-    paymentProvider:"KHPAY",trial:{...TRIAL,eligible:eligible.eligible&&!member.vpn_uuid,available:controlsReady&&liveReady(env),retryAt:eligible.retryAt?new Date(eligible.retryAt*1000).toISOString():null},
-    usage:{usedBytes,limitBytes:managed?.plan_id==="trial"?TRIAL.bytes:null,clientIpLimit:ipLimit,activeIps}};
+    paymentProvider:"KHPAY",trial:{...TRIAL,...offer,eligible:eligible.eligible&&!member.vpn_uuid,available:!!offer&&controlsReady&&liveReady(env),retryAt:eligible.retryAt?new Date(eligible.retryAt*1000).toISOString():null},
+    usage:{usedBytes,limitBytes:managed?.plan_id==="trial"?trialBytes:null,clientIpLimit:ipLimit,activeIps}};
 
 }
 export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Promise<unknown>):Promise<Response>{
@@ -189,8 +197,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
   let loginStage="";
   try{
     if((path==="/admin"||path==="/admin/")&&method==="GET")return adminPage();
-    if((path==="/portal"||path==="/portal/")&&method==="GET")return customerPage();
-    if(path==="/api/portal/plans"&&method==="GET")return json({plans:PLANS,paymentsEnabled:paymentEnabled(env)});
+    if((path==="/portal"||path==="/portal/")&&method==="GET")return customerPage(await publicOffer(env.PORTAL_DB));
+    if(path==="/api/portal/plans"&&method==="GET")return json({plans:PLANS,trial:await publicOffer(env.PORTAL_DB),paymentsEnabled:paymentEnabled(env)});
     const db=env.PORTAL_DB;
     if(!db)throw new HttpError(503,"Portal database is not configured");
     const base=origin(env);
@@ -259,7 +267,9 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       if(!liveReady(env))throw new HttpError(503,"VPN gateway unavailable");
       const kind=path.endsWith("/trial")?"trial":"ips";
       await rate(db,kind+":"+user.subject,5,600);
-      await requestAccess(db,user.subject,kind);
+      const revision=kind==="trial"&&request.body?(await readBody(request)).revision:undefined;
+      if(revision!==undefined&&typeof revision!=="number")throw new HttpError(400,"Invalid offer version.");
+      await requestAccess(db,user.subject,kind,revision??null);
       return json(await profile(db,env,user),202);
     }
     if(path==="/api/portal/orders"&&method==="POST"){
@@ -280,6 +290,10 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     if(adminPath){
       requireRole(s,"admin");
+      if(path==="/api/portal/admin/trial-offer"){
+        if(method==="GET")return json(await getOffer(db));
+        if(method==="PUT")return json(await saveOffer(db,await readBody(request)));
+      }
       if(path==="/api/portal/admin/khpay"&&method==="GET"){
         if(!env.KHPAY_API_KEY?.trim())throw new HttpError(503,"Configure KHPAY_API_KEY first");
         const status=await accountStatus(env.KHPAY_API_KEY.trim());
@@ -305,10 +319,12 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
         const members=await db.prepare(`SELECT m.telegram_sub,m.display_name,coalesce(p.uuid,m.vpn_uuid) vpn_uuid,
           coalesce(p.plan_id,m.plan_id) plan_id,m.created_at,p.expires_at,p.trial_retry_at,p.blocked,p.revision,
           c.request_kind,c.requested_at,c.declined,
+          t.revision offer_revision,t.days trial_days,t.quota_bytes trial_bytes,t.cooldown_days trial_cooldown,
           (m.vpn_uuid IS NULL AND coalesce(p.blocked,0)=0 AND coalesce(p.expires_at,0)<=unixepoch()
             AND coalesce(p.trial_retry_at,0)<=unixepoch()) trial_eligible
           FROM portal_members m LEFT JOIN portal_managed p ON p.telegram_sub=m.telegram_sub
           LEFT JOIN portal_member_controls c ON c.telegram_sub=m.telegram_sub
+          JOIN portal_trial_choice t ON t.telegram_sub=m.telegram_sub
           ORDER BY m.created_at DESC,m.telegram_sub`).all();
         return json({members:members.results,plans:PLANS,managed:liveReady(env)});
       }
@@ -346,6 +362,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
   }catch(e){
     if(loginStage&&!(e instanceof HttpError))console.error("[Telegram Login]",loginStage);
     if(e instanceof HttpError)return json({error:e.message},e.status);
+    if(e instanceof Error&&/no such table: (?:main\.)?portal_trial_/i.test(e.message))
+      return json({error:"Apply upgrade-trials.sql to the portal database."},503);
     if(e instanceof Error&&/no such table: (?:main\.)?portal_member_controls/i.test(e.message))
       return json({error:"Apply upgrade-members.sql to the portal database."},503);
     if(path.startsWith("/api/portal/admin/")&&e instanceof Error&&/no such table: (?:main\.)?vpn_(?:settings|manual|access)/i.test(e.message))

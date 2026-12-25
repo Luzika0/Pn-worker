@@ -7,6 +7,7 @@ import {adminStyles} from "./admin-style";
 import {adminScript} from "./admin-client";
 
 const paths={
+  gift:"M3 9h18v4H3z M5 13v8h14v-8 M12 9v12 M12 9C11 2 6 1 6 5.7 6 8 9 9 12 9ZM12 9C13 2 18 1 18 5.7 18 8 15 9 12 9Z",
   users:"M16 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M9 3a4 4 0 1 1 0 8 4 4 0 1 1 0-8M16 4a4 4 0 0 1 0 7.5M18 14a5 5 0 0 1 4 5v2",
   plane:"M21 3 2 11l7 3 3 7 9-18ZM9 14l7-6",
   inbox:"M3 12 6 4h12l3 8v7H3v-7h5l2 3h4l2-3h5",
@@ -48,6 +49,7 @@ ${adminStyles}
 <button aria-controls="accountsView" aria-pressed="true">${icon("users")}<span>Accounts</span></button>
 <button aria-controls="membersView" aria-pressed="false">${icon("plane")}<span>Members</span></button>
 <button aria-controls="requestsView" aria-pressed="false">${icon("inbox")}<span>Requests</span><b id="badge" hidden></b></button>
+<button aria-controls="trialsView" aria-pressed="false">${icon("gift")}<span>Free trial</span></button>
 <button aria-controls="settingsView" aria-pressed="false">${icon("tune")}<span>Settings</span></button>
 </nav>
 <div class="who"><span class="avatar">A</span><div><strong>Administrator</strong><small>PN-CAM VPN</small></div></div>
@@ -89,6 +91,41 @@ ${list("requests",["Telegram member","Request","Public IPs","Requested","Status"
 <label>Data (GB)<input type="number" min="0" max="1000000" step="0.1" id="bandwidthLimitGb" value="0" required></label>
 </div><small>Use 0 for unlimited on manual accounts.</small>
 <button class="primary">Create account</button></form></section>
+<section id="trialsView" hidden>
+<form class="card formCard" id="trialEditor">
+  <div class="trialHeading"><h2>Trial settings</h2><span id="trialState" class="tag">Loading</span></div>
+  <p>Changes apply to new requests. Pending requests and active trials keep their original terms.</p>
+  <fieldset id="trialFields" disabled>
+    <div class="trialGrid">
+      <label>Duration (days)<input id="trialDays" type="number" required min="1" max="3650"></label>
+      <label>Data limit (GB)<input id="trialGb" type="number" required min="0.1" step="0.1" max="1000000"></label>
+    </div>
+    <label>Days to wait after expiry<input id="trialWait" type="number" required min="0" max="3650"></label>
+    <small>Use 0 to allow another request immediately after expiry. Each request needs your approval.</small>
+    <label>Promotion headline (optional)<input id="trialHeadline" maxlength="80" placeholder="New Year free trial"></label>
+    <label>Khmer headline (optional)<input id="trialHeadlineKm" lang="km" maxlength="80" placeholder="សាកល្បងឥតគិតថ្លៃសម្រាប់ឆ្នាំថ្មី"></label>
+    <label class="publish"><input type="checkbox" id="trialPublished">Show trial on the website and customer portal</label>
+    <div class="actions"><button class="primary" id="saveTrial">Save changes</button><button id="reloadTrial" type="button">Reload</button></div>
+  </fieldset>
+  <p id="trialFeedback" role="status"></p>
+</form>
+<div class="trialSummary">
+  <section class="card formCard">
+    <div class="trialHeading"><h2>Customer preview</h2><button type="button" id="previewLang">ខ្មែរ</button></div>
+    <article id="trialPreview">
+      <span class="giftIcon">${icon("gift")}</span>
+      <strong id="previewTitle"></strong><div id="previewQuota"></div>
+      <p id="previewTerms"></p><p id="previewRetry"></p>
+    </article>
+    <p id="trialHint"></p>
+    <a href="/#plan" target="_blank" rel="noopener">View published plans</a>
+  </section>
+  <section class="card formCard"><h3>Give a trial to one member</h3>
+    <p>Open Members, choose Manage, then Grant trial. You can grant a trial even when the public offer is hidden.</p>
+    <button type="button" id="trialMembers">View eligible members</button>
+  </section>
+</div>
+</section>
 <section id="settingsView" hidden>
 <form class="card formCard" id="vpnSettings"><h2>VPN settings</h2>
 <p>These settings apply to new links and QR codes.</p>

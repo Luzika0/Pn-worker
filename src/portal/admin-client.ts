@@ -9,7 +9,7 @@ function el(tag,text,cls){
 }
 let accounts=[],members=[],plans=[],ips=new Map(),view="accounts",page=1,active=false,ready=false;
 let liveVersion=0,loadVersion=0,timer,selected,configId,loading=false,polling=false;
-const titles={accounts:"VPN accounts",members:"Telegram members",requests:"Access requests",settings:"Settings",create:"New account"};
+const titles={trials:"Free trial",accounts:"VPN accounts",members:"Telegram members",requests:"Access requests",settings:"Settings",create:"New account"};
 const now=()=>Math.floor(Date.now()/1000);
 const date=(t,full=false)=>new Date(t*1000).toLocaleString("en-GB",{timeZone:"Asia/Phnom_Penh",day:"numeric",month:"short",year:"numeric",...(full?{hour:"2-digit",minute:"2-digit"}:{})});
 const planName=id=>id==="trial"?"Free trial":plans.find(p=>p.id===id)?.label||"Manual";
@@ -29,6 +29,7 @@ function notice(message){
   clearTimeout(timer);timer=setTimeout(()=>n.hidden=true,5500);
 }
 function signOut(){
+  savedOffer=null;$("trialEditor").reset();$("trialFields").disabled=true;
   active=false;loadVersion++;liveVersion++;accounts=[];members=[];ips.clear();
   $("drawer").close();$("config").close();
   for(const id of ["accounts","members","requests","detail"])$(id).replaceChildren();
@@ -140,9 +141,10 @@ function showView(id,filter=""){
   view=id;reset();$("filter").value=filter;
   for(const key of Object.keys(titles))$(key+"View").hidden=key!==id;
   for(const b of $("views").children)b.setAttribute("aria-pressed",String(b.getAttribute("aria-controls")===id+"View"));
-  $("title").textContent=titles[id];$("directory").hidden=["settings","create"].includes(id);
+  $("title").textContent=titles[id];$("directory").hidden=["settings","create","trials"].includes(id);
   $("filter").querySelector('[value="eligible"]').hidden=id==="accounts";
   $("sort").options[0].text=id==="requests"?"Oldest first":"Newest first";
+  if(id==="trials"&&!savedOffer)loadTrial().catch(error);
   render();window.scrollTo(0,0);
 }
 for(const b of $("views").children)b.onclick=()=>showView(b.getAttribute("aria-controls").replace("View",""));
@@ -232,9 +234,12 @@ function openMember(item){
     const box=section(pending(m)?requestName(m)+" requested":"Grant a trial",pending(m)?"request":"");
     if(pending(m))box.append(el("small",date(m.requested_at,true)+" GMT+7"));
     if(m.trial_eligible&&(!pending(m)||m.request_kind!=="ips")){
-      box.append(el("p","3 days · 30 GB · 1 public IP. The trial starts immediately."));
+      const days=m.trial_days??3,gb=(m.trial_bytes??30000000000)/1e9,wait=m.trial_cooldown??7;
+      const terms=days+(days===1?" day":" days")+" · "+gb+" GB · 1 public IP";
+      box.append(el("p",terms),el("small","Starts on approval. "+waitText(wait,false)));
       const grant=btn("Grant trial",async()=>{
-        if(confirm("Start a 3-day trial for "+name+" now?"))await update(memberPath(m)+"/trial","POST",{},"Trial granted for 3 days.");
+        if(confirm("Grant "+name+" a trial now? "+terms))
+          await update(memberPath(m)+"/trial","POST",{revision:m.offer_revision},"Trial granted for "+days+(days===1?" day.":" days."));
       },"primary");
       grant.disabled=!ready;box.append(grant);
     }else if(m.request_kind==="ips")box.append(el("p","Set the new public IP limit below to approve."));
@@ -325,6 +330,61 @@ $("drawer").onclose=()=>{selected=null;$("detail").replaceChildren()};
 for(const id of ["copyUuid","copyConfig"])$(id).onclick=action(async()=>{
   await navigator.clipboard.writeText(id==="copyUuid"?configId:$("link").value);
   $("configError").textContent="Copied";
+});
+let savedOffer=null,previewKhmer=false;
+function waitText(n,km){
+  if(!n)return km?"អាចស្នើសុំម្ដងទៀតភ្លាមៗបន្ទាប់ពីផុតកំណត់។":"Request again as soon as the trial expires.";
+  return km?"អាចស្នើសុំម្ដងទៀត "+n+" ថ្ងៃក្រោយផុតកំណត់។":"Request again "+n+(n===1?" day":" days")+" after expiry.";
+}
+function draft(){
+  return {
+    revision:savedOffer?.revision,days:$("trialDays").valueAsNumber,dataGb:$("trialGb").valueAsNumber,
+    cooldownDays:$("trialWait").valueAsNumber,published:$("trialPublished").checked,
+    headline:$("trialHeadline").value.trim(),headlineKm:$("trialHeadlineKm").value.trim()
+  };
+}
+function previewTrial(){
+  const t=draft(),km=previewKhmer;
+  $("previewLang").textContent=km?"English":"ខ្មែរ";
+  $("previewTitle").textContent=km?t.headlineKm||t.headline||"សាកល្បងឥតគិតថ្លៃ":t.headline||"Free trial";
+  $("previewQuota").textContent=(t.dataGb||"—")+" GB · "+(t.days||"—")+(km?" ថ្ងៃ":t.days===1?" day":" days");
+  $("previewTerms").textContent=km?"IP សាធារណៈមួយ · ចាប់ផ្ដើមបន្ទាប់ពីបានអនុម័ត":"One public IP · Starts on approval";
+  $("previewRetry").textContent=Number.isFinite(t.cooldownDays)?waitText(t.cooldownDays,km):"";
+  $("trialHint").textContent=t.published?"Customers can request this offer after you save it.":"After saving, only you can grant new trials. Existing requests remain available for review.";
+  $("saveTrial").textContent=t.published?"Save and publish":"Save as hidden";
+}
+function populateTrial(offer){
+  savedOffer=offer;
+  $("trialFields").disabled=false;
+  $("trialState").textContent=offer.published?"Published":"Hidden";
+  $("trialState").className="tag "+(offer.published?"green":"gold");
+  $("trialDays").value=offer.days;$("trialGb").value=offer.bytes/1e9;
+  $("trialWait").value=offer.cooldownDays;$("trialPublished").checked=offer.published;
+  $("trialHeadline").value=offer.headline;$("trialHeadlineKm").value=offer.headlineKm;
+  previewTrial();
+}
+async function loadTrial(){
+  $("trialFeedback").textContent="";
+  try{
+    const data=await api("admin/trial-offer");
+    if(active)populateTrial(data);
+  }catch(e){$("trialFeedback").textContent=e.message;throw e}
+}
+$("trialMembers").onclick=()=>showView("members","eligible");
+$("previewLang").onclick=()=>{previewKhmer=!previewKhmer;previewTrial()};
+$("trialEditor").oninput=()=>{previewTrial();$("trialFeedback").textContent="Unsaved changes"};
+$("reloadTrial").onclick=action(loadTrial);
+$("trialEditor").onsubmit=action(async()=>{
+  if(!savedOffer)return;
+  const body=draft();
+  $("trialFields").disabled=true;
+  try{
+    const saved=await api("admin/trial-offer","PUT",body);
+    populateTrial(saved);
+    $("trialFeedback").textContent=saved.published?"Trial published. Refresh the plans page to see it.":"Trial hidden. New public requests are closed.";
+    await load();
+  }catch(e){$("trialFeedback").textContent=e.message;throw e}
+  finally{$("trialFields").disabled=!active}
 });
 async function boot(){
   await api("admin/me");

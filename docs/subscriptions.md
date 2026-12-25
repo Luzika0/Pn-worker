@@ -4,18 +4,26 @@ Telegram's verified subject identifies a customer. The first approved trial or v
 
 | Plan | Price (USD) | Duration | Traffic | Client IP |
 |---|---:|---:|---:|---:|
-| Free trial | 0 | 3 days | 30,000,000,000 bytes (combined upload + download) | 1 active public IP |
+| Free trial (defaults) | 0 | 3 days | 30,000,000,000 bytes (combined upload + download) | 1 active public IP |
 | 14 days | 0.89 | 14 days | Unlimited | 3 active public IPs by default |
 | 1 month | 1.49 | 30 days | Unlimited | 3 active public IPs by default |
 | 3 months | 3.99 | 90 days | Unlimited | 3 active public IPs by default |
 
-Eligible customers request a trial in the portal. The administrator can approve a request or grant a trial directly to an eligible member. Trial time begins at approval. A new trial requires seven full days after expiry, even if the customer exhausted their data earlier. Active accounts, suspensions and manual links prevent a trial. A paid purchase during a trial activates the paid plan immediately. Renewal adds time from the later of payment time and the current paid expiry.
+Eligible customers request a trial in the portal. The administrator can approve a request or grant a trial directly to an eligible member. Trial time begins at approval. The wait for a new request runs from expiry, even if the customer exhausted their data earlier. The default is seven full days. Active accounts, suspensions and manual links prevent a trial. A paid purchase during a trial activates the paid plan immediately. Renewal adds time from the later of payment time and the current paid expiry.
 
 The dashboard counts distinct public addresses with unexpired, unsettled leases. The gateway uses the same rule for TCP and UDP. Devices sharing one address use one slot. The 64-stream safety limit is independent of this count. An administrator can change the paid IP allowance. This override persists through renewal and is ignored during a trial.
 
+## Trial promotions
+
+In **Admin → Free trial**, set the duration (1–3650 whole days), combined upload and download limit (0.1–1,000,000 decimal GB in 0.1 GB increments) and wait after expiry (0–3650 whole days). A day is 24 hours. The one-public-IP limit stays fixed. No trial renews automatically.
+
+The optional English and Khmer headlines appear with the offer on the plans page. Saving an unpublished offer removes it from the website and closes new customer requests. Direct admin grants use the saved terms even when hidden. Publication does not change existing grants or pending requests. A stale browser must refresh before requesting or saving a changed offer.
+
+D1 records the terms when a request arrives. Approval copies them to the new quota period, calculates expiry and sets the next eligible time in the same write. A grant with no pending request uses the latest settings. Legacy trials and pending requests retain the original 3 days, 30 GB and 7-day wait.
+
 ## Database
 
-Apply `schema.sql` for a new portal. Existing installations using `portal_checkouts` should apply `upgrade-khpay.sql` if missing and then `upgrade-members.sql` before deploying. The latter adds member requests, per-member paid IP overrides and an updated `vpn_access` view. The KHPAY upgrade adds `portal_khpay` to map each order to a unique KHPAY transaction, QR expiry and closure state. Historical PayWay records remain read-only. Resolve any outstanding direct PayWay payments separately.
+Apply `schema.sql` for a new portal. Existing installations using `portal_checkouts` should apply `upgrade-khpay.sql` if missing and then `upgrade-members.sql` if missing. Finally apply `upgrade-trials.sql` before deploying. It replaces the member migration’s `vpn_access` view, so apply it last. The KHPAY upgrade adds `portal_khpay` to map each order to a unique KHPAY transaction, QR expiry and closure state. Historical PayWay records remain read-only. Resolve any outstanding direct PayWay payments separately.
 
 ## Payment verification and recovery
 

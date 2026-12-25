@@ -1,4 +1,4 @@
-import { TRIAL } from "./subscriptions";
+import { escapeCopy, type TrialOffer } from "./trial-offer";
 import { horizon } from "./horizon";
 
 const plane = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21.5 3.3 2.3 10.8c-1.4.5-1.4 1.3-.25 1.65l4.95 1.5 11.45-7.2c.5-.28.94-.12.56.22L9.7 15.4l-.35 4.91c.51 0 .76-.24 1.04-.51l2.48-2.4 5.14 3.8c.94.52 1.6.24 1.83-.87l3.08-15.51c.32-1.38-.5-1.98-1.42-1.52Z"/></svg>`;
@@ -33,6 +33,7 @@ background:linear-gradient(150deg,#ffae32,#ef7100);box-shadow:inset 0 2px 3px #f
 #signin p{line-height:1.55;color:#425e69;font-size:16px;margin:10px auto 24px;max-width:330px;text-wrap:balance}
 .offer{border:1px solid #cae3e5;padding:14px 16px;background:#f4ffff;border-radius:16px;display:flex;align-items:center;gap:12px;text-align:left}
 .offer svg{flex:0 0 34px;color:#eb7800;width:34px}
+.offer div{min-width:0;overflow-wrap:anywhere}
 .offer strong,.offer small{display:block;line-height:1.5}
 .offer strong{font-size:16px;color:var(--ink)}
 .offer a{color:var(--accent);margin-left:auto;font-size:14px;padding-block:7px}
@@ -121,17 +122,19 @@ html:lang(km) #signin p,html:lang(km) #signin small{line-height:1.85}
 }
 `;
 
-export const signInPanel = `
+export function signInPanel(offer:TrialOffer|null){
+  const days=offer?.days??0,gb=(offer?.bytes??0)/1e9;
+  return `
 ${horizon}
 <section id="signin" hidden aria-labelledby="signHeading">
   <div class="sign-card">
     <div class="plane-orbit">${plane}</div>
     <h1 id="signHeading" data-km="ចូលគណនី PN-CAM">Sign in to PN-CAM</h1>
     <p data-km="យកតំណ VPN ពិនិត្យការប្រើប្រាស់ និងគ្រប់គ្រងគម្រោងរបស់អ្នក។">Get your VPN link, check usage and manage your plan.</p>
-    <div id="offer" class="offer" hidden>
+    <div id="offer" data-trial="${offer?1:0}" class="offer" hidden>
       <svg viewBox="0 0 36 38" aria-hidden="true"><path d="M18 1 34 7v10q0 11-16 20Q2 28 2 17V7Z" fill="#ffe4ba"/><path d="M18 4 31 9v8q0 9-13 16Q5 26 5 17V9Z" fill="currentColor"/><path fill="none" stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.8" d="m12 18 4 4 8-9"/></svg>
-      <div><small id="passTitle" data-km="សាកល្បងឥតគិតថ្លៃ">Free trial</small>
-        <strong id="passTerms" data-km="${TRIAL.days} ថ្ងៃ · ${TRIAL.bytes/1e9} GB">${TRIAL.days} days · ${TRIAL.bytes/1e9} GB</strong>
+      <div><small id="passTitle" data-km="${escapeCopy(offer?.headlineKm||offer?.headline||"សាកល្បងឥតគិតថ្លៃ")}">${escapeCopy(offer?.headline||"Free trial")}</small>
+        <strong id="passTerms" data-km="${days} ថ្ងៃ · ${gb} GB">${days} ${days===1?"day":"days"} · ${gb} GB</strong>
       </div>
       <a href="/#plan" data-km="ប្ដូរគម្រោង">Change</a>
     </div>
@@ -139,3 +142,4 @@ ${horizon}
     <small class="sign-help" data-km="បើមានគម្រោងរួចហើយ សូមប្រើគណនី Telegram ដដែល។">Already have a plan? Use the same Telegram account you signed up with.</small>
   </div>
 </section>`;
+}

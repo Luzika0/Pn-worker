@@ -1,3 +1,4 @@
+import {publicOffer} from "./portal/trial-offer";
 import {landingPage} from "./portal/landing";
 import {vpnHosts} from "./portal/accounts";
 import {canonicalIp} from "./security/destination";
@@ -25,7 +26,7 @@ export default {
     if(path==="/"&&(request.method==="GET"||request.method==="HEAD")){
       const accept=request.headers.get("Accept")??"";
       if(!accept.includes("application/json")||accept.includes("text/html")){
-        const page=landingPage(env.PORTAL_ORIGIN,request.method==="HEAD");
+        const page=landingPage(env.PORTAL_ORIGIN,request.method==="HEAD",await publicOffer(env.PORTAL_DB));
         page.headers.set("Vary","Accept");
         return page;
       }

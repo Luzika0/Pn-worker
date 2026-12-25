@@ -11,7 +11,7 @@ function setup(){
   // Apply twice to compare migration idempotence.
   sqlite.exec(readFileSync(new URL("../schema.sql",import.meta.url),"utf8"));
   sqlite.exec("INSERT INTO portal_members(telegram_sub,display_name,created_at) VALUES ('42','Test',1),('43','Other',1)");
-  const db={prepare(sql){const statement=sqlite.prepare(sql);return {bind(...params){return {async first(){return statement.get(...params)??null},async all(){return {results:statement.all(...params)}},async run(){return statement.run(...params)}}}}}};
+  const db={prepare(sql){const statement=sqlite.prepare(sql);return {bind(...params){return {async first(column){const r=statement.get(...params);return (column?r?.[column]:r)??null},async all(){return {results:statement.all(...params)}},async run(){return statement.run(...params)}}}}}};
   const row=()=>sqlite.prepare("SELECT * FROM portal_managed WHERE telegram_sub='42'").get();
   function order(id,mode,plan,amount,subject="42"){
     sqlite.prepare("INSERT INTO portal_checkouts(id,callback_hash,telegram_sub,candidate_uuid,plan_id,amount_cents,environment,created_at) VALUES(?,?,?,?,?,?,?,?)").run(id,"hash",subject,crypto.randomUUID(),plan,amount,mode,time);
@@ -88,7 +88,7 @@ test("provisioning uses exact stable revision and scoped secret, rejects wrong a
   const env={PROVISION_ORIGIN:"https://authority.example",PROVISION_TOKEN:"z".repeat(32)};
   await deliverEntitlement(env,row,async(url,init)=>{
     assert.equal(String(url),"https://authority.example/internal/v1/entitlements/"+uuid);
-    assert.equal(init.method,"PUT");assert.equal(init.redirect,"error");
+    assert.equal(init.method,"PUT");assert.equal(init.redirect,"manual");
     assert.equal(init.headers.Authorization,"Bearer "+"z".repeat(32));
     assert.deepEqual(JSON.parse(init.body),provisioningPayload(row));
     return Response.json({uuid,revision:row.revision,applied:true});
@@ -113,4 +113,20 @@ test("failed delivery remains pending; retry does not reset expiry or quota; sta
     return Response.json({uuid,revision:2,applied:true});
   }),false);
   assert.equal(row().synced_revision,1);assert.equal(row().revision,3);
+});
+
+test("external provisioning retries use the granted quota after the promotion changes",async()=>{
+  const {sqlite,db,row}=setup();
+  sqlite.exec("INSERT INTO portal_trial_settings VALUES(1,1,5,12500000000,0,1,'','')");
+  const grant=await claimTrial(db,"42",time,uuid);
+  assert.equal(grant.trial_retry_at,grant.expires_at);
+  sqlite.exec("UPDATE portal_trial_settings SET quota_bytes=60000000000,revision=2");
+  const env={PROVISION_ORIGIN:"https://authority.example",PROVISION_TOKEN:"z".repeat(32)};
+  assert.equal(await syncManaged(db,env,row(),time,async()=>new Response(null,{status:302})),false);
+  assert.equal(await syncManaged(db,env,row(),time+31,async(url,init)=>{
+    const data=JSON.parse(init.body);
+    assert.equal(data.bandwidthLimitBytes,12500000000);
+    assert.equal(data.clientIpLimit,1);
+    return Response.json({uuid,revision:grant.revision,applied:true});
+  }),true);
 });

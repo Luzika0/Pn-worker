@@ -5,12 +5,12 @@ import { chromium } from "playwright";
 
 const { outputFiles } = await build({
   stdin: {
-    contents:'export {adminPage} from "./src/portal/admin";export {customerPage} from "./src/portal/ui"',
+    contents:'export {landingPage} from "./src/portal/landing";export {adminPage} from "./src/portal/admin";export {customerPage} from "./src/portal/ui"',
     resolveDir:process.cwd()
   },
   bundle:true,write:false,format:"esm",platform:"node",loader:{".woff2":"dataurl",".svg":"text"}
 });
-const {adminPage,customerPage}=await import("data:text/javascript;base64,"+Buffer.from(outputFiles[0].contents).toString("base64"));
+const {landingPage,adminPage,customerPage}=await import("data:text/javascript;base64,"+Buffer.from(outputFiles[0].contents).toString("base64"));
 const browser=await chromium.launch({executablePath:process.env.BROWSER_PATH});
 try{
   const p=await browser.newPage({viewport:{width:1440,height:900},hasTouch:true});
@@ -30,16 +30,28 @@ try{
     request_kind:i===4?"ips":null,requested_at:1798086600}));
   members.unshift({display_name:"New member",telegram_sub:"999",request_kind:"trial",requested_at:1798086500,trial_eligible:1});
   const live=accounts.flatMap((a,i)=>i%7<4?Array.from({length:i%4===1?2:1},(_,n)=>({uuid:a.uuid,ip:"192.0."+n+"."+(i+1)})):[]);
-  const profile={name:"Test",plans,orders:[],trial:{eligible:true,available:true},status:"No subscription"};
+  let guest=false;
+  let offer={revision:0,days:3,bytes:30e9,cooldownDays:7,headline:"",headlineKm:"",published:true};
+  const profile={name:"Test",plans,orders:[],trial:{...offer,eligible:true,available:true},status:"No subscription"};
   await p.route("**/*",async r=>{
     const req=r.request(),url=new URL(req.url());
     assert.equal(url.origin,base);
-    if(["/admin","/portal"].includes(url.pathname)){
-      const res=url.pathname==="/admin"?adminPage():customerPage();
+    if(["/","/admin","/portal"].includes(url.pathname)){
+      const shown=offer.published?offer:null;
+      const res=url.pathname==="/admin"?adminPage():url.pathname==="/"?landingPage(base,false,shown):customerPage(shown);
       return r.fulfill({headers:Object.fromEntries(res.headers),body:await res.text()});
     }
     const path=url.pathname.slice("/api/portal/".length);
+    if(path==="me"&&guest)return r.fulfill({status:401,json:{error:"Sign in first"}});
     if(req.method()!=="GET")calls.push([path,req.postDataJSON()]);
+    if(path==="admin/trial-offer"){
+      if(req.method()==="PUT"){
+        const {dataGb,...body}=req.postDataJSON();
+        offer={...body,revision:offer.revision+1,bytes:dataGb*1e9};
+        Object.assign(profile.trial,offer,{available:offer.published});
+      }
+      return r.fulfill({json:offer});
+    }
     if(path==="admin/members/999/trial")members[0].request_kind=null;
     if(path==="trial")profile.request={kind:"trial",declined:false};
     if(path==="ip-request")profile.request={kind:"ips",declined:false};
@@ -90,17 +102,59 @@ try{
   await p.click('[aria-controls="membersView"]');
   await fit("members");
   await p.click("#new");await fit("new");
+  await p.click('[aria-controls="trialsView"]');
+  await p.locator("#trialDays:enabled").waitFor();
+  assert.equal(await p.inputValue("#trialDays"),"3");
+  await p.fill("#trialDays","5");await p.fill("#trialGb","12.5");await p.fill("#trialWait","2");
+  await p.fill("#trialHeadline","New Year special");await p.fill("#trialHeadlineKm","រីករាយឆ្នាំថ្មី");
+  assert.equal(await p.textContent("#previewQuota"),"12.5 GB · 5 days");
+  await p.click("#previewLang");
+  assert.equal(await p.textContent("#previewTitle"),"រីករាយឆ្នាំថ្មី");
+  for(const width of [280,320,375,768,1024,1280]){
+    await p.setViewportSize({width,height:850});await fit("trial editor "+width);
+    if(process.env.SCREEN_DIR&&[375,1280].includes(width))await p.screenshot({path:process.env.SCREEN_DIR+"/trial-"+width+".png",fullPage:true});
+  }
+  await p.uncheck("#trialPublished");await p.click("#saveTrial");
+  await p.getByText(/Trial hidden/).waitFor();
+  await p.check("#trialPublished");await p.click("#saveTrial");
+  await p.getByText(/Trial published/).waitFor();
+  assert.equal(calls.at(-1)[1].revision,1);
   await p.click('[aria-controls="settingsView"]');await fit("settings");
   await p.click("#checkKhpay");await p.getByText(/Live checkout enabled/).waitFor();
   await p.setViewportSize({width:375,height:812});
+  guest=true;
+  await p.goto(base+"/#plan");
+  await p.locator(".promo").waitFor();
+  assert.match(await p.textContent(".promo"),/New Year special/);
+  await fit("trial promotion");
+  await p.click("#language");
+  assert.match(await p.textContent(".promo"),/រីករាយឆ្នាំថ្មី/);
+  await fit("Khmer promotion");
+  await p.click("#language");
+  await p.click(".promo");
+  await p.waitForSelector("#signin");
+  assert.equal(await p.textContent("#passTerms"),"5 days · 12.5 GB");
+  await fit("trial sign-in");
+  offer.published=false;
+  await p.reload();await p.waitForSelector("#signin");
+  assert.ok(await p.isHidden("#offer"));
+  await p.goto(base+"/#plan");
+  await p.waitForSelector("#plan");
+  assert.equal(await p.locator(".tier").count(),3);
+  assert.equal(await p.locator(".promo").count(),0);
+  await fit("hidden trial");
+  guest=false;offer.published=true;
   await p.goto(base+"/portal");
+  await p.getByText("New Year special",{exact:true}).last().waitFor();
+  await p.getByText(/12.5 GB · 5 days · 1 public IP/).waitFor();
   await p.getByText("Request free trial",{exact:true}).click();
   await p.getByText("Trial requested",{exact:true}).waitFor();
+  assert.deepEqual(calls.at(-1),["trial",{revision:2}]);
   Object.assign(profile,{status:"Active",plan:"1 month",vless:"vless://"+accounts[0].uuid+"@104.18.36.89:443",canRequestIps:true,usage:{clientIpLimit:3},request:null});
   await p.click("#refresh");
   await p.getByText("Ask admin for more IPs",{exact:true}).click();
   await p.getByText(/Your request for more IPs/).waitFor();
   await p.click("#lang");await fit("Khmer profile");
   assert.deepEqual(errors,[]);
-  console.log("Passed 200-account navigation, search, trial approval, IP editing, KHPAY, customer requests and responsive layout.");
+  console.log("Passed 200-account navigation, search, trial publication, trial approval, IP editing, KHPAY, customer requests and responsive layout.");
 }finally{await browser.close()}

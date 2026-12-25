@@ -1,6 +1,6 @@
 import { brandIcon, favicon } from "./brand";
 import { PLANS } from "./plans";
-import { TRIAL } from "./subscriptions";
+import { defaultOffer, escapeCopy, type TrialOffer } from "./trial-offer";
 import { randomHex } from "./crypto";
 import { networkScene, motionToggle, horizonStyles, horizonScript } from "./horizon";
 import { pageStyles, pageScript } from "./landing-style";
@@ -32,15 +32,17 @@ const navLinks = `<a href="#home">${label("Home","ទំព័រដើម")}</a
   <a href="#plan">${label("Plans","គម្រោង")}</a>
   <a href="#setup">${label("How it works","របៀបប្រើ")}</a>
   <a href="#faq">${label("FAQ","សំណួរញឹកញាប់")}</a>`;
-const gb = TRIAL.bytes / 1e9;
+const daysText=(n:number)=>n+(n===1?" day":" days");
 const durations = {"14d":"១៤ ថ្ងៃ", "1m":"១ ខែ", "3m":"៣ ខែ"};
 const planIcons = {trial:"gift","14d":"clock","1m":"calendar","3m":"crown"} as const;
-function pricing(portal: string) {
-  return [{...TRIAL,cents:0}, ...PLANS].map(plan => {
+function pricing(portal:string,offer:TrialOffer|null) {
+  const gb=(offer?.bytes??0)/1e9;
+  const trialPlan={id:"trial",label:"Free trial",days:offer?.days??0,cents:0} as const;
+  return [...(offer?[trialPlan]:[]),...PLANS].map(plan => {
     const trial=plan.id==="trial", best=plan.id==="3m";
     const title=label(plan.label, plan.id==="trial"?"ឥតគិតថ្លៃ":durations[plan.id]);
     const data=trial?label(`${gb} GB of data`,`ទិន្នន័យ ${gb} GB`):label("Unlimited data","ទិន្នន័យគ្មានកំណត់");
-    const time=label(`Valid for ${plan.days} days`,`ប្រើបាន ${plan.days} ថ្ងៃ`);
+    const time=label(`Valid for ${daysText(plan.days)}`,`ប្រើបាន ${plan.days} ថ្ងៃ`);
     return `<article class="tier${best?" featured":""}">
       ${best?`<div class="ribbon">${label("Best value","ចំណេញបំផុត")}</div>`:""}
       <h3 id="title-${plan.id}">${icon(planIcons[plan.id])}${title}</h3>
@@ -53,18 +55,18 @@ function pricing(portal: string) {
     </article>`;
   }).join("");
 }
-const setup = [
+const setup = (visible:boolean) => [
   ["plane","Sign in with Telegram","ចូលតាម Telegram",
     "Use your Telegram account to open your personal PN-CAM dashboard.",
     "ប្រើគណនី Telegram របស់អ្នកដើម្បីបើកផ្ទាំងគ្រប់គ្រងផ្ទាល់ខ្លួននៅ PN-CAM។"],
   ["bolt","Activate a plan","បើកដំណើរការគម្រោង",
-    "Request a free trial or buy a plan. Your VPN link appears after admin approval or payment.",
-    "ស្នើសុំសាកល្បង ឬទិញគម្រោង។ តំណ VPN របស់អ្នកនឹងបង្ហាញបន្ទាប់ពីបានអនុម័ត ឬបង់ប្រាក់។"],
+    visible?"Request a free trial or buy a plan. Your VPN link appears after admin approval or payment.":"Choose a plan. Your VPN link appears after payment.",
+    visible?"ស្នើសុំសាកល្បង ឬទិញគម្រោង។ តំណ VPN របស់អ្នកនឹងបង្ហាញបន្ទាប់ពីបានអនុម័ត ឬបង់ប្រាក់។":"ជ្រើសរើសគម្រោង។ តំណ VPN របស់អ្នកនឹងបង្ហាញបន្ទាប់ពីបង់ប្រាក់។"],
   ["profile","Import and connect","នាំចូល និងភ្ជាប់",
     "Copy your link or scan the QR code in a VLESS app. Select PN-CAM and tap Connect.",
     "ចម្លងតំណ ឬស្កេនកូដ QR ក្នុងកម្មវិធី VLESS។ ជ្រើស PN-CAM រួចចុចភ្ជាប់។"]
 ] as const;
-const questions = [
+const questions = (offer:TrialOffer|null) => [
   ["Who provides this VPN?","តើអ្នកណាផ្តល់សេវា VPN នេះ?",
     "PN-CAM runs the VPN and manages your account. We use Cloudflare Workers for web traffic and a Cloudflare Container for UDP traffic such as calls. Some TCP connections also use the container.",
     "PN-CAM ផ្តល់សេវា VPN និងគ្រប់គ្រងគណនីរបស់អ្នក។ យើងប្រើ Cloudflare Workers សម្រាប់ចរាចរណ៍វេប និង Cloudflare Container សម្រាប់ចរាចរណ៍ UDP ដូចជាការហៅទូរសព្ទ និងការភ្ជាប់ TCP មួយចំនួន។"],
@@ -74,9 +76,9 @@ const questions = [
   ["How many devices can I use?","តើខ្ញុំអាចប្រើបានប៉ុន្មានឧបករណ៍?",
     "Paid plans include three public IPs at once. Devices sharing a public IP count as one. To request more, select Ask admin for more IPs in your account.",
     "គម្រោងបង់ប្រាក់អនុញ្ញាតឱ្យប្រើ IP សាធារណៈបីក្នុងពេលតែមួយ។ ឧបករណ៍ដែលមាន IP ដូចគ្នារាប់តែមួយ។ អ្នកអាចស្នើសុំបន្ថែម IP ពីគណនីរបស់អ្នក។"],
-  ["How does the free trial work?","តើគម្រោងសាកល្បងដំណើរការយ៉ាងដូចម្តេច?",
-    `Trials start after admin approval. Get ${gb} GB for ${TRIAL.days} days with one public IP at a time. Disconnect before switching networks. You can request another trial ${TRIAL.cooldownDays} days after it expires if your account is eligible.`,
-    `ការសាកល្បងចាប់ផ្តើមបន្ទាប់ពីបានអនុម័ត។ ទទួលបាន ${gb} GB សម្រាប់ ${TRIAL.days} ថ្ងៃ ដោយប្រើ IP សាធារណៈមួយក្នុងពេលតែមួយ។ សូមផ្ដាច់មុនប្ដូរបណ្ដាញ។ បើមានសិទ្ធិ អ្នកអាចសាកល្បងម្ដងទៀតក្រោយផុតកំណត់ ${TRIAL.cooldownDays} ថ្ងៃ។`],
+  ...(offer?[["How does the free trial work?","តើគម្រោងសាកល្បងដំណើរការយ៉ាងដូចម្តេច?",
+    `Trials start after admin approval. Get ${offer.bytes/1e9} GB for ${daysText(offer.days)} with one public IP at a time. ${offer.cooldownDays?"Request another trial "+daysText(offer.cooldownDays)+" after expiry.":"You can request another trial immediately after expiry."}`,
+    `ការសាកល្បងចាប់ផ្តើមបន្ទាប់ពីបានអនុម័ត។ ទទួលបាន ${offer.bytes/1e9} GB សម្រាប់ ${offer.days} ថ្ងៃ ដោយប្រើ IP សាធារណៈមួយក្នុងពេលតែមួយ។ ${offer.cooldownDays?"ស្នើសុំម្ដងទៀត "+offer.cooldownDays+" ថ្ងៃក្រោយផុតកំណត់។":"ស្នើសុំម្ដងទៀតភ្លាមៗក្រោយផុតកំណត់។"}`]]:[]),
   ["When will I be charged?","តើខ្ញុំត្រូវបង់ប្រាក់នៅពេលណា?",
     "Viewing plans and signing in are free. A paid plan requires a separate checkout with KHPAY (ABA KHQR) when available. You can check payment status in your dashboard.",
     "ការមើលគម្រោង និងការចូលគណនីមិនគិតថ្លៃទេ។ គម្រោងបង់ប្រាក់ត្រូវការការទូទាត់តាម KHPAY (ABA KHQR) នៅពេលអាចប្រើបាន។ អ្នកអាចពិនិត្យស្ថានភាពទូទាត់ក្នុងផ្ទាំងគណនី។"],
@@ -96,14 +98,17 @@ function portalURL(origin?:string) {
   }
   return "/portal";
 }
-export function landingPage(origin?: string, head=false) {
+export function landingPage(origin?: string, head=false,offer:TrialOffer|null=defaultOffer) {
+  const intro=label("Browse, stream and make calls with PN‑CAM VPN on your phone or computer.","រុករកវេប មើលវីដេអូ និងហៅទូរសព្ទជាមួយ PN-CAM VPN លើទូរសព្ទ ឬកុំព្យូទ័រ។");
+  const promotion=offer&&(offer.headline||offer.headlineKm)
+    ?label(escapeCopy(offer.headline||"Free trial"),escapeCopy(offer.headlineKm||offer.headline)):"";
   const nonce=randomHex(24);
   const portal=portalURL(origin);
   const html=head?null:`<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">${favicon}<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PN-CAM VPN · Plans and free trial</title>
-<meta name="description" content="Explore PN-CAM VPN for your phone or computer. Compare plans, try ${gb} GB free for ${TRIAL.days} days and connect with a VLESS app.">
+<title>PN-CAM VPN · Plans${offer?" and free trial":""}</title>
+<meta name="description" content="Explore PN-CAM VPN for your phone or computer. Compare plans and connect with a VLESS app.">
 <style nonce="${nonce}">${horizonStyles}${pageStyles}</style></head>
 <body id="home">
 <header><div class="wrap top">
@@ -119,8 +124,8 @@ export function landingPage(origin?: string, head=false) {
   <div class="intro">
     <a class="built" href="#provider"><svg viewBox="0 0 40 22" aria-hidden="true"><path fill="#f6821f" d="M1 20q-1-6 5-7a5 5 0 0 1 7-5 10 10 0 0 1 19 4l-3 7H1"/><path fill="#ffaf46" d="M30 20l3-8q7 0 7 8Z"/><path d="M8 16h18q4 0 6-4" fill="none" stroke="white" stroke-width="1.2"/></svg>${label("Built on Cloudflare","ដំណើរការលើ Cloudflare")}</a>
     <h1>${label("Your everyday","សេវា VPN")}<br><em>${label("VPN, simplified.","ងាយស្រួលប្រើ")}</em></h1>
-    <p>${label(`Browse, stream and make calls with PN‑CAM VPN on your phone or computer. Try ${gb} GB free for ${TRIAL.days} days.`,`រុករកវេប មើលវីដេអូ និងហៅទូរសព្ទជាមួយ PN-CAM VPN លើទូរសព្ទ ឬកុំព្យូទ័រ។ សាកល្បងឥតគិតថ្លៃ ${gb} GB រយៈពេល ${TRIAL.days} ថ្ងៃ។`)}</p>
-    <div class="actions"><a class="button primary" href="${portal}?plan=trial">${label("Request free trial","ស្នើសុំសាកល្បង")}${icon("arrow")}</a>
+    <p>${intro} ${offer?label(`Try ${offer.bytes/1e9} GB free for ${daysText(offer.days)}.`,`សាកល្បងឥតគិតថ្លៃ ${offer.bytes/1e9} GB រយៈពេល ${offer.days} ថ្ងៃ។`):""}</p>
+    <div class="actions">${offer?`<a class="button primary" href="${portal}?plan=trial">${label("Request free trial","ស្នើសុំសាកល្បង")}${icon("arrow")}</a>`:""}
     <a class="button secondary" href="#plan">${label("View plans","មើលគម្រោង")}${icon("down")}</a></div>
     <div class="note">${icon("check")}${label("No credit card required","មិនតម្រូវឱ្យមានកាតឥណទាន")}</div>
   </div>
@@ -130,21 +135,22 @@ export function landingPage(origin?: string, head=false) {
   <div class="plan-intro">
     ${networkScene("")}
     <h2 id="plans-heading">${label("Choose your VPN plan","ជ្រើសរើសគម្រោង VPN")}</h2>
-  <p>${label("Start free or go unlimited. Pay once, with no auto-renewal.","សាកល្បងឥតគិតថ្លៃ ឬបង់ប្រាក់តែម្ដង ដោយគ្មានការបន្តស្វ័យប្រវត្តិ។")}</p>
+  <p>${label("Pay once, with no auto-renewal.","បង់ប្រាក់តែម្ដង ដោយគ្មានការបន្តស្វ័យប្រវត្តិ។")}</p>
   </div>
-  <div class="tiers">${pricing(portal)}</div>
+  ${offer&&promotion?`<a class="promo" href="${portal}?plan=trial">${icon("gift")}<div><strong>${promotion}</strong><small>${offer.bytes/1e9} GB · ${label(daysText(offer.days),offer.days+" ថ្ងៃ")} · ${label("Free with admin approval","ឥតគិតថ្លៃ បន្ទាប់ពីបានអនុម័ត")}</small></div>${icon("arrow")}</a>`:""}
+  <div class="tiers${offer?"":" paid-only"}">${pricing(portal,offer)}</div>
   <a class="guide-link" href="#setup">${label("How to get connected","របៀបភ្ជាប់ VPN")}${icon("down")}</a>
   </div>
 </section>
 <section id="setup" class="section">
   <div class="wrap"><h2>${label("How it works","របៀបប្រើប្រាស់")}</h2>
-  <ol>${setup.map(([key,en,km,detail,translation])=>`<li><div class="symbol">${icon(key)}</div>
+  <ol>${setup(!!offer).map(([key,en,km,detail,translation])=>`<li><div class="symbol">${icon(key)}</div>
   <h3>${label(en,km)}</h3><p>${label(detail,translation)}</p></li>`).join("")}</ol>
   <a class="button primary" href="${portal}">${icon("plane")}${label("Continue with Telegram","បន្តតាម Telegram")}</a></div>
 </section>
 <section id="faq" class="wrap section">
   <h2>${label("Frequently asked questions","សំណួរដែលសួរញឹកញាប់")}</h2>
-  ${questions.map(([en,km,answer,translation],i)=>`<details${i===0?' id="provider" open':""}><summary>${label(en,km)}${icon("plus")}</summary><p>${label(answer,translation)}</p></details>`).join("")}
+  ${questions(offer).map(([en,km,answer,translation],i)=>`<details${i===0?' id="provider" open':""}><summary>${label(en,km)}${icon("plus")}</summary><p>${label(answer,translation)}</p></details>`).join("")}
 </section>
 </main>
 <footer><div class="wrap">${brand}<a href="#plan">${label("Plans","គម្រោង")}</a><a href="#faq">${label("FAQ","សំណួរញឹកញាប់")}</a>

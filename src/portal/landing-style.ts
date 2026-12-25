@@ -64,6 +64,14 @@ em{font-style:normal;color:#ae4a00}
 #plan h2{font-size:clamp(2.625rem,4.35vw,3.875rem)}
 .plan-intro p{font-size:clamp(1.125rem,1.45vw,1.25rem);margin:14px 0 0}
 .tiers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;text-align:left;margin:0 auto}
+.promo{display:flex;align-items:center;gap:14px;background:#103541;color:white;border-radius:17px;padding:17px 20px;text-align:left;margin-bottom:24px;overflow-wrap:anywhere}
+.promo .icon{flex:none;color:var(--orange);width:26px;height:26px}
+.promo .arrow{margin-left:auto}
+.promo strong{font-size:1.15rem;line-height:1.4}
+.promo small{display:block;color:var(--azure);font-size:.94rem;margin-top:3px}
+.promo div{min-width:0}
+@media(min-width:981px){.tiers.paid-only{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:500px){.promo{gap:9px;padding:13px}.promo .arrow{display:none}}
 .tier{position:relative;border:1px solid #bedadd;border-radius:21px;padding:27px 24px 24px;background:#ffffff;box-shadow:0 16px 32px #174d5710;display:flex;flex-direction:column}
 .tier h3,.tier li{display:flex;align-items:center;gap:10px}
 .tier h3{font-size:clamp(1.3rem,1.7vw,1.5rem);font-weight:720;gap:13px}

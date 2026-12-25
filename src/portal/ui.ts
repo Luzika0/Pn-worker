@@ -1,3 +1,4 @@
+import { defaultOffer, type TrialOffer } from "./trial-offer";
 import { brandIcon, favicon } from "./brand";
 import { PLANS } from "./plans";
 import { randomHex } from "./crypto";
@@ -37,7 +38,7 @@ p,small{color:#45616a}small{font-size:13px}
 #usage{background:#fffffff2;border-radius:12px;padding:11px 15px;font-size:14px}
 progress{display:block;width:100%;height:7px;border:none;border-radius:8px;overflow:hidden;margin-top:9px;background:#d7eaeb}
 progress::-webkit-progress-bar{background:#d7eaeb}progress::-webkit-progress-value{background:#06877f}
-#task{display:flex;flex-direction:column;justify-content:center;gap:14px;min-width:0}
+#task{overflow-wrap:anywhere;display:flex;flex-direction:column;justify-content:center;gap:14px;min-width:0}
 #actions>*{flex:1 1 110px}#actions{gap:8px}summary{font-weight:650;color:var(--accent);padding:8px 0}ol{padding-left:22px;color:#415963}li{margin:6px 0}
 textarea{padding:10px;width:100%;border:1px solid #c2dcde;background:#f6ffff;border-radius:10px}
 #plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px;margin:16px 0 30px}
@@ -65,7 +66,7 @@ dialog img{display:block;margin:14px auto;width:min(100%,260px);image-rendering:
 }
 `;
 
-export function customerPage(){
+export function customerPage(offer:TrialOffer|null=defaultOffer){
   const nonce=randomHex(24);
   const html=`<!doctype html><html lang="en"><head><meta charset="utf-8">${favicon}
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -73,7 +74,7 @@ export function customerPage(){
 <header><nav><a href="/" class="brand">${brandIcon}PN-CAM</a>
 <button id="lang"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg><span>ភាសាខ្មែរ</span></button><a id="viewPlans" href="/#plan" data-km="មើលគម្រោង">View plans</a><button hidden id="logout" data-km="ចាកចេញ">Sign out</button></nav></header>
 <main><div hidden id="notice" role="status"></div><p id="loading" data-km="កំពុងផ្ទុក…">Loading your account…</p>
-${signInPanel}
+${signInPanel(offer)}
 <section id="member" hidden><div class="row spread"><h1 id="greeting"></h1><button class="soft" id="refresh" data-km="ផ្ទុកឡើងវិញ">Refresh</button></div>
 <div id="overview"><div class="pass">${horizon}<div><span id="status" class="pill"></span></div>
 <div><h2 id="currentPlan"></h2><p id="expiry"></p></div><div id="usage" hidden></div></div>
@@ -147,7 +148,7 @@ function language(){
     el.textContent=t(el.dataset.en,el.dataset.km);
   }
   // Direct sign-ins should not suggest a plan for an existing customer.
-  $("offer").hidden=!choice&&requested!=="trial";
+  $("offer").hidden=!choice&&(requested!=="trial"||$("offer").dataset.trial!=="1");
   if(choice){
     $("passTitle").textContent=t("Selected plan","គម្រោងដែលបានជ្រើស");
     $("passTerms").textContent=planName(choice)+" · "+money(choice.cents);
@@ -273,6 +274,9 @@ function render(p){
       usage.append((usedBytes/1e9).toFixed(2)+" / "+limitBytes/1e9+t(" GB used or reserved"," GB បានប្រើ ឬបានបម្រុងទុក"),meter);
     }else usage.append(t("Usage unavailable","មិនមានព័ត៌មានការប្រើប្រាស់"));
     usage.append(element("div",p.usage.activeIps!=null?p.usage.activeIps+" / 1 "+t("public IP in use","IP សាធារណៈកំពុងប្រើ"):t("One public IP at a time","អាសយដ្ឋាន IP សាធារណៈមួយក្នុងពេលតែមួយ")));
+    if(p.trial?.available&&p.trial.retryAt&&p.status==="Active"){
+      usage.append(element("small",t("Next trial request from ","អាចស្នើសុំសាកល្បងម្ដងទៀតចាប់ពី ")+date(p.trial.retryAt)));
+    }
   }
   if(!trial&&p.vless&&p.usage?.clientIpLimit!=null){
     const n=p.usage.clientIpLimit;
@@ -290,22 +294,26 @@ function render(p){
   }
   const task=$("task");
   if(p.vless)setup(task,p.vless);
-  else if(p.trial?.eligible&&p.trial.available){
+  else if(p.trial?.eligible&&(p.trial.available||(p.request?.kind==="trial"&&!p.request.declined))){
+    const terms=p.request?.terms||p.trial,days=terms.days,gb=terms.bytes/1e9,wait=terms.cooldownDays;
+    const summary=gb+" GB · "+days+t(days===1?" day":" days"," ថ្ងៃ")+t(" · 1 public IP"," · IP សាធារណៈ ១");
+    const again=wait?t("Request another trial "+wait+(wait===1?" day":" days")+" after expiry.","អាចស្នើសុំម្ដងទៀត "+wait+" ថ្ងៃក្រោយពេលផុតកំណត់។"):t("Request another trial as soon as this one expires.","អាចស្នើសុំម្ដងទៀតនៅពេលផុតកំណត់។");
     if(p.request?.kind==="trial"&&!p.request.declined){
       task.append(element("h2",t("Trial requested","បានស្នើសុំសាកល្បង")),
+        element("p",summary),element("p",again),
         element("p",t("Waiting for admin approval. Refresh to see your VPN link after approval.","កំពុងរង់ចាំការអនុម័ត។ ផ្ទុកឡើងវិញដើម្បីមើលតំណ VPN បន្ទាប់ពីបានអនុម័ត។")));
     }else{
-      task.append(element("h2",t("Try PN-CAM for free","សាកល្បង PN-CAM ឥតគិតថ្លៃ")));
+      task.append(element("h2",t(p.trial.headline||"Try PN-CAM for free",p.trial.headlineKm||p.trial.headline||"សាកល្បង PN-CAM ឥតគិតថ្លៃ")));
       if(p.request?.kind==="trial")task.append(element("p",t("Your last request was declined.","សំណើចុងក្រោយរបស់អ្នកត្រូវបានបដិសេធ។")));
-      task.append(element("p",t("30 GB for 3 days on one public IP. Your trial starts when the admin approves it.","៣០ GB សម្រាប់ ៣ ថ្ងៃ លើ IP សាធារណៈមួយ។ ការសាកល្បងចាប់ផ្តើមនៅពេលអ្នកគ្រប់គ្រងអនុម័ត។")),
-        button(t("Request free trial","ស្នើសុំសាកល្បង"),async()=>render(await api("/trial","POST",{}))));
+      task.append(element("p",summary),element("p",t("Your trial starts when the admin approves it.","ការសាកល្បងចាប់ផ្តើមនៅពេលអ្នកគ្រប់គ្រងអនុម័ត។")+" "+again),
+        button(t("Request free trial","ស្នើសុំសាកល្បង"),async()=>render(await api("/trial","POST",{revision:p.trial.revision}))));
     }
   }else{
     const retry=["Provisioning","VPN backend unavailable","Account unavailable"].includes(p.status);
     task.append(element("h2",retry?t("Check again shortly","សូមពិនិត្យម្ដងទៀតបន្តិចទៀត"):t("VPN access","ការប្រើប្រាស់ VPN")),
       element("p",retry?t("Refresh to check if your VPN link is ready.","ផ្ទុកឡើងវិញដើម្បីពិនិត្យតំណ VPN។"):
         p.status==="Disabled"?t("Contact support about your account.","សូមទាក់ទងផ្នែកជំនួយ។"):
-        p.trial?.retryAt&&Date.parse(p.trial.retryAt)>Date.now()?t("Request another trial from ","អាចសាកល្បងម្ដងទៀតនៅ ")+date(p.trial.retryAt):
+        p.trial?.available&&p.trial.retryAt&&Date.parse(p.trial.retryAt)>Date.now()?t("Request another trial from ","អាចសាកល្បងម្ដងទៀតនៅ ")+date(p.trial.retryAt):
         t("Choose a plan below to get started.","ជ្រើសរើសគម្រោងខាងក្រោមដើម្បីចាប់ផ្ដើម។")));
   }
   billing(p);
