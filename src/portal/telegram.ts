@@ -22,7 +22,7 @@ export async function verifyTelegramIdToken(token:string,clientId:string,keys:Jw
 }
 export function telegramAuthUrl(clientId:string,redirect:string,state:string,challenge:string):string{
   const url=new URL(ISSUER+"/auth");
-  url.search=new URLSearchParams({client_id:clientId,redirect_uri:redirect,response_type:"code",scope:"openid profile",state,code_challenge:challenge,code_challenge_method:"S256"}).toString();
+  url.search=new URLSearchParams({client_id:clientId,redirect_uri:redirect,response_type:"code",scope:"openid profile",state,code_challenge:challenge,code_challenge_method:"S256"}).toString().replaceAll("+","%20");
   return url.toString();
 }
 export async function exchangeTelegram(code:string,verifier:string,clientId:string,secret:string,redirect:string,request:typeof fetch=(input,init)=>fetch(input,init)):Promise<TelegramIdentity>{
@@ -30,11 +30,35 @@ export async function exchangeTelegram(code:string,verifier:string,clientId:stri
   // Only fixed stage labels and HTTP status codes are safe to log.
   let stage="token",status=0;
   try{
-    const r=await request(ISSUER+"/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded",Authorization:"Basic "+base64(new TextEncoder().encode(clientId+":"+secret))},body:new URLSearchParams({grant_type:"authorization_code",code,redirect_uri:redirect,client_id:clientId,code_verifier:verifier}),redirect:"manual",signal:AbortSignal.timeout(8000)});
+    const body=new URLSearchParams({
+      grant_type:"authorization_code",code,redirect_uri:redirect,client_id:clientId,code_verifier:verifier
+    }).toString();
+    const r=await request(ISSUER+"/token",{
+      method:"POST",headers:{
+        Accept:"application/json","Content-Type":"application/x-www-form-urlencoded",
+        Authorization:"Basic "+base64(new TextEncoder().encode(clientId+":"+secret))
+      },body,redirect:"manual",signal:AbortSignal.timeout(8000)
+    });
     status=r.status;
-    if(!r.ok) throw new Error("Telegram token exchange failed");
-    const payload=await r.json() as {id_token?:string};
-    if(typeof payload.id_token!=="string") throw new Error("missing ID token");
+    if(status>=300&&status<400) throw new Error("Telegram token exchange failed");
+    stage="token_read";
+    const raw=await r.text();
+    stage=!raw.trim()?"token_empty":raw.trimStart().startsWith("<")?"token_html":"token_invalid_json";
+    const payload=JSON.parse(raw) as {error?:unknown;id_token?:unknown;access_token?:unknown}|null;
+    if(payload?.error!==undefined || !r.ok){
+      switch(payload?.error){
+        case "invalid_client": stage="token_invalid_client";break;
+        case "invalid_grant": stage="token_invalid_grant";break;
+        case "invalid_request": stage="token_invalid_request";break;
+        case "invalid_scope": stage="token_invalid_scope";break;
+        default: stage="token_rejected";
+      }
+      throw new Error("Telegram token exchange failed");
+    }
+    if(typeof payload?.id_token!=="string"||!payload.id_token.trim()){
+      stage=typeof payload?.access_token==="string"?"token_access_only":"token_missing_id";
+      throw new Error("missing ID token");
+    }
     stage="keys";status=0;
     const k=await request(ISSUER+"/.well-known/jwks.json",{redirect:"manual",signal:AbortSignal.timeout(8000)});
     status=k.status;
