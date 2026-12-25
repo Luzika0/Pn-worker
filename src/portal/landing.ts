@@ -2,7 +2,7 @@ import { brandIcon } from "./brand";
 import { PLANS } from "./plans";
 import { TRIAL } from "./subscriptions";
 import { randomHex } from "./crypto";
-import { globe, motionToggle, horizonStyles, horizonScript } from "./horizon";
+import { networkScene, motionToggle, horizonStyles, horizonScript } from "./horizon";
 import { pageStyles, pageScript } from "./landing-style";
 
 // All copy comes from the site and plan definitions. No account data or session is needed.
@@ -103,7 +103,7 @@ export function landingPage(origin?: string, head=false) {
 <meta name="description" content="Explore PN-CAM VPN for your phone or computer. Compare plans, try ${gb} GB free for ${TRIAL.days} days and connect with a VLESS app.">
 <style nonce="${nonce}">${horizonStyles}${pageStyles}</style></head>
 <body id="home">
-${globe("")}
+${networkScene("")}
 <header><div class="wrap top">
   ${brand}
   <nav id="nav">${navLinks}</nav>
@@ -124,8 +124,9 @@ ${globe("")}
 </section>
 <section id="plan" class="section" aria-labelledby="plans-heading">
   <div class="wrap">
-  <h2 id="plans-heading">${label("Choose your VPN plan","ជ្រើសរើសគម្រោង VPN")}</h2>
+  <div class="plan-intro"><h2 id="plans-heading">${label("Choose your VPN plan","ជ្រើសរើសគម្រោង VPN")}</h2>
   <p>${label("Start free or go unlimited. Pay once, with no auto-renewal.","សាកល្បងឥតគិតថ្លៃ ឬបង់ប្រាក់តែម្ដង ដោយគ្មានការបន្តស្វ័យប្រវត្តិ។")}</p>
+  </div>
   <div class="tiers">${pricing(portal)}</div>
   <a class="guide-link" href="#setup">${label("How to get connected","របៀបភ្ជាប់ VPN")}${icon("down")}</a>
   </div>

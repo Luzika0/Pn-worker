@@ -25,6 +25,10 @@ it("serves a bilingual public landing page with the same offers as checkout",asy
   }
   expect(html.match(/class="horizon"/g)).toHaveLength(1);
   expect(html.match(/<canvas>/g)).toHaveLength(1);
+  expect(html.match(/class="shield"/g)).toHaveLength(1);
+  expect(html).toContain("--azure:#F0FFFF");
+  expect(html).toContain("--orange:#FF9000");
+  expect(html).not.toContain('class="planet"');
   expect(html).not.toContain("data:image/webp");
   expect(html.match(/<h3 id="title-[^"]+"><svg/g)).toHaveLength(4);
   expect(html).toContain("font-family:Manrope");
@@ -52,4 +56,16 @@ it("keeps the root health response for explicit JSON clients and supports HEAD",
   const head=await exports.default.fetch("https://example.com/",{method:"HEAD"});
   expect(head.headers.get("Content-Type")).toMatch(/^text\/html/);
   expect(await head.text()).toBe("");
+});
+
+it("bundles the same network artwork and fonts for Telegram and the customer overview",async()=>{
+  const r=await exports.default.fetch("https://example.com/portal");
+  expect(r.status).toBe(200);
+  expect(r.headers.get("Content-Security-Policy")).toContain("font-src data:");
+  const html=await r.text();
+  expect(html.match(/class="shield"/g)).toHaveLength(2);
+  expect(html.match(/data:font\/woff2;base64,/g)).toHaveLength(2);
+  expect(html).toContain("data:image/svg+xml,%3Csvg");
+  expect(html).toContain("Pause animation");
+  expect(html).toContain("prefers-reduced-motion");
 });

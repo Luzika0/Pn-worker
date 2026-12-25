@@ -1,22 +1,20 @@
-import manrope from "./fonts/manrope.woff2?inline";
-import khmer from "./fonts/khmer.woff2?inline";
-
 export const pageStyles = `
-@font-face{font-family:Manrope;src:url("${manrope}") format("woff2");font-weight:200 800;font-display:swap}
-@font-face{font-family:"Noto Sans Khmer";src:url("${khmer}") format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+1780-17FF,U+19E0-19FF,U+200B-200D,U+25CC}
 :root{
-  --bar:82px;--page:#071631;--line:#b6d7ff35;--blue:#70c8ff;--muted:#c2d4ee;
-  font-family:Manrope,"Noto Sans Khmer",system-ui,sans-serif;color-scheme:dark;
+  --bar:78px;--showcase:clamp(242px,32svh,340px);--line:#c8e0e2;--muted:#436169;
+  font-family:var(--font);color-scheme:light;
 }
 *{box-sizing:border-box}
 #plan,#setup,#faq{scroll-margin-top:var(--bar)}
-body{margin:0;font-size:1.0625rem;line-height:1.55;color:#f8fbff;font-weight:500;background:var(--page);isolation:isolate;-webkit-font-smoothing:antialiased}
-body>.horizon{position:fixed;z-index:-1;background:var(--page)}
-.horizon:before{opacity:.55}
-.planet{width:min(61vw,900px);left:calc(50% + min(30vw,425px));top:calc(var(--bar) + min(26vw,380px));mask-image:linear-gradient(100deg,transparent 6%,#0007 26%,#000 58%)}
+body{margin:0;font-size:1.0625rem;line-height:1.55;color:var(--ink);font-weight:500;background:var(--azure);isolation:isolate;-webkit-font-smoothing:antialiased}
+body>.horizon{position:fixed;z-index:-1}
+body>.horizon .network{height:calc(var(--showcase)*.88);left:calc(50% + min(25vw,330px));top:calc(var(--bar) + var(--showcase)*.49);
+ mask-image:linear-gradient(90deg,transparent 23%,#000 37%)}
+body:has(nav a[href="#home"][aria-current]) .network{
+  height:min(44vw,590px,70svh);top:calc(50% + var(--bar)/2);left:calc(50% + min(26vw,340px));mask-image:linear-gradient(90deg,transparent 34%,#000 42%)}
+body:has(nav a[href="#setup"][aria-current]) .network{height:146px;top:calc(var(--bar) + 82px)}
 a,button{color:inherit;cursor:pointer;text-decoration:none;font:inherit}
-button{background:none;border:0;padding:0}a:hover,button:hover{color:var(--blue)}
-a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #ffcb70;outline-offset:5px}
+button{background:none;border:0;padding:0}a:hover,button:hover{color:var(--accent)}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #a54a00;outline-offset:5px}
 h1,h2,h3,p,ol,ul{margin:0;padding:0}
 h1,h2,h3{font-weight:780;line-height:1.16;text-wrap:balance}
 h1,h2{letter-spacing:-.047em}
@@ -25,71 +23,72 @@ h3{font-size:1.375rem;letter-spacing:-.023em}
 p{color:var(--muted);text-wrap:pretty}
 .wrap{width:min(1192px,90%);margin-inline:auto}
 .icon{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;flex-shrink:0}
-header{position:sticky;top:0;z-index:3;border-bottom:1px solid var(--line);background:#071631dd;backdrop-filter:blur(16px)}
+header{position:sticky;top:0;z-index:3;border-bottom:1px solid var(--line);background:#f0ffffee;backdrop-filter:blur(16px)}
 .top,.brand,nav,.tools,#language,.actions,.note,.button,.built,footer .wrap{display:flex;align-items:center}
 .top{height:calc(var(--bar) - 1px);justify-content:space-between}
 .brand{gap:10px;font-size:1.45rem;font-weight:800;letter-spacing:-.035em;white-space:nowrap}
-nav{gap:clamp(22px,3vw,42px);font-size:1rem;font-weight:620;color:#d6e2f8}
+nav{gap:clamp(22px,3vw,42px);font-size:1rem;font-weight:620;color:#354e55}
 nav a{position:relative;padding:10px 0}
-nav a[aria-current]{color:var(--blue)}
-nav a:after{content:"";position:absolute;bottom:0;left:0;right:0;transform:scaleX(0);border-radius:5px;height:2px;background:var(--blue)}
+nav a[aria-current]{color:var(--accent)}
+nav a:after{content:"";position:absolute;bottom:0;left:0;right:0;transform:scaleX(0);border-radius:5px;height:2px;background:var(--orange)}
 nav a[aria-current]:after{transform:scaleX(1)}
 .tools{gap:20px}
 .tools .motion-toggle{position:static;background:transparent;border:1px solid var(--line);width:38px;height:38px}
-.tools .motion-toggle:hover{background:#ffffff1a}
+.tools .motion-toggle:hover{background:#fff}
 #language{gap:7px;font-weight:600;font-size:1rem;min-height:44px}
 #language .icon{width:19px}#menu{display:none}
 .button{justify-content:center;gap:11px;font-size:1.0625rem;font-weight:700;min-height:54px;padding:12px 24px;border-radius:13px;border:1px solid transparent;line-height:1.45}
-.primary{color:#fff;background:#1e65e9;box-shadow:inset 0 1px #ffffff29}
-.primary:hover{background:#2876f6;color:white}
+.primary,.ribbon{color:#291a07;background:var(--orange)}
+.primary{box-shadow:inset 0 1px #ffffff52,0 4px 12px #de71001a}
+.primary:hover{background:#ffac3b;color:#291a07}
 .login{min-height:45px;padding:9px 20px;font-size:1rem;gap:9px;border-radius:12px}
-.secondary{background:#ffffff0c;border-color:#92b7ea6b;color:#f0f6ff}
-.secondary:hover{border-color:var(--blue);background:#76cfff15;color:white}
+.secondary{background:#fff;border-color:#9fc5c9;color:var(--ink)}
+.secondary:hover{border-color:var(--orange);background:#fff9ef;color:var(--ink)}
 .hero{display:flex;align-items:center;min-height:calc(100svh - var(--bar));padding:68px 0}
 .intro{max-width:57%}
-.built{gap:8px;font-size:1rem;font-weight:650;width:fit-content;color:#d3e4ff}
+.built{gap:8px;font-size:1rem;font-weight:650;width:fit-content;color:#36555d}
 .built svg{width:29px}
 h1{font-size:clamp(3rem,5.35vw,4.75rem);line-height:1.1;margin:20px 0}
-em{font-style:normal;color:var(--blue)}
+em{font-style:normal;color:#ae4a00}
 .intro p{max-width:530px;font-size:clamp(1.1rem,1.4vw,1.25rem);line-height:1.65}
 .actions{gap:14px;flex-wrap:wrap;margin:30px 0 18px}
-.note{gap:8px;font-size:1rem;color:#c7d7f0}
-.note .icon,.tier .check{color:#6dddc5;width:19px;height:19px;stroke-width:2.4}
+.note{gap:8px;font-size:1rem;color:var(--muted)}
+.note .icon,.tier .check{color:#057e75;width:19px;height:19px;stroke-width:2.4}
 .section{padding:72px 0}
-#plan{min-height:calc(100svh - var(--bar));padding:clamp(58px,9vh,110px) 0 36px}
+#plan{min-height:calc(100svh - var(--bar));padding:0 0 36px}
+.plan-intro{min-height:var(--showcase);display:flex;flex-direction:column;justify-content:center;padding:24px 0 30px;width:62%}
 #plan h2{font-size:clamp(2.625rem,4.35vw,3.875rem)}
-#plan .wrap>p{max-width:55%;font-size:clamp(1.125rem,1.45vw,1.25rem);margin:14px 0 0}
-.tiers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;text-align:left;margin:clamp(54px,7.5vh,88px) auto 0}
-.tier{position:relative;border:1px solid #88b7fa51;border-radius:21px;padding:27px 24px 24px;background:#10264a;box-shadow:0 16px 32px #020b1c33;display:flex;flex-direction:column}
+.plan-intro p{font-size:clamp(1.125rem,1.45vw,1.25rem);margin:14px 0 0}
+.tiers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;text-align:left;margin:0 auto}
+.tier{position:relative;border:1px solid #bedadd;border-radius:21px;padding:27px 24px 24px;background:#ffffff;box-shadow:0 16px 32px #174d5710;display:flex;flex-direction:column}
 .tier h3,.tier li{display:flex;align-items:center;gap:10px}
 .tier h3{font-size:clamp(1.3rem,1.7vw,1.5rem);font-weight:720;gap:13px}
-.tier h3 .icon{width:29px;height:29px;color:#84d2ff;stroke-width:1.65}
+.tier h3 .icon{width:29px;height:29px;color:#cd5900;stroke-width:1.65}
 .price{font-size:clamp(2.65rem,3.65vw,3.25rem);letter-spacing:-.049em;font-weight:780;line-height:1.22;margin:22px 0}
-.price small{font-size:.9375rem;letter-spacing:.035em;font-weight:600;color:#adc2e1}
+.price small{font-size:.9375rem;letter-spacing:.035em;font-weight:600;color:#516974}
 .tier ul{list-style:none;border-top:1px solid var(--line);padding-top:11px;margin-bottom:18px}
-.tier li{margin:11px 0;color:#deebff;font-size:1rem;line-height:1.48;gap:9px}
+.tier li{margin:11px 0;color:#294a52;font-size:1rem;line-height:1.48;gap:9px}
 .tier .button{margin-top:auto;font-size:1rem;min-height:49px;padding:11px 8px;gap:9px}
 .tier .button:after{position:absolute;content:"";inset:0;border-radius:21px}
-.tier:focus-within{outline:3px solid #ffcb70;outline-offset:4px}
+.tier:focus-within{outline:3px solid #a54a00;outline-offset:4px}
 .tier .button:focus-visible{outline:none}
-.featured{border-color:#81d9ff;box-shadow:0 0 0 1px #81d9ff,0 12px 38px #007fff36}
-.featured .primary,.ribbon{background:#8bdcff;color:#071933}
+.featured{border-color:var(--orange);box-shadow:0 0 0 1px var(--orange),0 12px 32px #af520015}
 .ribbon{border-radius:20px;position:absolute;top:0;left:50%;transform:translate(-50%,-50%);font-size:.9375rem;font-weight:760;padding:5px 16px;white-space:nowrap}
-.guide-link{display:flex;width:fit-content;align-items:center;gap:9px;margin:clamp(30px,5vh,52px) auto 0;padding:8px 12px;color:#c2d9fa;font-size:1.0625rem;font-weight:650}
+.guide-link{display:flex;width:fit-content;align-items:center;gap:9px;margin:clamp(30px,5vh,52px) auto 0;padding:8px 12px;color:#2d525c;font-size:1.0625rem;font-weight:650}
 .guide-link .icon{width:19px}
 #setup .wrap,#faq{border-top:1px solid var(--line);padding-top:65px}
 #setup{padding-top:0}
 #setup .button{display:inline-flex}
 ol{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;list-style:none;margin:40px 0}
-ol li{background:#10264a;border:1px solid var(--line);border-radius:21px;padding:30px}
-.symbol{color:#84d2ff;display:flex;margin-bottom:19px}
+ol li{background:#ffffff;border:1px solid var(--line);border-radius:21px;padding:30px}
+.symbol{color:#cd5900;display:flex;margin-bottom:19px}
 .symbol .icon{width:31px;height:31px}
 ol p{margin:12px 0 0;line-height:1.65}
 #faq h2{margin-bottom:30px}
 details{scroll-margin-top:calc(var(--bar) + 16px);max-width:min(53%,680px);border-bottom:1px solid var(--line)}
 summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:14px;padding:20px 0;font-size:1.1875rem;font-weight:670}
 summary::-webkit-details-marker{display:none}
-details[open] .plus{transform:rotate(45deg)}.plus{color:var(--blue)}
+details[open] .plus{transform:rotate(45deg)}.plus{color:var(--accent)}
 details p{padding:0 28px 22px 0;line-height:1.7}
 footer .wrap{border-top:1px solid var(--line);gap:28px;padding:30px 0;flex-wrap:wrap;font-weight:600;font-size:1rem}
 footer .brand{margin-right:auto}
@@ -109,21 +108,24 @@ html:lang(km) #plan h2{font-size:clamp(2rem,3.65vw,3.25rem)}
 @media(max-width:900px){
  :root{--bar:70px}
  .wrap{width:92%}.top{gap:15px}.tools{gap:14px}.brand{font-size:1.25rem;gap:7px}.brand svg{width:30px}
- .planet{width:590px;left:90%;top:320px;mask-image:linear-gradient(90deg,transparent 0%,#0004 25%,#000 68%)}
+ :root{--showcase:clamp(210px,30vw,244px)}
+ body>.horizon .network{left:78%}
+ body:has(nav a[href="#home"][aria-current]) .network{left:80%;height:37vw}
+ body:has(nav a[href="#faq"][aria-current]) .network{opacity:.13}
  #menu{display:grid;place-items:center;width:32px;height:44px}#menu .icon{width:25px;height:25px}
- nav{display:none;background:var(--page);position:absolute;top:100%;width:100%;left:0;gap:0;box-shadow:0 20px 25px #04173333}
+ nav{display:none;background:var(--azure);position:absolute;top:100%;width:100%;left:0;gap:0;box-shadow:0 20px 25px #163f461a}
  nav.open{display:grid}nav a{padding:14px 6%}nav a:after{display:none}
- .hero{padding:48px 0}.intro{max-width:73%}.intro p{max-width:95%}
+ .hero{padding:48px 0}.intro{max-width:61%}.intro p{max-width:95%}
  .actions{margin:24px 0 16px;gap:12px}
  .login{min-height:44px;padding:8px 16px;gap:8px}
  .section{padding:50px 0}
- #plan{padding:46px 0 32px}
+ #plan{padding-bottom:32px}
  #plan h2{font-size:clamp(2.125rem,5.2vw,2.625rem)}
- #plan .wrap>p{font-size:1.1rem;margin:12px 0 0;max-width:69%;text-wrap:balance}
- .tiers{margin-top:44px;gap:24px 15px}
+ .plan-intro p{font-size:1.1rem;margin:12px 0 0;text-wrap:pretty}
+ .tiers{gap:24px 15px}
  ol{grid-template-columns:1fr;gap:16px;margin:30px 0}
  ol li{padding:22px}.symbol{margin-bottom:12px}
- details{max-width:100%;padding:0 16px;background:#0b1e3ee6}
+ details{max-width:100%;padding:0 16px;background:#ffffffea}
  details:first-of-type{border-radius:16px 16px 0 0}
  details:last-of-type{border-radius:0 0 16px 16px;border-bottom:0}
  #faq h2{font-size:2rem}
@@ -131,16 +133,21 @@ html:lang(km) #plan h2{font-size:clamp(2rem,3.65vw,3.25rem)}
 @media(max-width:640px){
  .top{gap:6px}.tools{gap:9px}.tools .motion-toggle{width:34px;height:34px}
  #language{font-size:.9375rem;gap:4px}.login{padding:8px 13px;font-size:.9375rem}
- .planet{width:385px;left:99%;top:260px;mask-image:linear-gradient(90deg,transparent 0%,#0003 25%,#000 66%)}
- .hero{align-items:flex-start;padding-top:clamp(80px,17svh,170px)}
- .intro{max-width:100%;text-shadow:0 1px 6px var(--page)}.intro p{font-size:1.0625rem;max-width:90%}
+ :root{--showcase:clamp(200px,44vw,228px)}
+ body>.horizon .network{height:min(41vw,205px);left:79%;mask-image:linear-gradient(90deg,transparent 30%,#000 40%)}
+ body:has(nav a[href="#home"][aria-current]) .network{height:clamp(188px,35svh,300px);left:50%;top:calc(var(--bar) + clamp(94px,17.5svh,150px));mask-image:none}
+ body:has(nav a[href="#setup"][aria-current]) .network{height:min(33vw,119px);left:82%;top:calc(var(--bar) + 70px)}
+ body:has(nav a[href="#home"][aria-current]) .network{translate:0 var(--lift,0px)}
+ .hero{align-items:flex-start;padding-top:calc(clamp(188px,35svh,300px) + 24px)}
+ .intro{max-width:100%}.intro p{font-size:1.0625rem;max-width:90%}
  h1{font-size:clamp(2.1rem,9.4vw,3rem)}
  .actions .button{padding:11px 14px;gap:8px;font-size:1rem;min-height:48px}
- #plan{padding:34px 0 28px}
+ #plan{padding-bottom:28px}
+ .plan-intro{width:60%;padding:22px 0 30px}
  #plan .wrap{width:93%}
  #plan h2{font-size:clamp(1.6rem,6.9vw,2.15rem)}
- #plan .wrap>p{font-size:1rem;max-width:78%;margin-top:9px;line-height:1.5;text-wrap:pretty}
- .tiers{gap:23px 11px;margin-top:34px}
+ .plan-intro p{font-size:1rem;margin-top:9px;line-height:1.5;text-wrap:pretty}
+ .tiers{gap:23px 11px}
  .tier{padding:20px 13px 13px;border-radius:17px}
  .tier h3{gap:7px;font-size:1.125rem;letter-spacing:-.02em}
  .tier h3 .icon{width:22px;height:22px;stroke-width:1.8}
@@ -154,8 +161,8 @@ html:lang(km) #plan h2{font-size:clamp(2rem,3.65vw,3.25rem)}
  .ribbon{font-size:.8125rem;padding:3px 12px}
  .guide-link{margin-top:21px;font-size:1rem}
  html:lang(km) .tier h3{font-size:1.0625rem}
- html:lang(km) #plan .wrap>p{font-size:.98rem;line-height:1.68}
- html:lang(km) #plan h2{font-size:1.6rem}
+ html:lang(km) .plan-intro p{font-size:.98rem;line-height:1.68}
+ html:lang(km) #plan h2{font-size:1.43rem}
  html:lang(km) h1{font-size:2rem}
  html:lang(km) .tier li,html:lang(km) .tier .button{font-size:.875rem}
  .section h3{overflow-wrap:anywhere}
@@ -187,13 +194,15 @@ html:lang(km) #plan h2{font-size:clamp(2rem,3.65vw,3.25rem)}
  #menu{width:24px}.login{padding-inline:7px}
 }
 @media(hover:hover) and (pointer:fine){
- .tier:hover{border-color:var(--blue)}
- .tier:hover .secondary{border-color:#84d2ff}
+ .tier:hover{border-color:var(--orange)}
+ .tier:hover .secondary{border-color:var(--orange)}
 }
 @media(prefers-reduced-motion:no-preference){
  html.ready{scroll-behavior:smooth}
  @keyframes enter{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
  nav a:after{transition:transform .25s ease}
+ html.ready .network{transition:height .44s ease,top .44s ease,left .44s ease,opacity .32s ease}
+ @media(max-width:640px){html.ready .network{transition:opacity .32s ease}}
  .tier{animation:enter .4s ease-out backwards;transition:transform .24s ease,border-color .2s}
  .tier:nth-child(2){animation-delay:.045s}
  .tier:nth-child(3){animation-delay:.09s}
@@ -227,6 +236,8 @@ try{translate(localStorage.getItem("pn-lang")==="km")}catch{}
 // bare visit neither reloads the Worker nor leaves an extra stop for Back.
 const plan=document.getElementById("plan");
 const bar=document.querySelector("header");
+const scene=document.querySelector(".network");
+const stacked=matchMedia("(max-width:640px)");
 const links=Array.from(nav.querySelectorAll("a"));
 const sections=links.map(link=>document.getElementById(link.hash.slice(1)));
 function updateNavigation(){
@@ -236,6 +247,8 @@ function updateNavigation(){
     if(section.getBoundingClientRect().top<=edge)active=index;
   });
   if(innerHeight+scrollY>=document.documentElement.scrollHeight-2)active=links.length-1;
+  // On narrow screens the heading scrolls underneath the art unless they move together.
+  if(stacked.matches && active===0)scene.style.setProperty("--lift",-Math.max(scrollY,0)+"px");
   links.forEach((link,index)=>{
     if(index===active && !link.hasAttribute("aria-current"))link.setAttribute("aria-current","location");
     else if(index!==active)link.removeAttribute("aria-current");

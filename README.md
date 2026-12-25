@@ -6,9 +6,9 @@ The VPN gateway defaults to disabled. Set `GATEWAY_MODE` to `managed` after appl
 
 Opening `/` in a browser takes visitors to `/#plan` to compare the trial and paid plans in English or Khmer before signing in. The browser replaces the current history entry without another HTTP request. Existing links to `/#plans` and `/#plann` also land on `/#plan`. Use `/#home` for the VPN overview, `/#setup` for instructions and `/#faq` for questions. The page uses the Worker’s own plan definitions and bundled artwork. The language preference is shared with the customer portal on the same origin. A paid plan selection is remembered in the current tab for up to ten minutes during Telegram login. Customers confirm their trial or payment separately in `/portal`.
 
-One rotating globe stays behind all four public sections. The sign-in screen and member overview use the same globe design. Its routes are decorative and do not represent active VPN sessions or available server locations. The land mask comes from Natural Earth through QGIS. The animation runs entirely in the browser, stops when out of view and respects reduced motion. The pause control in the public navigation bar saves the preference in local storage.
+One animated network scene stays behind all four public sections. The sign-in screen and account overview use the same shield and circuit paths. The animation is decorative. It uses no live connection data. The browser stops the animation when the scene is offscreen or the tab is hidden, honors reduced motion and saves the pause preference in local storage. The shared colors are azure `#F0FFFF` and orange `#FF9000`.
 
-The public page bundles its SVG icons and variable fonts locally. Manrope and Noto Sans Khmer are distributed under the SIL Open Font License. Their licenses are in `src/portal/fonts/`.
+The public page and customer portal bundle their SVG artwork and variable fonts locally. Manrope and Noto Sans Khmer are distributed under the SIL Open Font License. Their licenses are in `src/portal/fonts/`.
 
 Use `/health` for JSON health checks and `/ready` to check gateway readiness. A GET request to `/` with `Accept: application/json` also returns the health response.
 
