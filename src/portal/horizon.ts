@@ -1,13 +1,17 @@
 import { landRuns } from "./art/land";
 
 // One shared scene for the plans, Telegram sign-in and account summary.
-export const horizon = `<div class="horizon">
-  <div class="planet" aria-hidden="true"><canvas></canvas></div>
-  <button type="button" class="motion-toggle" hidden>
+export const motionToggle = `<button type="button" class="motion-toggle" hidden>
     <span class="stop"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4h3v12H5zm7 0h3v12h-3z"/></svg><span data-km="ផ្អាកចលនា">Pause animation</span></span>
     <span class="play"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3l10 7-10 7z"/></svg><span data-km="បន្តចលនា">Play animation</span></span>
-  </button>
+  </button>`;
+
+// The public page places its control in the navigation. Small account panels keep it inside.
+export const globe = (control = motionToggle) => `<div class="horizon">
+  <div class="planet" aria-hidden="true"><canvas></canvas></div>
+  ${control}
 </div>`;
+export const horizon = globe();
 
 const specks = Array.from({length:95},(_,i)=>{
   const x=(i*263+57)%683,y=(i*i*61+i*13)%439;
@@ -147,7 +151,7 @@ export const horizonScript = `
 
   const scenes=[];
   for(const root of document.querySelectorAll(".horizon")){
-    const canvas=root.querySelector("canvas"),button=root.querySelector("button");
+    const canvas=root.querySelector("canvas"),button=root.querySelector(".motion-toggle") ?? document.querySelector("header .motion-toggle");
     if(!("ResizeObserver" in window) || !("IntersectionObserver" in window))continue;
     const g=canvas.getContext("2d");
     if(!g)continue;

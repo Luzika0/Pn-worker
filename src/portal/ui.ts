@@ -1,3 +1,4 @@
+import { brandIcon } from "./brand";
 import { PLANS } from "./plans";
 import { randomHex } from "./crypto";
 
@@ -55,7 +56,7 @@ export function customerPage(){
   const html=`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}${horizonStyles}${signInStyles}</style></head><body class="guest">
-<header><nav><a href="/" class="brand"><svg width="31" height="34" viewBox="0 0 32 36" aria-hidden="true"><path fill="#364fda" d="M16 0 31 6V16Q30 28 16 36 2 28 1 16V6Z"/><path fill="white" d="M6 22 15 8 26 22H21L15 15 11 22Z"/></svg>PN-CAM</a>
+<header><nav><a href="/" class="brand">${brandIcon}PN-CAM</a>
 <button id="lang"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg><span>ភាសាខ្មែរ</span></button><a id="viewPlans" href="/#plan" data-km="មើលគម្រោង">View plans</a><button hidden id="logout" data-km="ចាកចេញ">Sign out</button></nav></header>
 <main><div hidden id="notice" role="status"></div><p id="loading" data-km="កំពុងផ្ទុក…">Loading your account…</p>
 ${signInPanel}

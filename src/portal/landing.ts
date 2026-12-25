@@ -1,13 +1,8 @@
+import { brandIcon } from "./brand";
 import { PLANS } from "./plans";
 import { TRIAL } from "./subscriptions";
 import { randomHex } from "./crypto";
-import shield from "./art/shield.webp?inline";
-import cloud from "./art/cloud.webp?inline";
-import aqua from "./art/aqua.webp?inline";
-import bolt from "./art/bolt.webp?inline";
-import violet from "./art/violet.webp?inline";
-import crystal from "./art/crystal.webp?inline";
-import { horizon, horizonStyles, horizonScript } from "./horizon";
+import { globe, motionToggle, horizonStyles, horizonScript } from "./horizon";
 import { pageStyles, pageScript } from "./landing-style";
 
 // All copy comes from the site and plan definitions. No account data or session is needed.
@@ -19,7 +14,11 @@ const paths = {
   down: "M12 4v16m-7-7 7 7 7-7",
   globe: "M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20",
   check: "m5 12 4 4L19 6",
-  plane: "M21.7 3 2 11l6.4 2.1L17 7l-6.3 7.4 7.6 5.5L21.7 3Z",
+  plane:"M21 3 3 10l7 3 4 8 7-18ZM10 13 21 3",
+  gift:"M3 9h18v4H3z M5 13v8h14v-8 M12 9v12 M12 9C11 2 6 1 6 5.7 6 8 9 9 12 9ZM12 9C13 2 18 1 18 5.7 18 8 15 9 12 9Z",
+  clock:"M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0ZM12 6.5V12l4 2.5",
+  calendar:"M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM7.5 2.5v5m9-5v5M3 10h18M8.5 15.4l2.4 2.4 4.8-4.8",
+  crown:"M2 6l5.4 4.5L12 4l4.6 6.5L22 6l-2.6 11H4.6L2 6ZM6 20.5h12",
   bolt:"M14 2 4 14h7l-1 8 10-12h-7l1-8Z",
   menu:"M3 6h18M3 12h18M3 18h18",
   plus:"M5 12h14M12 5v14",
@@ -28,43 +27,32 @@ const paths = {
 function icon(name: keyof typeof paths) {
   return `<svg class="icon ${name}" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 }
-const brand = `<a href="#home" class="brand" aria-label="PN-CAM"><svg width="35" height="38" viewBox="0 0 32 36" aria-hidden="true">
-  <path fill="#245cff" d="M16 0 31 6V16Q30 28 16 36 2 28 1 16V6Z"/><path fill="white" d="M6 22 15 8 26 22H21L15 15 11 22Z"/></svg>PN-CAM</a>`;
+const brand = `<a href="#home" class="brand" aria-label="PN-CAM">${brandIcon}PN-CAM</a>`;
 const navLinks = `<a href="#home">${label("Home","ទំព័រដើម")}</a>
   <a href="#plan">${label("Plans","គម្រោង")}</a>
   <a href="#setup">${label("How it works","របៀបប្រើ")}</a>
   <a href="#faq">${label("FAQ","សំណួរញឹកញាប់")}</a>`;
 const gb = TRIAL.bytes / 1e9;
 const durations = {"14d":"១៤ ថ្ងៃ", "1m":"១ ខែ", "3m":"៣ ខែ"};
-const planIcons = {trial:aqua,"14d":bolt,"1m":violet,"3m":crystal};
+const planIcons = {trial:"gift","14d":"clock","1m":"calendar","3m":"crown"} as const;
 function pricing(portal: string) {
   return [{...TRIAL,cents:0}, ...PLANS].map(plan => {
     const trial=plan.id==="trial", best=plan.id==="3m";
     const title=label(plan.label, plan.id==="trial"?"ឥតគិតថ្លៃ":durations[plan.id]);
     const data=trial?label(`${gb} GB of data`,`ទិន្នន័យ ${gb} GB`):label("Unlimited data","ទិន្នន័យគ្មានកំណត់");
-    const time=label(`${plan.days} days of access`,`ប្រើបាន ${plan.days} ថ្ងៃ`);
+    const time=label(`Valid for ${plan.days} days`,`ប្រើបាន ${plan.days} ថ្ងៃ`);
     return `<article class="tier${best?" featured":""}">
       ${best?`<div class="ribbon">${label("Best value","ចំណេញបំផុត")}</div>`:""}
-      <h3 id="title-${plan.id}"><img alt="" width="70" height="70" src="${planIcons[plan.id]}">${title}</h3>
+      <h3 id="title-${plan.id}">${icon(planIcons[plan.id])}${title}</h3>
       <div class="price">$${trial?"0":(plan.cents/100).toFixed(2)} <small>USD</small></div>
       <ul><li>${icon("check")}${time}</li><li>${icon("check")}${data}</li>
-      <li>${icon("check")}${trial?label("1 IP at a time","IP មួយក្នុងពេលតែមួយ"):label("One-time payment","ទូទាត់តែម្តង")}</li></ul>
+      <li>${icon("check")}${trial?label("1 IP at a time","IP មួយក្នុងពេលតែមួយ"):label("Pay once","ទូទាត់តែម្តង")}</li></ul>
       <a href="${portal}?plan=${plan.id}" class="button ${best?"primary":"secondary"}" aria-labelledby="action-${plan.id} title-${plan.id}">
         <span id="action-${plan.id}">${trial?label("Start free trial","សាកល្បងឥតគិតថ្លៃ"):label("Choose plan","ជ្រើសគម្រោង")}</span>${icon("arrow")}
       </a>
     </article>`;
   }).join("");
 }
-const artwork = `<div class="stage" aria-hidden="true"><div class="scene">
-  <div class="halo"></div><div class="shadow"></div>
-  <div class="orbit orbit-a"><b></b></div><div class="orbit orbit-b"><b></b></div>
-  <img class="cloud-back" src="${cloud}" alt="">
-  <img class="shield" src="${shield}" alt="" fetchpriority="high">
-  <div class="orbit orbit-front"></div>
-  <img class="cloud-front" src="${cloud}" alt="">
-  <b class="bead"></b><i class="spark one"></i><i class="spark two"></i><i class="spark three"></i>
-</div></div>`;
-
 const setup = [
   ["plane","Sign in with Telegram","ចូលតាម Telegram",
     "Use your Telegram account to open your personal PN-CAM dashboard.",
@@ -115,15 +103,16 @@ export function landingPage(origin?: string, head=false) {
 <meta name="description" content="Explore PN-CAM VPN for your phone or computer. Compare plans, try ${gb} GB free for ${TRIAL.days} days and connect with a VLESS app.">
 <style nonce="${nonce}">${horizonStyles}${pageStyles}</style></head>
 <body id="home">
+${globe("")}
 <header><div class="wrap top">
   ${brand}
   <nav id="nav">${navLinks}</nav>
-  <div class="tools"><button id="language" aria-label="Switch language" type="button">${icon("globe")}<span lang="km">ខ្មែរ</span></button>
+  <div class="tools">${motionToggle}<button id="language" aria-label="Switch language" type="button">${icon("globe")}<span lang="km">ខ្មែរ</span></button>
     <a class="button primary login" href="${portal}">${icon("plane")}${label("Sign in","ចូលគណនី")}</a>
     <button id="menu" aria-label="Menu" aria-expanded="false" aria-controls="nav" type="button">${icon("menu")}</button>
   </div>
 </div></header>
-<main><div class="sky"><section class="wrap hero">
+<main><section class="wrap hero">
   <div class="intro">
     <a class="built" href="#provider"><svg viewBox="0 0 40 22" aria-hidden="true"><path fill="#f6821f" d="M1 20q-1-6 5-7a5 5 0 0 1 7-5 10 10 0 0 1 19 4l-3 7H1"/><path fill="#ffaf46" d="M30 20l3-8q7 0 7 8Z"/><path d="M8 16h18q4 0 6-4" fill="none" stroke="white" stroke-width="1.2"/></svg>${label("Built on Cloudflare","ដំណើរការលើ Cloudflare")}</a>
     <h1>${label("Your everyday","សេវា VPN")}<br><em>${label("VPN, simplified.","ងាយស្រួលប្រើ")}</em></h1>
@@ -132,10 +121,8 @@ export function landingPage(origin?: string, head=false) {
     <a class="button secondary" href="#plan">${label("View plans","មើលគម្រោង")}${icon("down")}</a></div>
     <div class="note">${icon("check")}${label("No credit card required","មិនតម្រូវឱ្យមានកាតឥណទាន")}</div>
   </div>
-  ${artwork}
-</section></div>
+</section>
 <section id="plan" class="section" aria-labelledby="plans-heading">
-  ${horizon}
   <div class="wrap">
   <h2 id="plans-heading">${label("Choose your VPN plan","ជ្រើសរើសគម្រោង VPN")}</h2>
   <p>${label("Start free or go unlimited. Pay once, with no auto-renewal.","សាកល្បងឥតគិតថ្លៃ ឬបង់ប្រាក់តែម្ដង ដោយគ្មានការបន្តស្វ័យប្រវត្តិ។")}</p>
@@ -143,7 +130,7 @@ export function landingPage(origin?: string, head=false) {
   <a class="guide-link" href="#setup">${label("How to get connected","របៀបភ្ជាប់ VPN")}${icon("down")}</a>
   </div>
 </section>
-<section id="setup" class="tint section">
+<section id="setup" class="section">
   <div class="wrap"><h2>${label("How it works","របៀបប្រើប្រាស់")}</h2>
   <ol>${setup.map(([key,en,km,detail,translation])=>`<li><div class="symbol">${icon(key)}</div>
   <h3>${label(en,km)}</h3><p>${label(detail,translation)}</p></li>`).join("")}</ol>
@@ -162,6 +149,6 @@ export function landingPage(origin?: string, head=false) {
     "Cache-Control":"public, max-age=0, must-revalidate",
     "X-Content-Type-Options":"nosniff",
     "Referrer-Policy":"no-referrer",
-    "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+    "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; img-src data:; font-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
   }});
 }

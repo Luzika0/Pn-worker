@@ -13,7 +13,6 @@ it("serves a bilingual public landing page with the same offers as checkout",asy
   expect(response.headers.get("Content-Type")).toMatch(/^text\/html/);
   const html=await response.text();
   expect(html).toContain("Built on Cloudflare");
-  expect(html).toContain("<canvas>");
   expect(html).toContain("Pause animation");
   expect(html).toContain("prefers-reduced-motion");
   expect(html).toContain("គម្រោង");
@@ -24,7 +23,14 @@ it("serves a bilingual public landing page with the same offers as checkout",asy
     expect(html).toContain('id="'+section+'"');
     expect(html).toContain('href="#'+section+'"');
   }
-  expect(html).toContain("data:image/webp;base64,");
+  expect(html.match(/class="horizon"/g)).toHaveLength(1);
+  expect(html.match(/<canvas>/g)).toHaveLength(1);
+  expect(html).not.toContain("data:image/webp");
+  expect(html.match(/<h3 id="title-[^"]+"><svg/g)).toHaveLength(4);
+  expect(html).toContain("font-family:Manrope");
+  expect(html).toContain("Noto Sans Khmer");
+  expect(html.match(/data:font\/woff2;base64,/g)).toHaveLength(2);
+  expect(response.headers.get("Content-Security-Policy")).toContain("font-src data:");
   expect(html).toContain(`${TRIAL.bytes/1e9} GB free for ${TRIAL.days} days`);
   for(const plan of PLANS){
     expect(html).toContain(plan.label);
