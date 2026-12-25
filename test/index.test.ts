@@ -14,7 +14,13 @@ it("serves a bilingual public landing page with the same offers as checkout",asy
   const html=await response.text();
   expect(html).toContain("Built on Cloudflare");
   expect(html).toContain("គម្រោង");
-  expect(html).toContain('id="plans"');
+  expect(html).toContain('id="plan"');
+  expect(html).toContain('href="#plan"');
+  expect(html).not.toContain('href="#plans"');
+  for(const section of ["home","setup","faq"]){
+    expect(html).toContain('id="'+section+'"');
+    expect(html).toContain('href="#'+section+'"');
+  }
   expect(html).toContain("data:image/webp;base64,");
   expect(html).toContain(`${TRIAL.bytes/1e9} GB free for ${TRIAL.days} days`);
   for(const plan of PLANS){

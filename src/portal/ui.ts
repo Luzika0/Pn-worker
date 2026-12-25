@@ -83,7 +83,7 @@ export function customerPage(){
 <div class="intro"><h1 data-km="សូមស្វាគមន៍មកកាន់ PN-CAM">Welcome to PN-CAM</h1>
 <p data-km="ចូលដើម្បីសាកល្បង VPN ឥតគិតថ្លៃ ភ្ជាប់ឧបករណ៍ ឬបន្តគម្រោងរបស់អ្នក។">Sign in to start a free trial, connect your device or renew your VPN plan.</p>
 <a class="btn" href="/api/portal/login/telegram"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="white" d="M2 11 22 3 18 21 11 16 17 9 8 14Z"/></svg><span data-km="ចូលតាម Telegram">Continue with Telegram</span></a>
-<small data-km="ប្រើគណនី Telegram ដដែលរាល់ពេល។">Use the same Telegram account each time.</small><small><a href="/#plans" data-km="មើលគម្រោងទាំងអស់">View all plans</a></small></div></section>
+<small data-km="ប្រើគណនី Telegram ដដែលរាល់ពេល។">Use the same Telegram account each time.</small><small><a href="/#plan" data-km="មើលគម្រោងទាំងអស់">View all plans</a></small></div></section>
 <section id="member" hidden><div class="row spread"><h1 id="greeting"></h1><button class="soft" id="refresh" data-km="ផ្ទុកឡើងវិញ">Refresh</button></div>
 <div id="overview"><div class="pass">${landscape}<div><span id="status" class="pill"></span></div>
 <div><h2 id="currentPlan"></h2><p id="expiry"></p></div><div id="usage" hidden></div></div>

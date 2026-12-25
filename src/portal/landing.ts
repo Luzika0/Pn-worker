@@ -3,6 +3,11 @@ import { TRIAL } from "./subscriptions";
 import { randomHex } from "./crypto";
 import shield from "./art/shield.webp?inline";
 import cloud from "./art/cloud.webp?inline";
+import aqua from "./art/aqua.webp?inline";
+import bolt from "./art/bolt.webp?inline";
+import violet from "./art/violet.webp?inline";
+import crystal from "./art/crystal.webp?inline";
+import { horizon } from "./horizon";
 import { pageStyles, pageScript } from "./landing-style";
 
 // All copy comes from the site and plan definitions. No account data or session is needed.
@@ -15,10 +20,7 @@ const paths = {
   globe: "M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20",
   check: "m5 12 4 4L19 6",
   plane: "M21.7 3 2 11l6.4 2.1L17 7l-6.3 7.4 7.6 5.5L21.7 3Z",
-  cloud: "M6 18h12a4.5 4.5 0 0 0 .5-9A7 7 0 0 0 5 10a4.1 4.1 0 0 0 1 8Z",
   bolt:"M14 2 4 14h7l-1 8 10-12h-7l1-8Z",
-  star:"m12 2 3 6 7 1-5 5 1.3 7-6.3-3.2L5.7 21 7 14 2 9l7-1Z",
-  gem:"M2 9l5-6h10l5 6-10 12L2 9Zm0 0h20M12 21 8 9l4-6 4 6-4 12",
   menu:"M3 6h18M3 12h18M3 18h18",
   plus:"M5 12h14M12 5v14",
   profile:"M6 21H5a2 2 0 0 1-2-2v-3m0-8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3M8 12l3 3 5-6"
@@ -26,29 +28,30 @@ const paths = {
 function icon(name: keyof typeof paths) {
   return `<svg class="icon ${name}" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 }
-const brand = `<a href="/" class="brand" aria-label="PN-CAM"><svg width="35" height="38" viewBox="0 0 32 36" aria-hidden="true">
+const brand = `<a href="#home" class="brand" aria-label="PN-CAM"><svg width="35" height="38" viewBox="0 0 32 36" aria-hidden="true">
   <path fill="#245cff" d="M16 0 31 6V16Q30 28 16 36 2 28 1 16V6Z"/><path fill="white" d="M6 22 15 8 26 22H21L15 15 11 22Z"/></svg>PN-CAM</a>`;
 const navLinks = `<a href="#home">${label("Home","ទំព័រដើម")}</a>
-  <a href="#plans">${label("Plans","គម្រោង")}</a>
+  <a href="#plan">${label("Plans","គម្រោង")}</a>
   <a href="#setup">${label("How it works","របៀបប្រើ")}</a>
   <a href="#faq">${label("FAQ","សំណួរញឹកញាប់")}</a>`;
 const gb = TRIAL.bytes / 1e9;
 const durations = {"14d":"១៤ ថ្ងៃ", "1m":"១ ខែ", "3m":"៣ ខែ"};
-const planIcons = {"14d":"bolt","1m":"star","3m":"gem"} as const;
+const planIcons = {trial:aqua,"14d":bolt,"1m":violet,"3m":crystal};
 function pricing(portal: string) {
   return [{...TRIAL,cents:0}, ...PLANS].map(plan => {
     const trial=plan.id==="trial", best=plan.id==="3m";
-    const title=label(plan.label, plan.id==="trial"?"សាកល្បងឥតគិតថ្លៃ":durations[plan.id]);
-    const symbol=plan.id==="trial"?"cloud":planIcons[plan.id];
+    const title=label(plan.label, plan.id==="trial"?"ឥតគិតថ្លៃ":durations[plan.id]);
     const data=trial?label(`${gb} GB of data`,`ទិន្នន័យ ${gb} GB`):label("Unlimited data","ទិន្នន័យគ្មានកំណត់");
     const time=label(`${plan.days} days of access`,`ប្រើបាន ${plan.days} ថ្ងៃ`);
-    return `<article class="tier ${best?"featured":""}">
+    return `<article class="tier${best?" featured":""}">
       ${best?`<div class="ribbon">${label("Best value","ចំណេញបំផុត")}</div>`:""}
-      <h3><i>${icon(symbol)}</i>${title}</h3>
+      <h3 id="title-${plan.id}"><img alt="" width="70" height="70" src="${planIcons[plan.id]}">${title}</h3>
       <div class="price">$${trial?"0":(plan.cents/100).toFixed(2)} <small>USD</small></div>
       <ul><li>${icon("check")}${time}</li><li>${icon("check")}${data}</li>
-      <li>${icon("check")}${trial?label("1 public IP at a time","IP សាធារណៈមួយក្នុងពេលតែមួយ"):label("One-time payment","ទូទាត់តែម្តង")}</li></ul>
-      <a href="${portal}?plan=${plan.id}" class="button ${best?"primary":"secondary"}">${trial?label("Start free trial","ចាប់ផ្តើមសាកល្បង"):label("Choose plan","ជ្រើសរើសគម្រោង")}${icon("arrow")}</a>
+      <li>${icon("check")}${trial?label("1 IP at a time","IP មួយក្នុងពេលតែមួយ"):label("One-time payment","ទូទាត់តែម្តង")}</li></ul>
+      <a href="${portal}?plan=${plan.id}" class="button ${best?"primary":"secondary"}" aria-labelledby="action-${plan.id} title-${plan.id}">
+        <span id="action-${plan.id}">${trial?label("Start free trial","សាកល្បងឥតគិតថ្លៃ"):label("Choose plan","ជ្រើសគម្រោង")}</span>${icon("arrow")}
+      </a>
     </article>`;
   }).join("");
 }
@@ -112,7 +115,6 @@ export function landingPage(origin?: string, head=false) {
 <meta name="description" content="Explore PN-CAM VPN for your phone or computer. Compare plans, try ${gb} GB free for ${TRIAL.days} days and connect with a VLESS app.">
 <style nonce="${nonce}">${pageStyles}</style></head>
 <body id="home">
-<div class="sky">
 <header><div class="wrap top">
   ${brand}
   <nav id="nav">${navLinks}</nav>
@@ -121,21 +123,25 @@ export function landingPage(origin?: string, head=false) {
     <button id="menu" aria-label="Menu" aria-expanded="false" aria-controls="nav" type="button">${icon("menu")}</button>
   </div>
 </div></header>
-<main class="wrap hero">
+<main><div class="sky"><section class="wrap hero">
   <div class="intro">
     <a class="built" href="#provider"><svg viewBox="0 0 40 22" aria-hidden="true"><path fill="#f6821f" d="M1 20q-1-6 5-7a5 5 0 0 1 7-5 10 10 0 0 1 19 4l-3 7H1"/><path fill="#ffaf46" d="M30 20l3-8q7 0 7 8Z"/><path d="M8 16h18q4 0 6-4" fill="none" stroke="white" stroke-width="1.2"/></svg>${label("Built on Cloudflare","ដំណើរការលើ Cloudflare")}</a>
     <h1>${label("Your everyday","សេវា VPN")}<br><em>${label("VPN, simplified.","ងាយស្រួលប្រើ")}</em></h1>
     <p>${label(`Browse, stream and make calls with PN‑CAM VPN on your phone or computer. Try ${gb} GB free for ${TRIAL.days} days.`,`រុករកវេប មើលវីដេអូ និងហៅទូរសព្ទជាមួយ PN-CAM VPN លើទូរសព្ទ ឬកុំព្យូទ័រ។ សាកល្បងឥតគិតថ្លៃ ${gb} GB រយៈពេល ${TRIAL.days} ថ្ងៃ។`)}</p>
     <div class="actions"><a class="button primary" href="${portal}?plan=trial">${label("Start free trial","សាកល្បងឥតគិតថ្លៃ")}${icon("arrow")}</a>
-    <a class="button secondary" href="#plans">${label("View plans","មើលគម្រោង")}${icon("down")}</a></div>
+    <a class="button secondary" href="#plan">${label("View plans","មើលគម្រោង")}${icon("down")}</a></div>
     <div class="note">${icon("check")}${label("No credit card required","មិនតម្រូវឱ្យមានកាតឥណទាន")}</div>
   </div>
   ${artwork}
-</main></div>
-<section id="plans" class="wrap section">
-  <h2>${label("Choose your plan","ជ្រើសរើសគម្រោងរបស់អ្នក")}</h2>
-  <p>${label("Start free or get unlimited data with any paid plan.","ចាប់ផ្តើមឥតគិតថ្លៃ ឬប្រើទិន្នន័យគ្មានកំណត់ជាមួយគ្រប់គម្រោងបង់ប្រាក់។")}</p>
+</section></div>
+<section id="plan" class="section" aria-labelledby="plans-heading">
+  ${horizon}
+  <div class="wrap">
+  <h2 id="plans-heading">${label("Choose your VPN plan","ជ្រើសរើសគម្រោង VPN")}</h2>
+  <p>${label("Start free or go unlimited. Pay once, with no auto-renewal.","សាកល្បងឥតគិតថ្លៃ ឬបង់ប្រាក់តែម្ដង ដោយគ្មានការបន្តស្វ័យប្រវត្តិ។")}</p>
   <div class="tiers">${pricing(portal)}</div>
+  <a class="guide-link" href="#setup">${label("How to get connected","របៀបភ្ជាប់ VPN")}${icon("down")}</a>
+  </div>
 </section>
 <section id="setup" class="tint section">
   <div class="wrap"><h2>${label("How it works","របៀបប្រើប្រាស់")}</h2>
@@ -147,7 +153,8 @@ export function landingPage(origin?: string, head=false) {
   <h2>${label("Frequently asked questions","សំណួរដែលសួរញឹកញាប់")}</h2>
   ${questions.map(([en,km,answer,translation],i)=>`<details${i===0?' id="provider" open':""}><summary>${label(en,km)}${icon("plus")}</summary><p>${label(answer,translation)}</p></details>`).join("")}
 </section>
-<footer><div class="wrap">${brand}<a href="#plans">${label("Plans","គម្រោង")}</a><a href="#faq">${label("FAQ","សំណួរញឹកញាប់")}</a>
+</main>
+<footer><div class="wrap">${brand}<a href="#plan">${label("Plans","គម្រោង")}</a><a href="#faq">${label("FAQ","សំណួរញឹកញាប់")}</a>
   <a href="${portal}">${label("My account","គណនីរបស់ខ្ញុំ")}</a></div></footer>
 <script nonce="${nonce}">${pageScript}</script></body></html>`;
   return new Response(html,{headers:{
