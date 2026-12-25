@@ -37,7 +37,7 @@ export default defineConfig({
       PROVISION_TOKEN:bindings.secret(),
       CONTAINER_ORIGIN:bindings.text(""),
       CONTAINER_ADMIN_PASSWORD:bindings.secret(),
-      KHPAY_MODE:bindings.text("disabled"),
+      KHPAY_MODE: bindings.text("live"),
       KHPAY_WEBHOOK_SECRET:bindings.secret(),
       KHPAY_API_KEY:bindings.secret(),
     },
