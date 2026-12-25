@@ -1,32 +1,14 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { PLANS,vlessLink } from "../src/portal/plans";
-import { approvedPayment,checkPayment,purchaseForm,requestTime } from "../src/portal/payway";
 import { hasRole } from "../src/portal/http";
 import { exchangeTelegram,telegramAuthUrl,verifyTelegramIdToken } from "../src/portal/telegram";
 import { b64url } from "../src/portal/crypto";
 import { ContainerApi,accountPatch } from "../src/portal/container";
-const id="0123456789abcdefabcd",uuid="00000000-0000-4000-8000-000000000001";
+const uuid="00000000-0000-4000-8000-000000000001";
 describe("portal roles and plans",()=>{
   it("only admin sessions can use admin role",()=>{expect(hasRole(null,"admin")).toBe(false);expect(hasRole({role:"user",subject:"1"},"admin")).toBe(false);expect(hasRole({role:"admin",subject:"administrator"},"admin")).toBe(true);expect(hasRole({role:"admin",subject:"administrator"},"user")).toBe(false)});
   it("uses the requested plans and VLESS address with correct Host and SNI",()=>{expect(PLANS.map(p=>[p.days,p.cents])).toEqual([[14,89],[30,149],[90,399]]);const url=new URL(vlessLink(uuid,"worker.kh-host.site"));expect(url.hostname).toBe("104.18.36.89");expect(url.port).toBe("443");expect(url.searchParams.get("host")).toBe("worker.kh-host.site");expect(url.searchParams.get("sni")).toBe("worker.kh-host.site");expect(url.searchParams.get("path")).toBe("/ws");});
   it("whitelists admin account settings",()=>{expect(accountPatch({enabled:false,deviceLimit:2,role:"admin",uuid:"fake"})).toEqual({enabled:false,deviceLimit:2});expect(()=>accountPatch({deviceLimit:0})).toThrow();});
-});
-describe("PayWay sandbox",()=>{
-  const valid={status:{code:"00",tran_id:id},data:{payment_status_code:0,payment_status:"APPROVED",payment_currency:"USD",original_amount:0.89,total_amount:"0.89",payment_amount:0.89,refund_amount:0,discount_amount:0}};
-  it("checks a sandbox payment in the Worker without following redirects",async()=>{
-    const check:typeof fetch=async(input,init)=>{
-      const req=new Request(input,init);
-      expect(req.redirect).toBe("manual");
-      expect(req.method).toBe("POST");
-      expect(new URL(req.url).origin).toBe("https://checkout-sandbox.payway.com.kh");
-      return Response.json(valid);
-    };
-    expect(await checkPayment("merchant","test-key",id,89,check)).toBe(true);
-    await expect(checkPayment("merchant","test-key",id,89,async()=>Response.redirect("https://example.org/",307)))
-      .rejects.toThrow("PayWay verification unavailable");
-  });
-  it("verifies approval, exact price, currency and transaction ID",()=>{expect(approvedPayment(valid,id,89)).toBe(true);for(const patch of [{payment_currency:"KHR"},{payment_amount:0.01},{refund_amount:0.01},{payment_status:"PENDING"},{payment_status_code:1}])expect(approvedPayment({...valid,data:{...valid.data,...patch}},id,89)).toBe(false);expect(approvedPayment(valid,"another",89)).toBe(false);expect(approvedPayment(valid,id,149)).toBe(false);});
-  it("creates a signed checkout using only server plan prices",async()=>{const p=await purchaseForm("merchant","test-key",id,PLANS[0],"https://worker.kh-host.site","a".repeat(48),new Date("2026-12-24T02:00:00Z"));expect(p.action).toContain("checkout-sandbox.payway.com.kh");expect(p.fields.amount).toBe("0.89");expect(p.fields.currency).toBe("USD");expect(p.fields.hash.length).toBe(88);expect(p.fields.req_time).toBe("20261224020000");expect(requestTime(new Date("2026-01-02T03:04:05Z"))).toBe("20260102030405");});
 });
 describe("Telegram OIDC",()=>{
   it("distinguishes unsuccessful HTTP 200 responses without logging private data",async()=>{
@@ -104,15 +86,10 @@ it("blocks cross-origin administrator mutations",async()=>{
   expect(r.status).toBe(403);
 });
 
-it("separates sandbox and live PayWay checkout destinations",async()=>{
-  const p=await purchaseForm("merchant","secret",id,PLANS[0],"https://worker.kh-host.site","a".repeat(48),new Date("2026-12-24T02:00:00Z"),"live");
-  expect(p.action).toBe("https://checkout.payway.com.kh/api/payment-gateway/v1/payments/purchase");
-  expect(p.fields.amount).toBe("0.89");
-});
 it("does not open live checkout or claim a trial before gateway readiness",async()=>{
   const {handlePortal}=await import("../src/portal/http");
   const fakeDb={prepare(sql:string){expect(sql).toContain("portal_sessions");return {bind(){return {async first(){return {role:"user",subject:"42"}}}}}}} as unknown as D1Database;
-  const env={PORTAL_DB:fakeDb,PORTAL_ORIGIN:"https://worker.kh-host.site",PAYWAY_MODE:"live",PAYWAY_MERCHANT_ID:"merchant",PAYWAY_API_KEY:"secret",PROVISION_ORIGIN:"https://authority.example",PROVISION_TOKEN:"a".repeat(32)};
+  const env={PORTAL_DB:fakeDb,PORTAL_ORIGIN:"https://worker.kh-host.site",KHPAY_MODE:"live",KHPAY_WEBHOOK_SECRET:"webhook",KHPAY_API_KEY:"secret",PROVISION_ORIGIN:"https://authority.example",PROVISION_TOKEN:"a".repeat(32)};
   const plans=await handlePortal(new Request("https://worker.kh-host.site/api/portal/plans"),env);
   expect((await plans.json() as {paymentsEnabled:boolean}).paymentsEnabled).toBe(false);
   const r=await handlePortal(new Request("https://worker.kh-host.site/api/portal/trial",{method:"POST",headers:{Origin:"https://worker.kh-host.site",Cookie:"__Host-pn_session="+"a".repeat(64)}}),env);

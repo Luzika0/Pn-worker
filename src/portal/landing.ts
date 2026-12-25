@@ -75,8 +75,8 @@ const questions = [
     `Get ${gb} GB for ${TRIAL.days} days with one public IP at a time. Disconnect before switching networks. You can claim another trial ${TRIAL.cooldownDays} days after it expires if your account is eligible.`,
     `ទទួលបាន ${gb} GB សម្រាប់ ${TRIAL.days} ថ្ងៃ ដោយប្រើ IP សាធារណៈមួយក្នុងពេលតែមួយ។ សូមផ្ដាច់មុនប្ដូរបណ្ដាញ។ បើមានសិទ្ធិ អ្នកអាចសាកល្បងម្ដងទៀតក្រោយផុតកំណត់ ${TRIAL.cooldownDays} ថ្ងៃ។`],
   ["When will I be charged?","តើខ្ញុំត្រូវបង់ប្រាក់នៅពេលណា?",
-    "Viewing plans and signing in are free. A paid plan requires a separate checkout with ABA PayWay when available. You can check payment status in your dashboard.",
-    "ការមើលគម្រោង និងការចូលគណនីមិនគិតថ្លៃទេ។ គម្រោងបង់ប្រាក់ត្រូវការការទូទាត់តាម ABA PayWay នៅពេលអាចប្រើបាន។ អ្នកអាចពិនិត្យស្ថានភាពទូទាត់ក្នុងផ្ទាំងគណនី។"],
+    "Viewing plans and signing in are free. A paid plan requires a separate checkout with KHPAY (ABA KHQR) when available. You can check payment status in your dashboard.",
+    "ការមើលគម្រោង និងការចូលគណនីមិនគិតថ្លៃទេ។ គម្រោងបង់ប្រាក់ត្រូវការការទូទាត់តាម KHPAY (ABA KHQR) នៅពេលអាចប្រើបាន។ អ្នកអាចពិនិត្យស្ថានភាពទូទាត់ក្នុងផ្ទាំងគណនី។"],
   ["What should I keep private?","តើខ្ញុំត្រូវរក្សាអ្វីជាសម្ងាត់?",
     "Your VPN link and QR code give access to your plan. Only import them on devices you trust. PN-CAM uses your public IP and traffic totals to enforce plan limits.",
     "តំណ VPN និងកូដ QR ផ្តល់សិទ្ធិប្រើគម្រោងរបស់អ្នក។ នាំចូលតែលើឧបករណ៍ដែលអ្នកទុកចិត្ត។ PN-CAM ប្រើ IP សាធារណៈ និងបរិមាណទិន្នន័យ ដើម្បីគ្រប់គ្រងកម្រិតប្រើប្រាស់។"]

@@ -1,15 +1,15 @@
 # Portal rollout and hybrid routing
 
 ## Option selected
-The earlier client-side two-outbound model is superseded for this portal design by a single VLESS profile. The Worker must inspect the VLESS command prior to any outbound connection, send TCP to a Worker TCP socket and forward UDP's original binary frames to the existing Container. The client's transport is still TLS WebSocket (UDP is encapsulated; it is not native UDP ingress); disable VLESS MUX until supported. Dispatch and leased byte relay are tested as injectable primitives, not yet connected to production sockets.
+Managed mode uses a single VLESS profile. The Worker authenticates the account against D1, routes TCP through Worker sockets and relays UDP over a private Container connection. Turn off client MUX. D1 holds the subscription state for managed accounts.
 
 The existing Cloudflare Container Worker (cloudlfare-container/src/index.ts) owns its Durable Object account state and exposes /api/login, /api/accounts, /api/accounts/{uuid}, /api/logout. The VPS Go admin database is a separate deployment and must not be assumed to have the same accounts. Choose **one** authoritative VPN account backend. The optional current portal adapter is specifically for the referenced Cloudflare Container admin API. It uses a separate trusted server-side administrator credential only on fixed API paths and releases each upstream token; no browser receives it. Portal role checking occurs before these requests.
 
 ## Deployment gates
-1. Implement shared session admission, revocation and reservations at the chosen VPN authority. Existing Go lease contract is documented in admission.md, but the Cloudflare Container's Durable Object needs its own equivalent if that is authoritative. Existing admin GET is not admission.
-2. Add a trusted Container relay ingress that authenticates the calling Worker, verifies the original UUID and receives authenticated original visitor IP metadata. The current public /ws handler overwrites X-PNCAM-Client-IP with CF-Connecting-IP; do not spoof that header or bypass IP policy with ordinary Worker-to-Worker fetch. Test that original IP, device/concurrency and shared quota policy are preserved, especially with concurrent TCP and UDP. Direct TCP DNS resolution must pin verified public addresses and handle Cloudflare blocked egress; safe TCP failure after bytes have been forwarded must never silently retry.
-3. Complete bounded WebSocket frame buffering including fragmented headers and optional early data, actual TCP/Container socket lifecycle, deadlines and budget renewal. Test real clients. Enable the single production link only after /ready truly reports a working authorized route.
-4. Finish the provisioning authority endpoint described in [subscriptions.md](subscriptions.md). The new portal commits verified live settlement and its stable-UUID entitlement atomically, with monotonic revisions and retry reconciliation. The existing Container admin API cannot safely perform that absolute-expiry operation, so do not emulate it with restartValidity. Live checkout remains disabled until the real hybrid gateway and configured provisioning authority are ready. Sandbox payments cannot grant real service.
+1. Apply the portal schema, keep the existing D1 binding and verify the managed gateway with an active test user. Check both TCP and UDP before accepting payments.
+2. Test shared IP limits, concurrent connections, lease renewal and disconnects. Keep destination checks enabled.
+3. Check Telegram sign-in, trial eligibility, account expiry and VPN access at the intended portal origin.
+4. Follow the [KHPAY setup](../README.md#enable-khpay-for-aba-qr). The managed gateway reads entitlements from D1 without needing an external account provisioning service.
 
 ## Configure staging
 
@@ -17,13 +17,11 @@ The existing Cloudflare Container Worker (cloudlfare-container/src/index.ts) own
 - Set PORTAL_ORIGIN to your actual HTTPS Worker custom domain. The default is https://worker.kh-host.site. Do not attach this custom domain until you control it and have tested it.
 - Configure PORTAL_ADMIN_USERNAME and PORTAL_ADMIN_PASSWORD as Cloudflare secrets. Use one unique strong password (minimum 12 chars); the only admin is the env-backed identity, all Telegram logins have user role. For local testing use .dev.vars and the example. Never send secrets over chat or commit them.
 - Telegram: in BotFather enable Web Login, register https://worker.kh-host.site and exact redirect URL https://worker.kh-host.site/api/portal/login/telegram/callback; store TELEGRAM_CLIENT_ID and TELEGRAM_CLIENT_SECRET in Cloudflare secrets. The implementation uses PKCE, one-time DB state + browser cookie and RS256 verification against Telegram JWKS.
-- Set CONTAINER_ORIGIN to the **existing Cloudflare Container Worker HTTPS origin** (not the raw client IP or this same Worker). Store its administrator password as CONTAINER_ADMIN_PASSWORD in Cloudflare secrets. Admin routes can create, update, enable, disable and delete existing VPN accounts; these operations affect the real upstream once configured. Use a staging Container first and confirm account state. Manual linkage is reserved for legacy accounts; new self-service users receive generated UUIDs automatically after eligible trial claim or verified live payment. Users cannot edit UUIDs or limits.
-- Keep PAYWAY_MODE=disabled until sandbox merchant credentials are ready. Use PAYWAY_MODE=sandbox with PAYWAY_MERCHANT_ID and PAYWAY_API_KEY secrets from PayWay sandbox, whitelist the callback domain with ABA. Signed checkout fields contain only the fixed plan price, one sandbox transaction ID, and a per-order callback token. The token is visible to that buyer and cannot authorize any payment; callback and member check always query the official check-transaction API for that order and compare amount/currency/status. Repeated callbacks do not extend an entitlement twice. A sandbox payment never creates a live VPN account. The new checkout table is additive; old sandbox rows are retained as history and are not promoted to live. Secret PayWay key is never sent to the browser.
+- The separate Container admin API is optional for legacy accounts. Use its HTTPS origin for CONTAINER_ORIGIN and store CONTAINER_ADMIN_PASSWORD as a secret. Managed subscribers receive a UUID automatically after an eligible trial claim or a verified paid purchase.
+- Leave KHPAY_MODE disabled for staging. Use simulated checkout tests and the read-only admin connection check. Keep KHPAY_API_KEY and KHPAY_WEBHOOK_SECRET server-side. Only enable live payments after confirming the merchant, callback URL and signing secret.
 
 ## Sources
 - Cloudflare Worker TCP sockets: https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/
 - Telegram OAuth: https://core.telegram.org/bots/telegram-login
-- PayWay Purchase: https://developer.payway.com.kh/ecommerce-checkout/purchase
-- PayWay Check Transaction: https://developer.payway.com.kh/ecommerce-checkout/check-transaction
+- KHPAY QR API and signed webhooks https://khpay.site/api-documentation
 - D1 setup: https://developers.cloudflare.com/d1/get-started/
-

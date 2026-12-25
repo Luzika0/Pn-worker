@@ -4,13 +4,14 @@ import { exchangeTelegram, telegramAuthUrl } from "./telegram";
 import { PLANS, getPlan, UUID, vlessLink } from "./plans";
 import { ContainerApi } from "./container";
 import { accountRoute, HttpError, settings, vpnHosts } from "./accounts";
-import { checkPayment, purchaseForm, type PaymentEnvironment } from "./payway";
+import { configured, createOrder, customerOrder, customerReturn, webhook, reconcilePayments, type CheckoutEnv } from "./checkout";
+import { accountStatus, webhookPath } from "./khpay";
 import { adminPage } from "./admin";
 import { customerPage } from "./ui";
 import { hybridGatewayReady } from "../vless/hybrid";
 import { claimTrial, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
-export interface PortalEnv extends ProvisionEnv {
+export interface PortalEnv extends ProvisionEnv, CheckoutEnv {
   GATEWAY_MODE?:string;
   VPN_CUSTOM_DOMAINS?:string;
   PORTAL_DB?:D1Database;
@@ -21,13 +22,9 @@ export interface PortalEnv extends ProvisionEnv {
   TELEGRAM_CLIENT_SECRET?:string;
   CONTAINER_ORIGIN?:string;
   CONTAINER_ADMIN_PASSWORD?:string;
-  PAYWAY_MODE?:string;
-  PAYWAY_MERCHANT_ID?:string;
-  PAYWAY_API_KEY?:string;
 }
 type Session={role:"admin"|"user";subject:string};
 type Member={telegram_sub:string;display_name:string;vpn_uuid:string|null;plan_id:string|null;created_at:number};
-type Order={id:string;callback_hash:string;telegram_sub:string;plan_id:string;amount_cents:number;state:"pending"|"paid_sandbox"|"paid";environment:PaymentEnvironment;created_at:number;checked_at:number;paid_at:number|null};
 const ADMIN_SESSION="__Host-pn_admin", SESSION="__Host-pn_session", OIDC="__Host-pn_oidc";
 const now=()=>Math.floor(Date.now()/1000);
 const json=(data:unknown,status=200,extra?:HeadersInit)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff",...extra}});
@@ -45,17 +42,23 @@ function backend(env:PortalEnv):ContainerApi{
   if(new URL(env.CONTAINER_ORIGIN).origin===origin(env))throw new HttpError(503,"Container backend must be separate");
   return new ContainerApi({origin:env.CONTAINER_ORIGIN,password:env.CONTAINER_ADMIN_PASSWORD});
 }
-async function readBody(request:Request):Promise<Record<string,unknown>>{
+async function rawBody(request:Request){
   if(!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))throw new HttpError(415,"JSON required");
   const reader=request.body?.getReader();if(!reader)throw new HttpError(400,"Missing body");
   const chunks:Uint8Array[]=[];let length=0;
   try{
     for(;;){const {value,done}=await reader.read();if(done)break;if(!value)continue;length+=value.byteLength;if(length>16384){await reader.cancel();throw new HttpError(413,"Body too large");}chunks.push(value);}
     const data=new Uint8Array(length);let offset=0;for(const x of chunks){data.set(x,offset);offset+=x.length;}
+    return data;
+  }finally{reader.releaseLock();}
+}
+async function readBody(request:Request):Promise<Record<string,unknown>>{
+  const data=await rawBody(request);
+  try{
     const value:unknown=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(data));
     if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("invalid");
     return value as Record<string,unknown>;
-  }catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400,"Invalid JSON");}finally{reader.releaseLock();}
+  }catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400,"Invalid JSON");}
 }
 async function sessionOf(db:D1Database,r:Request,cookie:string):Promise<Session|null>{
   const token=cookieValue(r,cookie);if(!/^[0-9a-f]{64}$/.test(token))return null;
@@ -78,49 +81,18 @@ async function rate(db:D1Database,key:string,limit:number,window:number):Promise
 function liveReady(env:PortalEnv):boolean{
   return hybridGatewayReady(env.GATEWAY_MODE)&&!!env.PORTAL_DB&&!!env.PORTAL_ORIGIN;
 }
-function paymentMode(env:PortalEnv):PaymentEnvironment|null{
-  return (env.PAYWAY_MODE==="sandbox"||env.PAYWAY_MODE==="live")&&!!env.PAYWAY_MERCHANT_ID&&!!env.PAYWAY_API_KEY?env.PAYWAY_MODE:null;
-}
 function paymentEnabled(env:PortalEnv):boolean{
-  const mode=paymentMode(env);return mode==="sandbox"||mode==="live"&&liveReady(env);
-}
-async function checkOrder(db:D1Database,env:PortalEnv,id:string,subject?:string):Promise<{id:string;state:string}>{
-  if(!/^[a-f0-9]{20}$/.test(id))throw new HttpError(404,"Order not found");
-  const order=await db.prepare("SELECT * FROM portal_checkouts WHERE id=?").bind(id).first<Order>();
-  if(!order||(subject!==undefined&&order.telegram_sub!==subject))throw new HttpError(404,"Order not found");
-  if(order.state!=="pending")return {id,state:order.state};
-  if(paymentMode(env)!==order.environment)throw new HttpError(503,"Order payment environment not configured");
-  const t=now();
-  const claimed=await db.prepare("UPDATE portal_checkouts SET checked_at=? WHERE id=? AND state='pending' AND checked_at<=? RETURNING id").bind(t,id,t-15).first<{id:string}>();
-  if(!claimed)return {id,state:"pending"};
-  // The callback is never proof of payment. The verified state transition and
-  // entitlement trigger commit atomically, before the authority network request.
-  if(await checkPayment(env.PAYWAY_MERCHANT_ID!,env.PAYWAY_API_KEY!,id,order.amount_cents,fetch,order.environment)){
-    const state=order.environment==="live"?"paid":"paid_sandbox";
-    await db.prepare("UPDATE portal_checkouts SET state=?,paid_at=? WHERE id=? AND state='pending'").bind(state,t,id).run();
-    if(state==="paid"){
-      const row=await managedFor(db,order.telegram_sub);
-      if(row&&!liveReady(env))await syncManaged(db,env,row,t);
-    }
-    return {id,state};
-  }
-  return {id,state:"pending"};
+  return env.KHPAY_MODE==="live" && configured(env) && liveReady(env);
 }
 export async function reconcilePortal(env:PortalEnv):Promise<void>{
   const db=env.PORTAL_DB;if(!db)return;
-  const t=now(),mode=paymentMode(env);
-  if(mode){
-    // Callback-independent recovery for recent orders. ABA's check endpoint
-    // only covers seven days; older unresolved orders need reconciliation via
-    // the transaction-detail endpoint or merchant support.
-    const orders=await db.prepare("SELECT id FROM portal_checkouts WHERE environment=? AND state='pending' AND created_at>=? AND checked_at<=? ORDER BY checked_at LIMIT 10").bind(mode,t-7*86400,t-60).all<{id:string}>();
-    await Promise.allSettled(orders.results.map(order=>checkOrder(db,env,order.id)));
-  }
+  const t=now();
   if(liveReady(env))await db.batch([
     db.prepare("DELETE FROM vpn_leases WHERE deadline<unixepoch()-300"),
     db.prepare("UPDATE vpn_meter SET ip='' WHERE NOT EXISTS (SELECT 1 FROM vpn_leases WHERE vpn_leases.uuid=vpn_meter.uuid AND spent IS NULL AND deadline>unixepoch())"),
   ]);
   else await reconcileManaged(db,env,t);
+  await reconcilePayments(db,env);
 }
 async function profile(db:D1Database,env:PortalEnv,s:Session){
   const member=await db.prepare("SELECT * FROM portal_members WHERE telegram_sub=?").bind(s.subject).first<Member>();
@@ -171,10 +143,27 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
       }
     }catch{status="VPN backend unavailable";}
   }
-  const orders=await db.prepare("SELECT id,plan_id,amount_cents,state,created_at,environment,0 AS legacy FROM portal_checkouts WHERE telegram_sub=? UNION ALL SELECT id,plan_id,amount_cents,state,created_at,environment,1 AS legacy FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10").bind(s.subject,s.subject).all();
+  let migrated=true;
+  const orders=await db.prepare(`SELECT c.id,c.plan_id,c.amount_cents,
+    CASE WHEN c.state<>'pending' OR k.order_id IS NULL THEN c.state
+         WHEN k.closed IS NOT NULL THEN k.closed
+         WHEN k.expires_at<=unixepoch() THEN 'expired' ELSE 'pending' END AS state,
+    c.created_at,c.environment,(k.order_id IS NULL) AS legacy,k.expires_at
+    FROM portal_checkouts c LEFT JOIN portal_khpay k ON k.order_id=c.id WHERE c.telegram_sub=?
+    UNION ALL SELECT id,plan_id,amount_cents,state,created_at,environment,1,NULL
+    FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10`).bind(s.subject,s.subject).all().catch(error=>{
+      // A Worker rollout can precede the additive migration. Preserve access
+      // to existing subscriptions and history while disabling new purchases.
+      if(!(error instanceof Error)||!/no such table: (?:main\.)?portal_khpay\b/i.test(error.message))throw error;
+      migrated=false;
+      return db.prepare(`SELECT id,plan_id,amount_cents,state,created_at,environment,1 AS legacy,NULL AS expires_at
+        FROM portal_checkouts WHERE telegram_sub=?
+        UNION ALL SELECT id,plan_id,amount_cents,state,created_at,environment,1,NULL
+        FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10`).bind(s.subject,s.subject).all();
+    });
   return {role:"user",name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
-    expiresAt:expiry,status,vless:link,orders:orders.results,plans:PLANS,paymentsEnabled:paymentEnabled(env)&&(!member.vpn_uuid||paymentMode(env)==="sandbox"),
-    paymentMode:paymentMode(env),trial:{...TRIAL,eligible:eligible.eligible&&!member.vpn_uuid,available:liveReady(env),retryAt:eligible.retryAt?new Date(eligible.retryAt*1000).toISOString():null},
+    expiresAt:expiry,status,vless:link,orders:orders.results,plans:PLANS,paymentsEnabled:migrated&&paymentEnabled(env)&&!member.vpn_uuid&&!managed?.blocked,
+    paymentProvider:"KHPAY",trial:{...TRIAL,eligible:eligible.eligible&&!member.vpn_uuid,available:liveReady(env),retryAt:eligible.retryAt?new Date(eligible.retryAt*1000).toISOString():null},
     usage:{usedBytes,limitBytes:managed?.plan_id==="trial"?TRIAL.bytes:null,clientIpLimit:managed?.plan_id==="trial"?1:null}};
 
 }
@@ -189,14 +178,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     if(!db)throw new HttpError(503,"Portal database is not configured");
     const base=origin(env);
     if(url.origin!==base)throw new HttpError(403,"Use the configured portal domain");
-    const callback=path.match(/^\/api\/portal\/payway\/notify\/([a-f0-9]{20})\/([a-f0-9]{48})$/);
-    if(callback&&method==="POST"){
-      if(!paymentMode(env))throw new HttpError(404,"Not found");
-      const order=await db.prepare("SELECT callback_hash FROM portal_checkouts WHERE id=?").bind(callback[1]).first<{callback_hash:string}>();
-      if(!order||!await sameSecret(order.callback_hash,await sha256(callback[2])))throw new HttpError(404,"Not found");
-      const data=await readBody(request);
-      if(data.tran_id!==callback[1])throw new HttpError(400,"Invalid transaction");
-      await checkOrder(db,env,callback[1]);
+    if(path===webhookPath && method==="POST"){
+      await webhook(db,env,request.headers,await rawBody(request));
       return json({ok:true});
     }
     if(method!=="GET"&&request.headers.get("Origin")!==base)throw new HttpError(403,"Invalid request origin");
@@ -266,19 +249,28 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     if(path==="/api/portal/orders"&&method==="POST"){
       const user=requireRole(s,"user");
       if(!paymentEnabled(env))throw new HttpError(503,"Checkout is not enabled");
-      const mode=paymentMode(env)!;
       await rate(db,"order:"+user.subject,5,600);
       const b=await readBody(request),plan=getPlan(b.planId);
       if(!plan)throw new HttpError(400,"Invalid plan");
-      const id=randomHex(10),callbackKey=randomHex(24);
-      const created=await db.prepare("INSERT INTO portal_checkouts(id,telegram_sub,plan_id,amount_cents,created_at,callback_hash,candidate_uuid,environment) SELECT ?,telegram_sub,?,?,?,?,?,? FROM portal_members WHERE telegram_sub=? AND (?='sandbox' OR vpn_uuid IS NULL) AND NOT EXISTS(SELECT 1 FROM portal_managed WHERE telegram_sub=? AND blocked=1) RETURNING id").bind(id,plan.id,plan.cents,now(),await sha256(callbackKey),crypto.randomUUID(),mode,user.subject,mode,user.subject).first();
-      if(!created)throw new HttpError(409,"Account not eligible for self-service checkout");
-      return json({id,...await purchaseForm(env.PAYWAY_MERCHANT_ID!,env.PAYWAY_API_KEY!,id,plan,base,callbackKey,new Date(),mode)},201);
+      return json(await createOrder(db,env,user.subject,plan,base),201);
     }
-    const orderPath=path.match(/^\/api\/portal\/orders\/([a-f0-9]{20})\/check$/);
-    if(orderPath&&method==="POST"){const user=requireRole(s,"user");return json(await checkOrder(db,env,orderPath[1],user.subject));}
+    const orderPath=path.match(/^\/api\/portal\/orders\/([a-f0-9]{20})\/(check|expire)$/);
+    if((orderPath||path==="/api/portal/khpay/return")&&method==="POST"){
+      const user=requireRole(s,"user");
+      await rate(db,"check:"+user.subject,30,60);
+      const tx=request.body?(await readBody(request)).transaction_id:undefined;
+      if(!orderPath)return json(await customerReturn(db,env,user.subject,tx));
+      return json(await customerOrder(db,env,orderPath[1],user.subject,orderPath[2],tx));
+    }
     if(adminPath){
       requireRole(s,"admin");
+      if(path==="/api/portal/admin/khpay"&&method==="GET"){
+        if(!env.KHPAY_API_KEY?.trim())throw new HttpError(503,"Configure KHPAY_API_KEY first");
+        const status=await accountStatus(env.KHPAY_API_KEY.trim());
+        const migrated=await db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='portal_khpay'").first();
+        return json({...status,migrated:!!migrated,webhookConfigured:!!env.KHPAY_WEBHOOK_SECRET?.trim(),
+          live:paymentEnabled(env),callback:base+webhookPath});
+      }
       if(path==="/api/portal/admin/me"&&method==="GET")return json({ok:true});
       if(path==="/api/portal/admin/relay/probe"&&method==="POST"){
         if(!probe)throw new HttpError(503,"Relay not configured");

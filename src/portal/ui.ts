@@ -86,7 +86,7 @@ ${signInPanel}
 <script nonce="${nonce}">${script}\n${horizonScript}</script></body></html>`;
   return new Response(html,{headers:{
     "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
-    "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; img-src data:; font-src data:; connect-src 'self'; form-action https://checkout-sandbox.payway.com.kh https://checkout.payway.com.kh; frame-ancestors 'none'; base-uri 'none'"
+    "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; img-src data:; font-src data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
   }});
 }
 
@@ -113,7 +113,31 @@ const date=v=>new Date(v).toLocaleString(km?"km-KH":"en-GB",{timeZone:"Asia/Phno
 function money(v){return "$"+(v/100).toFixed(2)}
 function element(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(cls)e.className=cls;return e}
 async function api(path,method="GET",data){const r=await fetch("/api/portal"+path,{method,headers:method==="GET"?{}:{"Content-Type":"application/json"},...(data===undefined?{}:{body:JSON.stringify(data)}),credentials:"same-origin",cache:"no-store"});const d=await r.json();if(!r.ok)throw Object.assign(Error(d.error||"Request failed"),{status:r.status});return d}
-async function checkout(planId){const result=await api("/orders","POST",{planId});if(!["https://checkout-sandbox.payway.com.kh/api/payment-gateway/v1/payments/purchase","https://checkout.payway.com.kh/api/payment-gateway/v1/payments/purchase"].includes(result.action))throw Error("Invalid payment destination");const form=document.createElement("form");form.method="POST";form.action=result.action;form.enctype="multipart/form-data";for(const [name,value] of Object.entries(result.fields)){const input=document.createElement("input");input.type="hidden";input.name=name;input.value=String(value);form.append(input)}document.body.append(form);form.submit()}
+async function checkout(planId){
+  const result=await api("/orders","POST",{planId});
+  if(!/^txn_[a-zA-Z0-9_-]{1,120}$/.test(result.transaction_id) ||
+    result.payment_url!=="https://khpay.site/pay/"+result.transaction_id)throw Error("Invalid checkout destination");
+  location.assign(result.payment_url);
+}
+async function verifyOrder(id,tx){
+  const result=await api(id?"/orders/"+encodeURIComponent(id)+"/check":"/khpay/return","POST",tx?{transaction_id:tx}:{});
+  await refresh();
+  notice(result.state==="paid"?t("Payment confirmed. Your VPN plan has been updated.","ការទូទាត់បានជោគជ័យ។ គម្រោង VPN របស់អ្នកបានធ្វើបច្ចុប្បន្នភាព។"):
+    result.state==="pending"?t("Waiting for KHPAY confirmation. Check again before paying twice.","កំពុងរង់ចាំការបញ្ជាក់ពី KHPAY។ ពិនិត្យម្ដងទៀតមុនបង់ប្រាក់ម្ដងទៀត។"):
+    t("This QR is no longer active. Check your payment history.","QR នេះលែងដំណើរការ។ សូមពិនិត្យប្រវត្តិទូទាត់។"));
+}
+async function paymentReturn(){
+  const params=new URLSearchParams(location.search);
+  const action=params.get("khpay"),id=params.get("order"),tx=params.get("transaction_id");
+  if(action!=="return"&&action!=="cancel"&&!tx)return;
+  history.replaceState(null,"","/portal");
+  if(action==="cancel"){
+    notice(t("Checkout closed. Review recent payments before starting another.","បានបិទការទូទាត់។ សូមមើលប្រវត្តិទូទាត់មុនព្យាយាមម្ដងទៀត។"));
+    return;
+  }
+  if(id&&/^[a-f0-9]{20}$/.test(id))await verifyOrder(id,tx);
+  else if(tx)await verifyOrder(null,tx);
+}
 function notice(msg=""){$("notice").textContent=msg;$("notice").hidden=!msg}
 function language(){
   document.documentElement.lang=km?"km":"en";
@@ -184,11 +208,11 @@ function planName(plan){
   return km?({"14d":"១៤ ថ្ងៃ","1m":"១ ខែ","3m":"៣ ខែ"}[plan.id]||plan.label):plan.label;
 }
 function billing(p){
-  const sandbox=p.paymentMode==="sandbox";
+
   $("plansTitle").textContent=p.vless?t("Renew or upgrade","បន្ត ឬដំឡើងគម្រោង"):t("Choose a plan","ជ្រើសរើសគម្រោង");
   $("payment").textContent=!p.paymentsEnabled?t("Online payments are currently unavailable.","ការទូទាត់តាមអ៊ីនធឺណិតមិនទាន់អាចប្រើបានទេ។"):
-    sandbox?t("Test checkout only. Test payments do not activate VPN access.","ការទូទាត់សាកល្បងមិនបើកដំណើរការ VPN ទេ។"):
-    t("Unlimited data on paid plans. Pay securely with ABA PayWay.","គម្រោងបង់ប្រាក់មានទិន្នន័យគ្មានកំណត់។ ទូទាត់តាម ABA PayWay។");
+    t("Pay with KHPAY. Open in Safari or Chrome and scan the KHQR in ABA Mobile within 3 minutes. Avoid Telegram’s browser.",
+      "ទូទាត់តាម KHPAY។ សូមបើកក្នុង Safari ឬ Chrome ហើយស្កេន KHQR ជាមួយ ABA Mobile ក្នុង ៣ នាទី។ កុំប្រើកម្មវិធីរុករកក្នុង Telegram។");
   $("plans").replaceChildren();
   for(const plan of p.plans){
     const best=plan.id==="3m",card=element("article",undefined,"plan card"+(best?" best":""));
@@ -200,7 +224,7 @@ function billing(p){
     }else if(best)title.append(element("span",t("Best value","ចំណេញបំផុត"),"pill"));
     card.append(title,element("div",money(plan.cents),"price"),element("small",plan.days+t(" days · Unlimited data"," ថ្ងៃ · ទិន្នន័យគ្មានកំណត់")));
     if(p.paymentsEnabled){
-      const buy=button(sandbox?t("Test checkout","សាកល្បងទូទាត់"):t("Pay with ABA","ទូទាត់តាម ABA"),()=>checkout(plan.id),best?"":"soft");
+      const buy=button(t("Pay with KHPAY","ទូទាត់តាម KHPAY"),()=>checkout(plan.id),best?"":"soft");
       buy.setAttribute("aria-label",buy.textContent+" "+money(plan.cents));
       card.append(buy);
     }
@@ -212,11 +236,19 @@ function billing(p){
     const item=element("div",undefined,"row spread"),info=element("div");
     const plan=p.plans.find(x=>x.id===order.plan_id);
     info.append(element("strong",(plan?planName(plan):order.plan_id)+" · "+money(order.amount_cents)),element("small",date(order.created_at*1000)));
-    const state={pending:t("Pending","កំពុងរង់ចាំ"),paid:t("Paid","បានទូទាត់"),paid_sandbox:t("Test payment","ការទូទាត់សាកល្បង")}[order.state]||order.state;
+    const state={expired:t("Expired","ផុតកំណត់"),cancelled:t("Cancelled","បានបោះបង់"),failed:t("Failed","បរាជ័យ"),pending:t("Pending","កំពុងរង់ចាំ"),paid:t("Paid","បានទូទាត់"),paid_sandbox:t("Test payment","ការទូទាត់សាកល្បង")}[order.state]||order.state;
     item.append(info,element("span",state,"pill "+(order.state==="paid"?"good":"warn")));
-    if(order.state==="pending"&&!order.legacy)item.append(button(t("Check payment","ពិនិត្យការទូទាត់"),async()=>{
-      await api("/orders/"+encodeURIComponent(order.id)+"/check","POST",{});await refresh();
-    },"soft"));
+    if(order.state==="pending"&&!order.legacy){
+      const actions=element("div",undefined,"row");
+      actions.append(button(t("Check payment","ពិនិត្យការទូទាត់"),()=>verifyOrder(order.id),"soft"),
+        button(t("Cancel QR","បោះបង់ QR"),async()=>{
+          if(!confirm(t("Cancel this unpaid QR code?","បោះបង់ QR ដែលមិនទាន់ទូទាត់នេះ?")))return;
+          const result=await api("/orders/"+encodeURIComponent(order.id)+"/expire","POST",{});
+          await refresh();
+          if(result.state==="paid")notice(t("Payment already confirmed.","បានបញ្ជាក់ការទូទាត់រួចហើយ។"));
+        },"soft"));
+      item.append(actions);
+    }
     $("orders").append(item);
   }
 }
@@ -274,5 +306,5 @@ $("lang").onclick=()=>{
 window.addEventListener("pagehide",signedOut);
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
 language();
-run(null,async()=>{try{await refresh()}catch(e){signedOut();throw e}});
+run(null,async()=>{try{await refresh()}catch(e){signedOut();throw e}await paymentReturn()});
 `;

@@ -13,7 +13,15 @@ A new trial can be **claimed** seven full days after previous trial expiry, not 
 
 ## Database
 
-Apply the full idempotent schema.sql to the separate portal D1 **before** deploying the new code. New tables portal_managed and portal_checkouts leave earlier sandbox history intact. One conditional UPSERT serializes trial claims. A verified live order's transition from pending to paid and its entitlement update are one SQLite transaction via a trigger. Repeated callbacks cannot add time twice. Sandbox is explicitly isolated. The managed row is a durable latest-state outbox: revision > synced_revision means delivery is pending. A five-minute scheduled reconciler checks recent pending payment orders and retries pending snapshots. ABA Check Transaction covers only seven days, so older unresolved live orders require transaction-detail reconciliation and support; refunds/chargebacks require a controlled operational process. No live checkout is enabled by default.
+Apply `schema.sql` for a new portal. Existing installations using `portal_checkouts` should apply `upgrade-khpay.sql` before deploying. It adds `portal_khpay` to map each order to a unique KHPAY transaction, QR expiry and closure state. Historical PayWay records remain read-only. Resolve any outstanding direct PayWay payments separately.
+
+## Payment verification and recovery
+
+- The Worker sets the USD amount from the plan ID and sends a random order reference as `metadata.order_id`. A repeat purchase attempt reuses the same open QR for that member and plan.
+- The callback at `/api/portal/khpay/webhook` authenticates the raw request with HMAC-SHA256. It accepts the flat `X-KHPAY-Signature` hex form and the registered `X-Webhook-Signature` form with a `sha256=` prefix. The handler matches the order, transaction, amount and currency.
+- The callback, authenticated customer return and manual payment check use KHPAY's `GET /qr/check/{transaction_id}`. Only approved, matching USD payments qualify. A redirect query or a scan cannot activate a plan.
+- A single conditional transition from pending to paid triggers the D1 entitlement update. A duplicate callback or simultaneous customer check cannot extend it twice. The customer keeps their UUID.
+- Every five minutes the scheduled handler retries up to ten recent unsettled transactions created within the past day. A pending result more than ten minutes beyond QR expiry closes the local QR. Late signed paid events still trigger verification. Review unresolved payments and refunds with the merchant before granting any adjustments.
 
 ## Authority integration contract (not yet implemented on the existing backend)
 
@@ -30,6 +38,6 @@ The endpoint must implement:
 - Atomically persist the latest revision and acknowledge {uuid, revision, applied:true} only once this exact snapshot is durably effective. On any networking failure, the portal retries; reject stale deliveries even if they arrive after a newer revision (e.g. suspension). Ensure the existing account status API returns current expiry and usage.
 - Keep both legacy and managed namespaces separate and restrict admin mutation of managed subscriptions to the portal. An administrator can suspend/resume a managed member; the state is revision-synchronized, so an unreachable authority may delay enforcement. Admin must investigate delivery failures.
 
-Current public /ws and /vless remain disabled until shared admission/relay is integrated and tested. Trial claims and new live checkout are likewise closed to avoid starting a paid or free timer before the VPN is usable. Sandbox checkout, DB settlement and signed delivery are testable without deployment. Set PAYWAY_MODE=live and merchant-specific live credentials only after merchant approval, webhook verification, real authority integration and rollout tests; never convert a sandbox order to live. Verify CA trust and configured origins. Neither the Go API nor Cloudflare Container repository is changed by this PR.
+For managed mode the Worker uses the shared D1 database directly. The optional external authority contract above applies to separate deployments. This change leaves the Go API and Container service intact.
 
 Run node --test scripts/subscriptions-sqlite.mjs for real SQLite state transition tests, then npm run typecheck, npm run test and npm run build. Test exact usage exhaustion and original client IP across real concurrent TCP + UDP streams before turning on production service.

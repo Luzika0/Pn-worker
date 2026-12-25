@@ -29,7 +29,7 @@ The checks exercise English and Khmer layouts, portrait and landscape rotation, 
 - VLESS parser, signed admission lease contract, protocol-aware dispatch (TCP Worker / UDP Container) and bounded relay core.
 - New PN-CAM web control panel at /admin with one secret-configured administrator; member page at /portal, Telegram OAuth/OIDC authorization code + PKCE, signed ID token verification and HttpOnly sessions.
 - Manual accounts and Telegram subscriptions share the Worker’s D1 ledger. Manual accounts support a UUID, connection limit, active public IP limit, first-use validity, quota, suspension and deletion. Telegram subscriptions retain their own plan and payment rules. Previously linked external accounts are not imported automatically.
-- PayWay KHQR checkout with separate sandbox/live endpoints, fixed USD prices, verified idempotent settlement, atomic entitlement grants and durable revision-based synchronization. Sandbox payments never activate or renew live VPN access. Live checkout and trial claims stay closed until real hybrid gateway and provisioning readiness.
+- KHPAY hosted ABA QR checkout with fixed USD prices, signed webhooks, independent payment checks and automatic D1 activation. The administrator can check KHPAY connectivity before enabling payments.
 
 ## Gateway diagnostics
 
@@ -71,11 +71,29 @@ A setting outside its allowed range falls back to the default. Resource maxima a
 Free trial: 3 days from claim, 30 GB combined traffic, one active public IP at a time. The IP claim clears after the last VPN connection from that IP disconnects or its short lease expires, so the next device or network can connect. Eligible again seven days after expiry (10 days after claim). Paid plans have unlimited data and no trial IP restriction. 14 days $0.89; 1 month (30 days) $1.49; 3 months (90 days) $3.99.
 VLESS client address 104.18.36.89, port 443, TLS SNI and WS Host worker.kh-host.site, path /ws. This address is a client-facing Cloudflare IP, not an outbound TCP target. Reachability must be tested on the deployed hostname.
 
-## Try ABA PayWay in a test environment
+## Enable KHPAY for ABA QR
 
-1. Obtain a sandbox merchant ID and API key from [PayWay Developer Suite](https://developer.payway.com.kh/overview). Keep the secrets out of Git and never mix sandbox and production keys.
-2. In a test deployment set the text binding `PAYWAY_MODE` in `cloudflare.config.ts` to `bindings.text("sandbox")`. Supply `PAYWAY_MERCHANT_ID` and `PAYWAY_API_KEY` as Worker secrets along with the existing secrets. The repository default is `disabled`. Enabling sandbox changes the checkout for everyone on that deployment.
-3. Sign in through Telegram, choose a plan and select **Test checkout**. Confirm the test transaction in the PayWay sandbox. Use **Check payment** in the portal if it remains pending. A verified sandbox order shows **Test payment** and does not grant or extend VPN access.
+Keep `KHPAY_MODE` set to `disabled` during setup. Settle outstanding direct PayWay purchases before switching. The portal retains historical records, but only new KHPAY orders can be checked through KHPAY.
+
+1. In [KHPAY](https://khpay.site/api-documentation), set up your ABA PayWay link. Revoke any exposed API key and generate a fresh one.
+2. Register `https://worker.kh-host.site/api/portal/khpay/webhook` for `payment.paid` and `payment.expired`. Save the signing secret from registration. Use the actual HTTPS portal origin if different.
+3. Keep the existing portal database binding, Telegram and admin secrets. In `cloudflare.config.ts` keep `PORTAL_ORIGIN` on your public domain and `GATEWAY_MODE` set to `managed` for an operational VPN. Set the two Worker secrets `KHPAY_API_KEY` (raw key without the Bearer prefix) and `KHPAY_WEBHOOK_SECRET` (signing secret). For CLI deployment, add them to the gitignored `.dev.vars.deploy` alongside all other required secrets. See [.dev.vars.example](.dev.vars.example) for names. Never commit that deployment file.
+4. Start Docker Desktop and run the following from the repository root for an existing installation. For a new portal use `schema.sql` instead of the upgrade file.
+
+```bash
+npm ci
+npm run typecheck
+npm test
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-khpay.sql
+npx cf deploy --secrets-file .dev.vars.deploy
+```
+
+5. Sign in at `/admin` and select **Settings → Test connection**. This reads KHPAY account status without creating a charge. Confirm ABA availability, link setup, signing secret presence and database migration. This probe cannot validate actual webhook delivery. Check Telegram login, the VPN and `/ready` before enabling sales.
+6. To accept real payments, set `KHPAY_MODE: bindings.text("live")` in `cloudflare.config.ts` and repeat the deploy command. Switch it back to `disabled` to pause new purchases. Keep the secrets in place to allow verification of previously issued QRs.
+
+Use `npm test -- test/khpay.spec.ts` to exercise checkout locally with simulated KHPAY responses and a local D1 database. The Worker has no sandbox checkout. **The three plan amounts can create real transactions**, even under KHPAY's special-amount test scheme.
+
+Customers open the hosted checkout in Safari or Chrome, then scan the QR in ABA Mobile within the displayed lifetime (normally 180 seconds). The signed webhook and the customer's return both trigger server-side verification. A pending customer can select **Check payment** or cancel the open QR in recent payments. See [settlement and recovery](docs/subscriptions.md).
 
 ## Admin upgrade
 
@@ -100,4 +118,4 @@ node --test scripts/subscriptions-sqlite.mjs
 npm run build
 ```
 
-See [portal configuration and rollout](docs/portal.md), [admission integration](docs/admission.md). Production gateway, live payment and automatic account delivery are intentionally gated until the external authority and real transports are operational. See [automatic subscriptions](docs/subscriptions.md).
+See [portal configuration and rollout](docs/portal.md), [admission integration](docs/admission.md). See [automatic subscriptions](docs/subscriptions.md).

@@ -14,10 +14,6 @@ export async function sha256(value: string): Promise<string> {
 export async function pkce(value:string):Promise<string> {
   return b64url(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(value))));
 }
-export async function hmac512(key: string, input: string): Promise<string> {
-  const k = await crypto.subtle.importKey("raw", enc.encode(key), {name:"HMAC",hash:"SHA-512"}, false, ["sign"]);
-  return base64(new Uint8Array(await crypto.subtle.sign("HMAC",k,enc.encode(input))));
-}
 export async function sameSecret(a: string, b: string): Promise<boolean> {
   const aa = await sha256(a), bb=await sha256(b);
   let diff=0;
