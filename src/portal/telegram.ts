@@ -25,14 +25,27 @@ export function telegramAuthUrl(clientId:string,redirect:string,state:string,cha
   url.search=new URLSearchParams({client_id:clientId,redirect_uri:redirect,response_type:"code",scope:"openid profile",state,code_challenge:challenge,code_challenge_method:"S256"}).toString();
   return url.toString();
 }
-export async function exchangeTelegram(code:string,verifier:string,clientId:string,secret:string,redirect:string,request:typeof fetch=fetch):Promise<TelegramIdentity>{
-  const r=await request(ISSUER+"/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded",Authorization:"Basic "+base64(new TextEncoder().encode(clientId+":"+secret))},body:new URLSearchParams({grant_type:"authorization_code",code,redirect_uri:redirect,client_id:clientId,code_verifier:verifier}),redirect:"error",signal:AbortSignal.timeout(8000)});
-  if(!r.ok) throw new Error("Telegram token exchange failed");
-  const payload=await r.json() as {id_token?:string};
-  if(typeof payload.id_token!=="string") throw new Error("missing ID token");
-  const k=await request(ISSUER+"/.well-known/jwks.json",{redirect:"error",signal:AbortSignal.timeout(8000)});
-  if(!k.ok) throw new Error("Telegram keys unavailable");
-  const jwks=await k.json() as {keys?:JwtKey[]};
-  if(!Array.isArray(jwks.keys)||jwks.keys.length>20) throw new Error("invalid Telegram keys");
-  return verifyTelegramIdToken(payload.id_token,clientId,jwks.keys);
+export async function exchangeTelegram(code:string,verifier:string,clientId:string,secret:string,redirect:string,request:typeof fetch=(input,init)=>fetch(input,init)):Promise<TelegramIdentity>{
+  // Never follow redirects with the authorization code or client credentials.
+  // Only fixed stage labels and HTTP status codes are safe to log.
+  let stage="token",status=0;
+  try{
+    const r=await request(ISSUER+"/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded",Authorization:"Basic "+base64(new TextEncoder().encode(clientId+":"+secret))},body:new URLSearchParams({grant_type:"authorization_code",code,redirect_uri:redirect,client_id:clientId,code_verifier:verifier}),redirect:"manual",signal:AbortSignal.timeout(8000)});
+    status=r.status;
+    if(!r.ok) throw new Error("Telegram token exchange failed");
+    const payload=await r.json() as {id_token?:string};
+    if(typeof payload.id_token!=="string") throw new Error("missing ID token");
+    stage="keys";status=0;
+    const k=await request(ISSUER+"/.well-known/jwks.json",{redirect:"manual",signal:AbortSignal.timeout(8000)});
+    status=k.status;
+    if(!k.ok) throw new Error("Telegram keys unavailable");
+    const jwks=await k.json() as {keys?:JwtKey[]};
+    if(!Array.isArray(jwks.keys)||jwks.keys.length>20) throw new Error("invalid Telegram keys");
+    stage="verify";status=0;
+    return await verifyTelegramIdToken(payload.id_token,clientId,jwks.keys);
+  }catch(error){
+    console.error("[Telegram Login]",stage,status||"-");
+    throw error;
+  }
 }
+

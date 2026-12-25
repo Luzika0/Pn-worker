@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { PLANS,vlessLink } from "../src/portal/plans";
 import { approvedPayment,purchaseForm,requestTime } from "../src/portal/payway";
 import { hasRole } from "../src/portal/http";
-import { telegramAuthUrl,verifyTelegramIdToken } from "../src/portal/telegram";
+import { exchangeTelegram,telegramAuthUrl,verifyTelegramIdToken } from "../src/portal/telegram";
 import { b64url } from "../src/portal/crypto";
 import { ContainerApi,accountPatch } from "../src/portal/container";
 const id="0123456789abcdefabcd",uuid="00000000-0000-4000-8000-000000000001";
@@ -17,15 +17,35 @@ describe("PayWay sandbox",()=>{
   it("creates a signed checkout using only server plan prices",async()=>{const p=await purchaseForm("merchant","test-key",id,PLANS[0],"https://worker.kh-host.site","a".repeat(48),new Date("2026-12-24T02:00:00Z"));expect(p.action).toContain("checkout-sandbox.payway.com.kh");expect(p.fields.amount).toBe("0.89");expect(p.fields.currency).toBe("USD");expect(p.fields.hash.length).toBe(88);expect(p.fields.req_time).toBe("20261224020000");expect(requestTime(new Date("2026-01-02T03:04:05Z"))).toBe("20260102030405");});
 });
 describe("Telegram OIDC",()=>{
+  it("rejects redirects from both Telegram endpoints",async()=>{
+    for(const redirectAt of [1,2]){
+      let calls=0;
+      const mock:typeof fetch=async()=>++calls===redirectAt
+        ?Response.redirect("https://example.org/untrusted",307):Response.json({id_token:"unused"});
+      await expect(exchangeTelegram("code","verifier","123","private","https://example.org/callback",mock))
+        .rejects.toThrow(redirectAt===1?"Telegram token exchange failed":"Telegram keys unavailable");
+      expect(calls).toBe(redirectAt);
+    }
+  });
   it("constructs a PKCE authorization URL",()=>{const u=new URL(telegramAuthUrl("123","https://worker.kh-host.site/callback","state","challenge"));expect(u.origin).toBe("https://oauth.telegram.org");expect(u.searchParams.get("code_challenge_method")).toBe("S256");expect(u.searchParams.get("state")).toBe("state");});
   it("verifies RSA signature, issuer, audience, expiry and rejects tampering",async()=>{
     const pair=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"]) as CryptoKeyPair;
     const key={...(await crypto.subtle.exportKey("jwk",pair.publicKey) as JsonWebKey),kid:"test",alg:"RS256"};
-    const t=1800000000,enc=new TextEncoder();
+    const t=Math.floor(Date.now()/1000),enc=new TextEncoder();
     const header=b64url(enc.encode(JSON.stringify({alg:"RS256",kid:"test"})));
     const payload=b64url(enc.encode(JSON.stringify({iss:"https://oauth.telegram.org",aud:"123",sub:"42",name:"Member",iat:t,exp:t+120})));
     const text=header+"."+payload,signature=b64url(new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5",pair.privateKey,enc.encode(text))));
     const token=text+"."+signature;
+    const calls:Request[]=[];
+    const mock:typeof fetch=async(input,init)=>{
+      const req=new Request(input,init);
+      calls.push(req);
+      return Response.json(calls.length===1?{id_token:token}:{keys:[key]});
+    };
+    expect(await exchangeTelegram("code","verifier","123","private","https://example.org/callback",mock)).toEqual({sub:"42",name:"Member"});
+    expect(calls.map(r=>[r.method,r.redirect,r.headers.has("Authorization")])).toEqual([
+      ["POST","manual",true],["GET","manual",false]
+    ]);
     expect(await verifyTelegramIdToken(token,"123",[key],t)).toEqual({sub:"42",name:"Member"});
     await expect(verifyTelegramIdToken(token,"456",[key],t)).rejects.toThrow();
     await expect(verifyTelegramIdToken(token,"123",[key],t+121)).rejects.toThrow();

@@ -180,6 +180,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
 }
 export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Promise<unknown>):Promise<Response>{
   const url=new URL(request.url),path=url.pathname,method=request.method;
+  let loginStage="";
   try{
     if((path==="/admin"||path==="/admin/")&&method==="GET")return adminPage();
     if((path==="/portal"||path==="/portal/")&&method==="GET")return customerPage();
@@ -220,10 +221,14 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     if(path==="/api/portal/login/telegram/callback"&&method==="GET"){
       const state=url.searchParams.get("state")??"",code=url.searchParams.get("code")??"";
       if(!/^[a-f0-9]{64}$/.test(state)||!code||code.length>2048||!await sameSecret(state,cookieValue(request,OIDC))||!env.TELEGRAM_CLIENT_ID||!env.TELEGRAM_CLIENT_SECRET)throw new HttpError(400,"Invalid Telegram sign-in");
+      loginStage="state";
       const stored=await db.prepare("DELETE FROM portal_oidc WHERE state_hash=? AND expires_at>? RETURNING verifier").bind(await sha256(state),now()).first<{verifier:string}>();
       if(!stored)throw new HttpError(400,"Expired Telegram sign-in");
+      loginStage=""; // exchangeTelegram records its own sanitized stage.
       const identity=await exchangeTelegram(code,stored.verifier,env.TELEGRAM_CLIENT_ID,env.TELEGRAM_CLIENT_SECRET,base+"/api/portal/login/telegram/callback");
+      loginStage="member";
       await db.prepare("INSERT INTO portal_members(telegram_sub,display_name,created_at) VALUES(?,?,?) ON CONFLICT(telegram_sub) DO UPDATE SET display_name=excluded.display_name").bind(identity.sub,identity.name,now()).run();
+      loginStage="session";
       const headers=new Headers({Location:"/portal","Cache-Control":"no-store"});
       headers.append("Set-Cookie",await makeSession(db,"user",identity.sub,request));
       headers.append("Set-Cookie",secureCookie(OIDC,"",0));
@@ -320,6 +325,7 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     throw new HttpError(404,"Not found");
   }catch(e){
+    if(loginStage&&!(e instanceof HttpError))console.error("[Telegram Login]",loginStage);
     if(e instanceof HttpError)return json({error:e.message},e.status);
     if(path.startsWith("/api/portal/admin/")&&e instanceof Error&&/no such table: (?:main\.)?vpn_(?:settings|manual|access)/i.test(e.message))
       return json({error:"Apply upgrade-accounts.sql to the portal database before using this dashboard."},503);
