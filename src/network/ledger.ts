@@ -27,6 +27,18 @@ export class Ledger {
       WHERE m.uuid=?`).bind(this.ip,this.uuid).first<string>("reason");
     return reason??"unknown_account";
   }
+  // One brief wait for a previous socket to settle during reconnect bursts.
+  // Never retry a renewal, an ambiguous DB failure or a permanent denial.
+  async admit(signal:AbortSignal):Promise<Lease>{
+    signal.throwIfAborted();
+    try{return await this.issue();}
+    catch(error){
+      if(!(error instanceof Error)||!["ip_mismatch","connection_limit"].includes(error.message))throw error;
+      await new Promise(resolve=>setTimeout(resolve,180));
+      signal.throwIfAborted();
+      return this.issue();
+    }
+  }
   async issue(previous?:{l:Lease;u:LeaseUsage}):Promise<Lease>{
     const id=crypto.randomUUID();
     const batch=previous?[this.settle(previous.l,previous.u)]:[];
@@ -41,7 +53,7 @@ export class Ledger {
       AND (? IS NULL OR EXISTS(SELECT 1 FROM vpn_leases WHERE id=? AND revision=m.revision AND uuid=m.uuid AND deadline>unixepoch() AND spent IS NOT NULL AND successor IS NULL))
       AND (SELECT count(*) FROM vpn_leases WHERE uuid=m.uuid AND spent IS NULL AND deadline>unixepoch())<m.connection_limit
       RETURNING deadline,budget`).bind(id,this.ip,this.uuid,this.ip,previous?.l.id??null,previous?.l.id??null));
-    batch.push(this.db.prepare("UPDATE vpn_meter SET ip=? WHERE uuid=? AND EXISTS(SELECT 1 FROM vpn_leases WHERE uuid=? AND ip=? AND spent IS NULL AND deadline>unixepoch())").bind(this.ip,this.uuid,this.uuid,this.ip));
+    batch.push(this.db.prepare("UPDATE vpn_meter SET ip=? WHERE uuid=? AND ip<>? AND epoch=(SELECT epoch FROM vpn_leases WHERE id=?)").bind(this.ip,this.uuid,this.ip,id));
     if(previous)batch.push(this.db.prepare("UPDATE vpn_leases SET successor=? WHERE id=? AND successor IS NULL AND EXISTS(SELECT 1 FROM vpn_leases WHERE id=?)").bind(id,previous.l.id,id));
     const result=await this.db.batch<{deadline:number;budget:number}>(batch);
     const row=result[previous?1:0].results[0];

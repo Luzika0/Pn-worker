@@ -1,5 +1,5 @@
 import { parseVlessRequest, ProtocolError, type VlessRequest } from "./protocol";
-import { isAllowedDestination } from "../security/destination";
+import { destinationDenial } from "../security/destination";
 
 export type HybridRoute = "worker" | "container";
 export interface RouteDecision { route:HybridRoute; request:VlessRequest }
@@ -9,10 +9,10 @@ export function classifyVless(packet:Uint8Array):RouteDecision {
   const request=parseVlessRequest(packet);
   if(packet[17]!==0)throw new ProtocolError("VLESS extensions not supported");
   if(request.command==="mux")throw new ProtocolError("Disable mux for hybrid transport");
-  // UDP goes to the existing Container, which must enforce its own destination policy.
-  if(request.command==="udp")return {route:"container",request};
-  if(!isAllowedDestination(request.address,request.port))throw new ProtocolError("Destination blocked");
-  return {route:"worker",request};
+  // Reject before creating a D1 reservation on either transport.
+  const denied=destinationDenial(request.address,request.port);
+  if(denied)throw new ProtocolError(denied);
+  return {route:request.command==="udp"?"container":"worker",request};
 }
 export interface HybridHandlers {
   // Must validate a shared admission lease before opening a TCP socket.

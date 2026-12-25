@@ -31,6 +31,25 @@ The checks exercise English and Khmer layouts, portrait and landscape rotation, 
 - Manual accounts and Telegram subscriptions share the Worker’s D1 ledger. Manual accounts support a UUID, connection limit, active public IP limit, first-use validity, quota, suspension and deletion. Telegram subscriptions retain their own plan and payment rules. Previously linked external accounts are not imported automatically.
 - PayWay KHQR checkout with separate sandbox/live endpoints, fixed USD prices, verified idempotent settlement, atomic entitlement grants and durable revision-based synchronization. Sandbox payments never activate or renew live VPN access. Live checkout and trial claims stay closed until real hybrid gateway and provisioning readiness.
 
+## Gateway diagnostics
+
+For the managed gateway use VLESS v0 over TLS WebSocket at `/ws`, with ordinary TCP or native VLESS UDP. Turn off Mux, XUDP and packet encoding modes that wrap multiple destinations. Standard domain, IPv4 and IPv6 destinations are supported. Public IPv6 still requires upstream IPv6 connectivity. The Worker checks both transports before reserving a slot, resolves names to validated addresses and uses AAAA only if A is empty. Private, local, reserved, ambiguous and port 25 destinations remain blocked.
+
+- `[VPN Policy]` identifies a refused destination, invalid account, expired subscription or exhausted limit. A session can use many WebSockets. Managed subscriptions have 64 slots, and trials allow one distinct active public IP. A new connection waits 180 ms and retries once on a full slot or IP limit. Manual limits still come from the account. After a lost network connection, the last unreleased reservation expires within 30 seconds of issue or renewal.
+- `[VPN Client]` identifies a partial, malformed or unsupported request. Empty disconnects are ignored. A mux warning means the client must send native VLESS instead. Keep ambiguous address types disabled.
+- `[VPN Gateway]` reports transport, DNS, backpressure, database and other operational failures. Early Container closure and WebSocket errors are distinct from a normal close. The gateway never prints the incoming header or the original exception text.
+
+After deploying with the production D1 binding, `GATEWAY_MODE=managed` and your existing secrets, check `/ready` and run these in Git Bash from the device allowed by the account. Use a dedicated active test UUID. The test consumes metered traffic.
+
+```bash
+read -rsp "Active test UUID: " TEST_UUID
+echo
+TEST_UUID="$TEST_UUID" node scripts/check-gateway.mjs
+unset TEST_UUID
+```
+
+Expect both TCP HTTP and UDP DNS replies. To test trial handoff, connect the first device and confirm a second network is denied. Disconnect the first device and retry on the second. In another terminal use `npx wrangler tail pn-worker --format pretty`. Share only the category and reason, never full request URLs or account credentials.
+
 ## Relay environment settings
 
 Set these as plain-text Worker variables in the Cloudflare dashboard under **Workers & Pages → pn-worker → Settings → Variables and Secrets**. The repository defaults are declared in `cloudflare.config.ts`.

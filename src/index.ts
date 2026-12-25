@@ -1,5 +1,6 @@
 import {landingPage} from "./portal/landing";
 import {vpnHosts} from "./portal/accounts";
+import {canonicalIp} from "./security/destination";
 import {serve} from "./network/gateway";
 export { PnRelay } from "./relay-container";
 import { handlePortal, reconcilePortal, type PortalEnv } from "./portal/http";
@@ -42,10 +43,10 @@ export default {
     if(path==="/vless"||path==="/ws"){
       if(request.headers.get("upgrade")?.toLowerCase()!=="websocket")return json({error:"websocket_required"},426);
       if(configured&&request.method==="GET"&&vpnHosts(env.PORTAL_ORIGIN!,env.VPN_CUSTOM_DOMAINS).some(host=>new URL(request.url).origin==="https://"+host)){
-        const ip=request.headers.get("CF-Connecting-IP");
-        if(!ip||!/^[a-f0-9:.]{2,64}$/i.test(ip))return json({error:"missing_ip"},403);
+        const ip=canonicalIp(request.headers.get("CF-Connecting-IP")??"");
+        if(!ip)return json({error:"missing_ip"},403);
         const [client,server]=Object.values(new WebSocketPair());
-        ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
+        ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay,request.headers.get("Sec-WebSocket-Protocol")).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
         return new Response(null,{status:101,webSocket:client});
       }
       return json({error:"gateway_unavailable",message:"Live VPN gateway remains disabled until shared admission and relay verification"},503);

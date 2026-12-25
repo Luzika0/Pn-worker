@@ -1,5 +1,9 @@
 import type { Lease, LeaseUsage, WorkerAdmissionClient } from "../security/admission";
 
+// A peer closed normally while a write was queued. Transport faults and
+// backpressure have distinct errors and must still propagate.
+export class PeerClosed extends Error {}
+
 export interface ByteChannel {
   read():Promise<Uint8Array|null>;
   write(data:Uint8Array):Promise<void>;
@@ -11,6 +15,7 @@ const MAX_CHUNK=256*1024;
 export interface RelayOptions {
   now?:()=>number;
   deadlineMs?:number;
+  signal?:AbortSignal;
 }
 function isClosedSocket(error: unknown): boolean {
   return error instanceof TypeError && /socket has been closed/i.test(error.message);
@@ -28,13 +33,15 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
   const arm=()=>{if(timer)clearTimeout(timer);timer=setTimeout(()=>{void abort();},Math.max(0,Math.min(timeout,(lease.expiresAt-clock())*1000)));};
   function locked(action:()=>Promise<void>):Promise<void>{const next=chain.then(action);chain=next.catch(()=>undefined);return next;}
   const send=(target:ByteChannel,chunk:Uint8Array,side:keyof LeaseUsage)=>locked(async()=>{
-    if(closed||lease.expiresAt<=clock()||chunk.byteLength>MAX_CHUNK)throw new Error("session closed");
+    if(closed)return;
+    if(lease.expiresAt<=clock())throw new Error("lease expired");
     if(usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget||lease.expiresAt-clock()<=5){
       const next=await service.renew(lease,{...usage});
       if(!next.id||next.sessionId!==lease.sessionId||next.generation!==lease.generation+1)throw new Error("invalid renewal");
       lease=next;usage={uploadedBytes:0,downloadedBytes:0};
       // A disconnect during renewal still needs to settle the new reservation.
-      if(closed||lease.expiresAt<=clock())throw new Error("session closed");
+      if(closed)return;
+      if(lease.expiresAt<=clock())throw new Error("lease expired");
       arm();
     }
     if(closed||lease.expiresAt<=clock()||usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget)throw new Error("lease exhausted");
@@ -43,20 +50,33 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
     await target.write(chunk);
   });
   const pump=async(source:ByteChannel,target:ByteChannel,side:keyof LeaseUsage)=>{
-    try{while(!closed){const chunk=await source.read();if(chunk===null)break;if(chunk.byteLength)await send(target,chunk,side);}}
+    try{
+      while(!closed){
+        const chunk=await source.read();
+        if(chunk===null)break;
+        // TCP reads are streams and can exceed the per-write bound.
+        for(let i=0;!closed && i<chunk.byteLength;i+=MAX_CHUNK)
+          await send(target,chunk.subarray(i,i+MAX_CHUNK),side);
+      }
+    }
     catch(error){
       // Closing either peer also closes the other channel. Its pending read/write
       // can reject with this runtime TypeError after an otherwise normal disconnect.
+      if(error instanceof PeerClosed)return;
       if(!closed||!isClosedSocket(error))throw error;
     }finally{await abort();}
   };
+  const disconnect=()=>{void abort();};
+  options.signal?.addEventListener("abort",disconnect,{once:true});
   arm();
   try{
+    if(options.signal?.aborted)return;
     if(initial.expiresAt<=clock()||initial.byteBudget<=0)throw new Error("invalid initial lease");
     const results=await Promise.allSettled([pump(client,upstream,"uploadedBytes"),pump(upstream,client,"downloadedBytes")]);
     const failure=results.find(r=>r.status==="rejected");
     if(failure?.status==="rejected")throw failure.reason;
   }finally{
+    options.signal?.removeEventListener("abort",disconnect);
     if(timer)clearTimeout(timer);
     await abort();
     await chain;

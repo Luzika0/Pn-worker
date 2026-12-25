@@ -46,7 +46,7 @@ it("settles a replacement reservation even if the peer closes during renewal",as
   await expect(relayTcp(client,upstream,{id:"old",sessionId:"s",generation:1,expiresAt:99,byteBudget:1},{
     async renew(l){end(null);await Promise.resolve();return {...l,id:"new",generation:2};},
     async release(l){released=l.id;}
-  },{now:()=>1})).rejects.toThrow("session closed");
+  },{now:()=>1})).resolves.toBeUndefined();
   expect(released).toBe("new");
 });
 
