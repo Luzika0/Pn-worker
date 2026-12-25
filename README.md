@@ -12,6 +12,14 @@ The public page and customer portal bundle their SVG artwork and variable fonts 
 
 Use `/health` for JSON health checks and `/ready` to check gateway readiness. A GET request to `/` with `Accept: application/json` also returns the health response.
 
+### Happ setup for iPhone
+
+After signing in at `/portal`, choose **Watch the Happ setup guide** for a 44-second walkthrough in English and Khmer. The App Store link opens Happ – Proxy Utility. The guide uses example screens with private identifiers removed. The MP4 lives at `public/tutorial/pn-cam-happ-v1.mp4`. Vite includes it as a same-origin static asset and the browser requests it only when the customer opens the player. No external video service, D1 change or new binding is required.
+
+Customers with a usable configuration see **Open in Happ** first. The browser sends the full VLESS link directly to the installed app using the `happ://add/` scheme on a tap. Avoid logging or sharing this URL. Browser and app support varies. If the profile does not appear, use **Copy link** and then **+ → Import from clipboard** in Happ. To import from a second screen, choose **QR code** on the dashboard and **+ → QR-Code** in Happ.
+
+Select the PN-CAM server, tap the power button and allow the iOS VPN configuration if prompted. Notifications are optional. Confirm that the connection timer starts. Test the app handoff and paste permissions on an iPhone after deployment. Run `node scripts/check-admin.mjs` for local browser checks with a synthetic account.
+
 ### Mobile layout checks
 
 Run the optional browser checks after `npm ci`. The script renders the local pages with their response headers, simulates a signed-out session and intercepts requests. It needs no Docker, Cloudflare credentials or live Telegram account.

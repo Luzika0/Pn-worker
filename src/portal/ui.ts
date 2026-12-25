@@ -39,6 +39,25 @@ p,small{color:#45616a}small{font-size:13px}
 progress{display:block;width:100%;height:7px;border:none;border-radius:8px;overflow:hidden;margin-top:9px;background:#d7eaeb}
 progress::-webkit-progress-bar{background:#d7eaeb}progress::-webkit-progress-value{background:#06877f}
 #task{overflow-wrap:anywhere;display:flex;flex-direction:column;justify-content:center;gap:14px;min-width:0}
+#openHapp{width:100%;justify-content:center;font-weight:750}
+#openHapp::after,#happHelp a::after{content:"";display:block;background:currentColor;width:16px;height:16px;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 19 19 5M5 5h14v14' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat}
+#happTip{font-size:14px;color:#265b64;background:#ecf9fa;border-radius:10px;padding:11px 13px}
+#happHelp{display:flex;align-items:center;gap:15px;flex-wrap:wrap;background:#0b303e;color:white;border-radius:20px;padding:17px 22px;margin:-14px 0 32px}
+#watchHapp{flex:1 1 235px;justify-content:flex-start;color:#f0ffff;gap:15px;text-align:left;padding:0;background:none}
+#watchHapp strong,#watchHapp small{display:block}
+#watchHapp strong{font-size:17px}
+#watchHapp small{color:#b7dcde;font-weight:500;margin-top:3px}
+#watchHapp svg{flex:none;color:var(--orange);border-radius:50%;box-shadow:0 0 0 5px #ffffff0f}
+#watchHapp:hover strong,#happHelp a:hover{text-decoration:underline}
+#happHelp a{border:1px solid #92cbca80;border-radius:11px;display:inline-flex;gap:8px;align-items:center;justify-content:center;min-height:44px;padding:8px 13px;font-size:14px}
+#happPlayer{padding:0;width:min(94vw,440px);max-width:94vw;max-height:96dvh;border:0;background:#0b303e;color:white;overflow:auto}
+#happPlayer .row{padding:8px 14px 8px 17px;flex-wrap:nowrap}
+#happPlayer h2{font-size:17px;text-align:left}
+#happPlayer button{margin:0;padding:7px 12px;flex:none}
+#happPlayer video{display:block;width:100%;max-height:calc(94dvh - 66px);aspect-ratio:9/16;background:#071f2b}
+#happPlayer p{padding:14px;color:#edfafa}
+#happPlayer a{color:#ffb243;text-decoration:underline}
+@media(max-width:540px){#happHelp{padding:18px}#happHelp a{width:100%}#watchHapp{gap:12px}#watchHapp strong{font-size:16px}}
 #actions>*{flex:1 1 110px}#actions{gap:8px}summary{font-weight:650;color:var(--accent);padding:8px 0}ol{padding-left:22px;color:#415963}li{margin:6px 0}
 textarea{padding:10px;width:100%;border:1px solid #c2dcde;background:#f6ffff;border-radius:10px}
 #plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px;margin:16px 0 30px}
@@ -79,15 +98,29 @@ ${signInPanel(offer)}
 <div id="overview"><div class="pass">${horizon}<div><span id="status" class="pill"></span></div>
 <div><h2 id="currentPlan"></h2><p id="expiry"></p></div><div id="usage" hidden></div></div>
 <div id="task" class="card"></div></div>
+<section id="happHelp" aria-label="Happ">
+<button id="watchHapp" aria-haspopup="dialog" aria-controls="happPlayer">
+<svg width="46" height="46" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="23" fill="currentColor"/><path fill="#0b303e" d="M19 13.8a1.4 1.4 0 0 0-2 1.2v18a1.4 1.4 0 0 0 2 1.2l15-9a1.4 1.4 0 0 0 0-2.4z"/></svg>
+<span><strong data-km="មើលវីដេអូភ្ជាប់ VPN ជាមួយ Happ">Watch the Happ setup guide</strong>
+<small data-km="iPhone · ៤៤ វិនាទី · ខ្មែរ និងអង់គ្លេស">iPhone · 44 seconds · English and Khmer</small></span></button>
+<a id="getHapp" href="https://apps.apple.com/app/id6504287215" target="_blank" rel="noopener noreferrer" data-km="ទាញយក Happ ពី App Store">Get Happ on the App Store</a>
+</section>
 <h2 id="plansTitle"></h2><p id="payment"></p><div id="plans"></div>
 <section class="card"><h2 data-km="ការទូទាត់ថ្មីៗ">Recent payments</h2><div id="orders"></div></section></section>
 </main><dialog id="qr" aria-labelledby="scan"><h2 id="scan" data-km="ស្កេនដោយកម្មវិធី VPN">Scan with your VPN app</h2>
 <img id="code" alt="VLESS QR"><p data-km="រក្សាកូដនេះជាសម្ងាត់។ អ្នកដែលមានកូដនេះអាចប្រើ VPN របស់អ្នក។">Keep this code private. Anyone who scans it can use your VPN.</p>
 <button id="close" data-km="បិទ">Close</button></dialog>
+<dialog id="happPlayer" aria-labelledby="happTitle">
+<div class="row spread"><h2 id="happTitle" data-km="របៀបប្រើ Happ លើ iPhone">Happ for iPhone</h2>
+<button type="button" id="closeHapp" data-km="បិទ">Close</button></div>
+<video id="happVideo" controls playsinline preload="none" aria-labelledby="happTitle"></video>
+<p id="videoError" hidden><span data-km="មិនអាចចាក់វីដេអូបានទេ។">Video unavailable.</span>
+<a href="/tutorial/pn-cam-happ-v1.mp4" download data-km="ទាញយកវីដេអូ">Download the video</a></p>
+</dialog>
 <script nonce="${nonce}">${script}\n${horizonScript}</script></body></html>`;
   return new Response(html,{headers:{
     "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
-    "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; img-src data:; font-src data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+    "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; img-src data:; media-src 'self'; font-src data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
   }});
 }
 
@@ -160,6 +193,7 @@ function clearPrivate(){
   $("task").replaceChildren();
 }
 function signedOut(){
+  $("happPlayer").close();
   clearPrivate();profile=null;
   document.body.classList.add("guest");
   $("member").hidden=$("logout").hidden=true;
@@ -184,6 +218,16 @@ function button(label,fn,cls){
   const b=element("button",label,cls);b.onclick=()=>run(b,fn);return b;
 }
 function setup(task,link){
+  const open=element("button",t("Open in Happ","បើកក្នុង Happ"));
+  open.id="openHapp";
+  const tip=element("p",t("If Happ doesn’t import your plan, tap Copy link. In Happ, tap + and choose Import from clipboard.","បើ Happ មិនបាននាំចូលគម្រោង សូមចុច ចម្លងតំណ។ បើក Happ ចុច + រួចជ្រើស Import from clipboard។"));
+  tip.id="happTip";tip.hidden=true;tip.setAttribute("role","status");
+  open.onclick=()=>{
+    if(!link.startsWith("vless://")||link!==profile?.vless)return;
+    tip.hidden=false;
+    // Hand the complete URI to the installed app only on a customer tap.
+    try{location.assign("happ://add/"+link)}catch{ /* Clipboard and QR remain available. */ }
+  };
   const controls=element("div",undefined,"row");controls.id="actions";
   const details=element("details"),raw=element("textarea");
   raw.readOnly=true;raw.rows=4;raw.setAttribute("aria-label","VLESS");
@@ -192,18 +236,19 @@ function setup(task,link){
   controls.append(button(t("Copy link","ចម្លងតំណ"),async()=>{
     try{await navigator.clipboard.writeText(link);notice(t("Copied. Import from clipboard in your VPN app.","បានចម្លង។ សូមនាំចូលពីក្តារតម្បៀតខ្ទាស់ក្នុងកម្មវិធី VPN។"))}
     catch{details.open=true;raw.value=link;raw.focus();raw.select();notice(t("Select and copy the link below.","សូមចម្លងតំណខាងក្រោម។"))}
-  }),button(t("QR code","កូដ QR"),async()=>{
+  },"soft"),button(t("QR code","កូដ QR"),async()=>{
     const result=await api("/config-qr");
     $("code").src=result.image;$("qr").showModal();
   },"soft"));
   const guide=element("details"),steps=element("ol");
   for(const step of [
-    t("Open a VLESS app such as v2rayNG, v2rayN or Hiddify.","បើកកម្មវិធី VLESS ដូចជា v2rayNG, v2rayN ឬ Hiddify។"),
-    t("Choose Add profile, then import from clipboard or scan the QR code on another screen.","ជ្រើសបន្ថែមប្រវត្តិរូប រួចនាំចូលតំណដែលបានចម្លង ឬស្កេនកូដ QR ពីអេក្រង់ផ្សេង។"),
-    t("Select PN-CAM and tap Connect. Allow the VPN connection when prompted.","ជ្រើស PN-CAM ហើយចុចភ្ជាប់។ អនុញ្ញាតការភ្ជាប់ VPN ពេលកម្មវិធីស្នើសុំ។")
+    t("Install Happ and open it. Notifications are optional.","ដំឡើង និងបើក Happ។ អ្នកអាចជ្រើសរើសទទួល ឬមិនទទួលការជូនដំណឹង។"),
+    t("Tap Open in Happ above. If PN-CAM appears in the server list, skip to the last step.","ចុច បើកក្នុង Happ។ បើឃើញ PN-CAM ក្នុងបញ្ជីម៉ាស៊ីនមេ សូមទៅជំហានចុងក្រោយ។"),
+    t("Otherwise tap Copy link, open Happ and tap + → Import from clipboard. Choose Allow Paste if asked. You can also scan the QR code on a second screen.","បើមិនឃើញ សូមចុច ចម្លងតំណ។ បើក Happ ចុច + រួចជ្រើស Import from clipboard និង Allow Paste បើមានសំណើ។ អ្នកក៏អាចស្កេនកូដ QR ពីអេក្រង់ផ្សេងបានដែរ។"),
+    t("Select PN-CAM, tap the power button and allow the VPN configuration if prompted. Look for CONNECTED.","ជ្រើស PN-CAM ចុចប៊ូតុងភ្ជាប់ រួចចុច Allow បើមានសំណើបន្ថែមការកំណត់ VPN។ ពិនិត្យពាក្យ CONNECTED។")
   ])steps.append(element("li",step));
   guide.append(element("summary",t("How to connect","របៀបភ្ជាប់")),steps);
-  task.append(element("h2",t("Connect your device","ភ្ជាប់ឧបករណ៍របស់អ្នក")),element("p",t("Import your private link into a VLESS app. Keep it secret.","នាំចូលតំណឯកជនទៅក្នុងកម្មវិធី VLESS។ កុំចែករំលែកតំណនេះ។")),controls,guide,details);
+  task.append(element("h2",t("Connect your device","ភ្ជាប់ឧបករណ៍របស់អ្នក")),element("p",t("Import your private link into a VLESS app. Keep it secret.","នាំចូលតំណឯកជនទៅក្នុងកម្មវិធី VLESS។ កុំចែករំលែកតំណនេះ។")),open,tip,controls,guide,details);
 }
 function planName(plan){
   return km?({"14d":"១៤ ថ្ងៃ","1m":"១ ខែ","3m":"៣ ខែ"}[plan.id]||plan.label):plan.label;
@@ -326,6 +371,20 @@ function render(p){
 async function refresh(){render(await api("/me"))}
 $("refresh").onclick=()=>run($("refresh"),refresh);
 $("logout").onclick=()=>run($("logout"),async()=>{await api("/logout","POST",{});signedOut();location.replace("/")});
+const player=$("happPlayer"),video=$("happVideo");
+$("watchHapp").onclick=()=>{
+  if(!profile)return;
+  $("videoError").hidden=true;
+  player.showModal();
+  video.src="/tutorial/pn-cam-happ-v1.mp4";
+  video.play().catch(()=>{ /* The native play button also works with autoplay disabled. */ });
+};
+video.onerror=()=>{if(player.open&&video.hasAttribute("src"))$("videoError").hidden=false};
+$("closeHapp").onclick=()=>player.close();
+player.onclose=()=>{
+  video.pause();video.removeAttribute("src");video.load();
+  $("videoError").hidden=true;
+};
 $("close").onclick=()=>$("qr").close();
 $("qr").onclose=()=>$("code").removeAttribute("src");
 $("lang").onclick=()=>{

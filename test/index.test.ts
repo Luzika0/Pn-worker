@@ -71,3 +71,17 @@ it("bundles the same network artwork and fonts for Telegram and the customer ove
   expect(html).toContain("Pause animation");
   expect(html).toContain("prefers-reduced-motion");
 });
+
+it("provides a same-origin, on-demand Happ guide and a private in-app handoff",async()=>{
+  const r=await exports.default.fetch("https://example.com/portal");
+  expect(r.headers.get("Content-Security-Policy")).toContain("media-src 'self'");
+  expect(r.headers.get("Referrer-Policy")).toBe("no-referrer");
+  const body=await r.text();
+  expect(body).toContain("https://apps.apple.com/app/id6504287215");
+  expect(body).toContain('id="watchHapp"');
+  expect(body).toContain('id="happVideo" controls playsinline preload="none"');
+  expect(body).not.toMatch(/<video[^>]*\ssrc=/);
+  expect(body).toContain("/tutorial/pn-cam-happ-v1.mp4");
+  expect(body).toContain('location.assign("happ://add/"+link)');
+  expect(body).toContain('open,tip,controls,guide,details');
+});

@@ -1,4 +1,5 @@
 // Local UI checks with synthetic data, no network or administrator secrets.
+import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { chromium } from "playwright";
@@ -17,6 +18,10 @@ try{
   p.setDefaultTimeout(4500);
   const base="https://pn-cam.invalid";
   const errors=[],calls=[];
+  let mediaRequests=0,appNavigation="";
+  const cdp=await p.context().newCDPSession(p);
+  await cdp.send("Page.enable");
+  cdp.on("Page.frameRequestedNavigation",e=>{if(e.url.startsWith("happ:"))appNavigation=e.url});
   p.on("pageerror",e=>{errors.push(e.message);console.error(e.message)});
   p.on("dialog",d=>d.accept());
   const plans=[{id:"14d",label:"14 days",days:14,cents:89},{id:"1m",label:"1 month",days:30,cents:149},{id:"3m",label:"3 months",days:90,cents:399}];
@@ -36,6 +41,13 @@ try{
   await p.route("**/*",async r=>{
     const req=r.request(),url=new URL(req.url());
     assert.equal(url.origin,base);
+    if(url.pathname==="/tutorial/pn-cam-happ-v1.mp4"){
+      mediaRequests++;
+      assert.equal(url.search,"");
+      const body=readFileSync(new URL("../public/tutorial/pn-cam-happ-v1.mp4",import.meta.url));
+      assert.equal(body.toString("ascii",4,8),"ftyp");
+      return r.fulfill({contentType:"video/mp4",body});
+    }
     if(["/","/admin","/portal"].includes(url.pathname)){
       const shown=offer.published?offer:null;
       const res=url.pathname==="/admin"?adminPage():url.pathname==="/"?landingPage(base,false,shown):customerPage(shown);
@@ -59,7 +71,7 @@ try{
       "admin/me":{ok:true},"admin/accounts":{accounts},"admin/members":{members,plans,managed:true},"admin/live":{live},
       "admin/settings":{address:"104.18.36.89",host:"pn-cam.invalid",hosts:["pn-cam.invalid"]},
       "admin/khpay":{usage:{},payway_link_set:true,aba_available:true,webhookConfigured:true,migrated:true,live:true,callback:base},
-      me:profile,trial:profile,"ip-request":profile
+      "config-qr":{image:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"},me:profile,trial:profile,"ip-request":profile
     }[path]??{ok:true};
     return r.fulfill({json});
   });
@@ -147,14 +159,46 @@ try{
   await p.goto(base+"/portal");
   await p.getByText("New Year special",{exact:true}).last().waitFor();
   await p.getByText(/12.5 GB · 5 days · 1 public IP/).waitFor();
+  assert.equal(await p.locator("#openHapp").count(),0);
+  assert.equal(mediaRequests,0);
   await p.getByText("Request free trial",{exact:true}).click();
   await p.getByText("Trial requested",{exact:true}).waitFor();
   assert.deepEqual(calls.at(-1),["trial",{revision:2}]);
-  Object.assign(profile,{status:"Active",plan:"1 month",vless:"vless://"+accounts[0].uuid+"@104.18.36.89:443",canRequestIps:true,usage:{clientIpLimit:3},request:null});
+  Object.assign(profile,{status:"Active",plan:"1 month",vless:"vless://"+accounts[0].uuid+"@104.18.36.89:443?security=tls&type=ws&path=%2Fws#PN-CAM%20%C2%B7%201%20month",canRequestIps:true,usage:{clientIpLimit:3},request:null});
   await p.click("#refresh");
+  await p.waitForSelector("#openHapp");
+  assert.equal(await p.getAttribute("#getHapp","href"),"https://apps.apple.com/app/id6504287215");
+  assert.ok(await p.evaluate(()=>document.getElementById("openHapp").nextElementSibling.nextElementSibling.id==="actions"));
+  assert.equal(mediaRequests,0);
+  await p.click("#openHapp");
+  await p.waitForSelector("#happTip");
+  assert.equal(appNavigation,"happ://add/"+profile.vless);
+  await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>{window.testCopy=v}}}));
+  await p.getByText("Copy link",{exact:true}).click();
+  assert.equal(await p.evaluate(()=>window.testCopy),profile.vless);
+  await p.getByText("QR code",{exact:true}).click();
+  await p.waitForSelector("#qr[open]");
+  await p.click("#close");
+  await p.click("#watchHapp");
+  await p.waitForSelector("#happPlayer[open]");
+  await p.waitForFunction(()=>document.querySelector("#happVideo").readyState>=2||!document.querySelector("#videoError").hidden);
+  assert.ok(mediaRequests>0);
+  if(await p.evaluate(()=>document.createElement("video").canPlayType('video/mp4; codecs="avc1.640028"'))){
+    await p.waitForFunction(()=>document.querySelector("#happVideo").currentTime>0);
+    assert.ok(Math.abs(await p.evaluate(()=>document.querySelector("#happVideo").duration)-44)<0.2);
+  }
+  for(const [width,height] of [[320,568],[844,390],[375,812]]){
+    await p.setViewportSize({width,height});await fit("video "+width);
+  }
+  await p.click("#closeHapp");
+  await p.waitForFunction(()=>!document.querySelector("#happVideo").hasAttribute("src"));
   await p.getByText("Ask admin for more IPs",{exact:true}).click();
   await p.getByText(/Your request for more IPs/).waitFor();
   await p.click("#lang");await fit("Khmer profile");
+  assert.equal(await p.textContent("#openHapp"),"បើកក្នុង Happ");
+  for(const width of [280,320,375,768,1024]){
+    await p.setViewportSize({width,height:844});await fit("Khmer connect "+width);
+  }
   assert.deepEqual(errors,[]);
-  console.log("Passed 200-account navigation, search, trial publication, trial approval, IP editing, KHPAY, customer requests and responsive layout.");
+  console.log("Passed 200-account navigation, search, trial publication, trial approval, IP editing, KHPAY, Happ handoff and video, customer requests and responsive layout.");
 }finally{await browser.close()}
