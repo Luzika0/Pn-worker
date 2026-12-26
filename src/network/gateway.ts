@@ -2,7 +2,8 @@ import { connect } from "cloudflare:sockets";
 import { classifyVless, type RouteDecision } from "../vless/hybrid";
 import { ipTarget, xudpChannel, xudpHeader, XUDP_HEADER_LIMIT } from "../vless/xudp";
 import { ProtocolError } from "../vless/protocol";
-import { addresses } from "./dns";
+import type { NetworkOptions } from "./tuning";
+import { addresses, planDial, type DialPlan } from "./dns";
 export { addresses } from "./dns";
 import { databaseReason } from "./database";
 import { SocketFault, webChannel } from "./channel";
@@ -84,7 +85,7 @@ export async function destination(host: string, port: number): Promise<string> {
 }
 // Only race the initial TCP handshakes. No application bytes go to the
 // second address unless it wins. A pending or late losing socket is closed.
-export async function connectTcp(ips: string[], port: number, signal: AbortSignal, dial = tcp): Promise<ByteChannel> {
+export async function connectTcp(ips: string[], port: number, signal: AbortSignal, dial = tcp, plan?: DialPlan): Promise<ByteChannel> {
     signal.throwIfAborted();
     if (!ips.length) throw Error("TCP connect failed");
     const result = Promise.withResolvers<ByteChannel>();
@@ -105,10 +106,12 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
         if (done || started>=Math.min(ips.length,2)) return;
         const index=started++;
         try {
+            const began = Date.now();
             const channel=await dial(ips[index],port,attempts[index].signal);
             if (done) { await channel.close(); return; }
             finish(index);
             result.resolve(channel);
+            plan?.won(ips[index], Date.now()-began);
         } catch(error) {
             if (done) return;
             restricted ||= isWorkerEgressBlocked(error);
@@ -123,7 +126,7 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
         }
     }
     signal.addEventListener("abort",cancel,{once:true});
-    if (ips.length>1) stagger=setTimeout(()=>{void start();},250);
+    if (ips.length>1) stagger=setTimeout(()=>{void start();},plan?.delay ?? 250);
     void start();
     return result.promise;
 }
@@ -166,7 +169,7 @@ async function containerRelay(stub: DurableObjectStub<PnRelay>, ip: string, port
     return channel;
 }
 
-export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: () => DurableObjectStub<PnRelay>, protocol?: string|null) {
+export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={}) {
     const client = webChannel(ws);
     const {signal} = client;
     const timeout = setTimeout(()=>client.fail(1008,new ProtocolError("header_timeout")),10000);
@@ -202,11 +205,12 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
                     if (xudp) {
                         source=xudpChannel(client,v,ips[0],async(host,port)=>(await resolve(host,port))[0]);
                     }
-                    return containerRelay(relay(),ips[0],v.port,xudp?3:2,signal);
+                    return containerRelay(relay(v.uuid),ips[0],v.port,xudp?3:2,signal);
                 }
                 stage = "tcp-connect";
                 try {
-                    const channel = await connectTcp(ips,v.port,signal);
+                    const plan = planDial(v.address,v.port,ips,tuning);
+                    const channel = await connectTcp(plan?.ips ?? ips,v.port,signal,tcp,plan);
                     direct = true;
                     return channel;
                 }
@@ -216,7 +220,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
                     stage = "tcp-fallback";
                     transport = "tcp-fallback";
                     console.info("[VPN Gateway] tcp-fallback","egress_restricted");
-                    return containerRelay(relay(),ips[0],v.port,1,signal);
+                    return containerRelay(relay(v.uuid),ips[0],v.port,1,signal);
                 }
             };
             const pending = open();

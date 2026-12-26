@@ -104,7 +104,7 @@ CREATE INDEX IF NOT EXISTS vpn_active ON vpn_leases(uuid,spent,deadline);
 CREATE INDEX IF NOT EXISTS vpn_gc ON vpn_leases(deadline);
 CREATE TRIGGER IF NOT EXISTS vpn_reserve AFTER INSERT ON vpn_leases BEGIN
  INSERT INTO vpn_meter(uuid,epoch,ip,used) VALUES(NEW.uuid,NEW.epoch,NEW.ip,NEW.budget)
- ON CONFLICT(uuid,epoch) DO UPDATE SET used=used+NEW.budget;
+ ON CONFLICT(uuid,epoch) DO UPDATE SET used=used+NEW.budget,ip=NEW.ip;
 END;
 CREATE TRIGGER IF NOT EXISTS vpn_refund AFTER UPDATE OF spent ON vpn_leases
 WHEN OLD.spent IS NULL AND NEW.spent IS NOT NULL BEGIN

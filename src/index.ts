@@ -7,15 +7,17 @@ import {checkDatabase, databaseReason} from "./network/database";
 export { PnRelay } from "./relay-container";
 import { handlePortal, reconcilePortal, type PortalEnv } from "./portal/http";
 
-interface Env extends PortalEnv {}
+import {relayName,type NetworkOptions} from "./network/tuning";
+
+interface Env extends PortalEnv,NetworkOptions {}
 const json=(data:object,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
 
 export default {
   async scheduled(_controller:ScheduledController,env:Env):Promise<void>{await reconcilePortal(env);},
   async fetch(request:Request,env:Env,ctx?:ExecutionContext):Promise<Response>{
-    const relay=()=>{
+    const relay=(uuid:string)=>{
       if(!ctx)throw Error("Missing Worker context");
-      return (ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay.getByName("pn-worker-udp-v1");
+      return (ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay.getByName(relayName(uuid,env.RELAY_INSTANCE_COUNT));
     };
     const configured=env.GATEWAY_MODE==="managed"&&!!env.PORTAL_DB&&!!env.PORTAL_ORIGIN&&!!ctx;
     const path=new URL(request.url).pathname;
@@ -54,7 +56,7 @@ export default {
         const ip=canonicalIp(request.headers.get("CF-Connecting-IP")??"");
         if(!ip)return json({error:"missing_ip"},403);
         const [client,server]=Object.values(new WebSocketPair());
-        ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay,request.headers.get("Sec-WebSocket-Protocol")).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
+        ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay,request.headers.get("Sec-WebSocket-Protocol"),env).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
         return new Response(null,{status:101,webSocket:client});
       }
       return json({error:"gateway_unavailable",message:"Live VPN gateway remains disabled until shared admission and relay verification"},503);

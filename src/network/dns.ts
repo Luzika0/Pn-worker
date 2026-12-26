@@ -1,10 +1,12 @@
+import type { NetworkOptions } from "./tuning";
 import { canonicalIp, destinationDenial, isAllowedDestination } from "../security/destination";
 
 type RecordData = {type:number; data:string; TTL?:number};
 
 // Only plain public answers can be reused. No per-request promises, fetch
 // objects, client identity or admission state can cross Worker requests.
-const cache = new Map<string, { until:number; ips:string[] }>();
+type Answer = { until:number; ips:string[]; ports?:Map<number,{ip:string;ms:number}> };
+const cache = new Map<string, Answer>();
 const MAX_NAMES = 512;
 
 function lifetime(records: RecordData[], headers: Headers) {
@@ -71,4 +73,28 @@ export async function addresses(host: string, port: number,
         return selected;
     }
     throw Error("DNS no A records");
+}
+
+export type DialPlan = { ips:string[]; delay:number; won(ip:string,ms:number):void };
+
+// Learn from the first successful handshake. A delayed loser or a late
+// completion for an expired/replaced DNS answer must never update the next one.
+export function planDial(host:string,port:number,ips:string[],options:NetworkOptions):DialPlan|undefined {
+    const prefer = options.FASTEST_IP_ENABLED === "true";
+    const adaptive = options.ADAPTIVE_TCP_ENABLED === "true";
+    if ((!prefer && !adaptive) || ips.length !== 2) return;
+    const name = host.toLowerCase();
+    const answer = cache.get(name);
+    if (!answer || answer.until <= Date.now() || !answer.ips.every((ip,i)=>ip===ips[i])) return;
+    const previous = answer.ports?.get(port);
+    return {
+        ips: prefer && previous?.ip === ips[1] ? [ips[1],ips[0]] : ips,
+        delay: adaptive && previous ? Math.max(100,Math.min(250,2*previous.ms)) : 250,
+        won(ip,ms) {
+            if (answer.until <= Date.now() || cache.get(name)!==answer || !answer.ips.includes(ip)) return;
+            const ports = answer.ports ??= new Map<number,{ip:string;ms:number}>();
+            if (ports.size >= 8 && !ports.has(port)) ports.delete(ports.keys().next().value!);
+            ports.set(port,{ip,ms:Math.max(1,ms)});
+        }
+    };
 }

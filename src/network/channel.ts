@@ -115,9 +115,19 @@ export function webChannel(ws: WebSocket, upstream = false) {
                 while (ws.bufferedAmount > SEND_LOW || ws.bufferedAmount + b.byteLength > SEND_HIGH) {
                     const remaining = deadline - Date.now();
                     if (remaining <= 0) throw new SocketFault("write_backpressure", side);
-                    await new Promise<void>(resolve => setTimeout(resolve, Math.min(delay, remaining)));
+                    const before = ws.bufferedAmount;
+                    await new Promise<void>(resolve => {
+                        const resume = () => {
+                            clearTimeout(timer);
+                            signal.removeEventListener("abort",resume);
+                            resolve();
+                        };
+                        const timer = setTimeout(resume, Math.min(delay, remaining));
+                        signal.addEventListener("abort",resume,{once:true});
+                    });
                     ensureOpen();
-                    delay = Math.min(32, delay * 2);
+                    // React quickly to a draining peer, back off only while stalled.
+                    delay = ws.bufferedAmount < before ? 4 : Math.min(32, delay * 2);
                 }
             }
             try { ws.send(b); } catch (error) {
