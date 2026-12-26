@@ -34,6 +34,7 @@ export function adminPage(){
 @font-face{font-family:Manrope;src:url("${manrope}") format("woff2");font-weight:200 800;font-display:swap}
 @font-face{font-family:Khmer;src:url("${khmer}") format("woff2");font-display:swap}
 ${adminStyles}
+.sellerEntry{color:#08605d;font-weight:800;text-decoration:none}
 </style></head><body>
 <div id="notice" role="status" hidden></div>
 <main id="login" hidden><section class="card">${brand}
@@ -57,7 +58,7 @@ ${adminStyles}
 </aside>
 <main class="workspace">
 <header><div><div id="sync"><i></i><span id="syncText">Loading accounts</span></div><h1 id="title">VPN accounts</h1></div>
-<div class="actions"><button id="refresh" aria-label="Refresh dashboard">${icon("refresh")}</button>
+<div class="actions"><a href="/admin/resellers" class="sellerEntry">Resellers</a><button id="refresh" aria-label="Refresh dashboard">${icon("refresh")}</button>
 <button id="new" aria-label="New account" aria-controls="createView" class="primary">${icon("plus")}<span>New account</span></button></div></header>
 <p id="gatewayWarning" hidden>Managed VPN access is off. Enable the gateway before granting trials.</p>
 <section id="directory">

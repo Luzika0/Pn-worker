@@ -1,5 +1,5 @@
 import { HttpError } from "./accounts";
-import type { Plan } from "./plans";
+
 
 const API = "https://khpay.site/api/v1";
 export const webhookPath = "/api/portal/khpay/webhook";
@@ -67,11 +67,11 @@ export function hostedUrl(tx:string):string {
   return "https://khpay.site/pay/"+tx;
 }
 
-export async function generate(key:string,origin:string,id:string,plan:Plan){
+export async function generate(key:string,origin:string,id:string,plan:{label:string;cents:number},page:"/portal"|"/reseller"="/portal"){
   const result=await call(key,"/qr/generate",{
     amount:plan.cents/100,currency:"USD",note:"PN-CAM "+plan.label+" #"+id,
-    success_url:origin+"/portal?khpay=return&order="+id,
-    cancel_url:origin+"/portal?khpay=cancel&order="+id,
+    success_url:origin+page+"?khpay=return&order="+id,
+    cancel_url:origin+page+"?khpay=cancel&order="+id,
     callback_url:origin+webhookPath,metadata:{order_id:id}
   },id);
   const tx=result.transaction_id;
@@ -121,7 +121,7 @@ export async function signedEvent(headers:Headers,raw:Uint8Array<ArrayBuffer>,se
   const data=object(body.data)?body.data:body;
   const tx=data.transaction_id;
   if(typeof tx!=="string"||!transactionId.test(tx)||!object(data.metadata)||typeof data.metadata.order_id!=="string"||
-     !/^[a-f0-9]{20}$/.test(data.metadata.order_id)||data.currency!=="USD"||cents(data.amount)<1||
+     !/^(?:rs_)?[a-f0-9]{20}$/.test(data.metadata.order_id)||data.currency!=="USD"||cents(data.amount)<1||
      (body.event==="payment.paid"&&data.status!==undefined&&data.status!=="paid"))
     throw new HttpError(400,"Invalid KHPAY event");
   return {event:body.event,id:data.metadata.order_id,tx,amount:cents(data.amount)};

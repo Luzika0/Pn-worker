@@ -1,3 +1,4 @@
+import {purchaseEvent,reconcilePurchases} from "./reseller-pay";
 import { HttpError } from "./accounts";
 import { randomHex } from "./crypto";
 import type { Plan } from "./plans";
@@ -118,6 +119,7 @@ export async function webhook(db:D1Database,env:CheckoutEnv,headers:Headers,raw:
   apiKey(env);
   const event=await khpay.signedEvent(headers,raw,env.KHPAY_WEBHOOK_SECRET!);
   if(!event)return;
+  if(event.id.startsWith("rs_"))return purchaseEvent(db,apiKey(env),event);
   const order=await find(db,event.id);
   if(!order.transaction_id)throw new HttpError(503,"Payment registration pending");
   if(order.transaction_id!==event.tx||order.amount_cents!==event.amount)throw new HttpError(409,"Payment mismatch");
@@ -134,4 +136,5 @@ export async function reconcilePayments(db:D1Database,env:CheckoutEnv){
     AND c.checked_at<? AND c.created_at>? ORDER BY c.checked_at,c.created_at LIMIT 10`).bind(t-60,t-86400).all<Order>();
   const results=await Promise.allSettled(rows.results.map(row=>verify(db,env,row)));
   if(results.some(result=>result.status==="rejected"))console.warn("[KHPAY] Pending transaction verification failed");
+  await reconcilePurchases(db,apiKey(env)).catch(error=>{if(!/no such table: (main\.)?reseller_orders/i.test(String(error)))throw error;});
 }

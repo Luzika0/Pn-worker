@@ -45,6 +45,7 @@ export async function accountRoute(db:D1Database,path:string,method:string,hosts
       FROM vpn_access a LEFT JOIN vpn_manual v ON v.uuid=a.uuid
       LEFT JOIN portal_managed p ON p.uuid=a.uuid LEFT JOIN portal_members m ON m.telegram_sub=p.telegram_sub
       LEFT JOIN vpn_meter q ON q.uuid=a.uuid AND q.epoch=a.quota_epoch
+      WHERE v.uuid IS NOT NULL OR p.uuid IS NOT NULL
       ORDER BY coalesce(v.created_at,m.created_at) DESC,a.uuid`).all();
     return result({accounts:accounts.results});
   }

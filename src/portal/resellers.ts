@@ -1,0 +1,128 @@
+import qr from "qrcode-generator";
+import {HttpError,settings} from "./accounts";
+import {UUID,vlessLink} from "./plans";
+import {buy,checkPurchase,price} from "./reseller-pay";
+
+type Body=Record<string,unknown>;
+type Balance={owner:string;enabled:number;purchased:number;allocated:number};
+type Customer={uuid:string;name:string;ip_limit:number;quota_bytes:number;revision:number;blocked:number;expires_at:number|null};
+function integer(n:unknown,min:number,max:number){
+  if(typeof n!=="number"||!Number.isSafeInteger(n)||n<min||n>max)
+    throw new HttpError(400,"Enter a whole number from "+min+" to "+max);
+  return n;
+}
+function fields(b:Body,old?:Customer){
+  const name=b.name===undefined?old?.name:b.name;
+  if(typeof name!=="string"||!name.trim()||name.trim().length>64)throw new HttpError(400,"Enter a customer name");
+  const limit=integer(b.ipLimit===undefined?old?.ip_limit:b.ipLimit,1,65535);
+  const gb=b.gb===undefined?(old?.quota_bytes??0)/1e9:b.gb;
+  if(typeof gb!=="number"||!Number.isInteger(gb*10)||gb<0||gb>1e6)throw new HttpError(400,"Use 0 to 1,000,000 GB in steps of 0.1");
+  const expiry=b.expiresAt===undefined?old?.expires_at??null:b.expiresAt;
+  if(expiry!==null)integer(expiry,1,253402300799);
+  if(b.blocked!==undefined&&typeof b.blocked!=="boolean")throw new HttpError(400,"Invalid suspension");
+  return {name:name.trim(),limit,quota:Math.round(gb*1e9),expiry:expiry as number|null,blocked:b.blocked===undefined?old?.blocked??0:Number(b.blocked)};
+}
+export async function resellerEnabled(db:D1Database,owner:string){
+  try{return !!await db.prepare("SELECT 1 FROM portal_resellers WHERE owner=? AND enabled=1").bind(owner).first();}
+  catch(e){if(/no such table: (main\.)?portal_resellers/i.test(String(e)))return false;throw e;}
+}
+export async function directory(db:D1Database,method:string,b:Body){
+  if(method==="GET"){
+    const rows=await db.prepare(`SELECT m.telegram_sub AS owner,m.display_name AS name,
+      r.enabled,r.purchased,r.allocated FROM portal_members m LEFT JOIN reseller_balance r ON m.telegram_sub=r.owner
+      WHERE m.telegram_sub NOT GLOB '*[^0-9]*' AND length(m.telegram_sub) BETWEEN 1 AND 32
+      ORDER BY r.enabled DESC,m.display_name,m.telegram_sub`).all();
+    return {members:rows.results,price:await price(db)};
+  }
+  if(method==="PUT"){
+    const saved=await db.prepare(`INSERT INTO reseller_pricing(id,cents,revision)
+      SELECT 1,?,1 WHERE coalesce((SELECT revision FROM reseller_pricing WHERE id=1),0)=?
+      ON CONFLICT(id) DO UPDATE SET cents=excluded.cents,revision=reseller_pricing.revision+1 RETURNING cents,revision`)
+      .bind(integer(b.cents,1,100000),integer(b.revision,0,Number.MAX_SAFE_INTEGER)).first();
+    if(!saved)throw new HttpError(409,"Pricing changed. Refresh to try again.");
+    return saved;
+  }
+  if(method==="POST"){
+    if(typeof b.owner!=="string"||!/^\d{1,32}$/.test(b.owner)||typeof b.enabled!=="boolean")
+      throw new HttpError(400,"Select a Telegram member");
+    const row=await db.prepare(`INSERT INTO portal_resellers(owner,enabled,created_at)
+      SELECT telegram_sub,?,unixepoch() FROM portal_members WHERE telegram_sub=?
+      ON CONFLICT(owner) DO UPDATE SET enabled=excluded.enabled RETURNING owner,enabled`)
+      .bind(Number(b.enabled),b.owner).first();
+    if(!row)throw new HttpError(404,"Telegram member not found");
+    return row;
+  }
+  throw new HttpError(405,"Method unavailable");
+}
+type Scope={db:D1Database;owner:string;admin:boolean;hosts:string[];base:string;key?:string;rate:()=>Promise<void>};
+export async function resellerRoute(scope:Scope,path:string,method:string,b:Body){
+  const {db,owner,admin,hosts,base,key}=scope;
+  const balance=await db.prepare("SELECT * FROM reseller_balance WHERE owner=?").bind(owner).first<Balance>();
+  if(!balance||(!admin&&!balance.enabled))throw new HttpError(403,"Reseller access is disabled");
+  if(!path&&method==="GET"){
+    const [customers,orders,pricing]=await Promise.all([
+      db.prepare(`SELECT c.handle,c.name,c.ip_limit,c.quota_bytes,c.expires_at,c.revision,c.blocked,
+        coalesce(q.used,0) AS used,
+        (SELECT count(DISTINCT ip) FROM vpn_leases WHERE uuid=c.uuid AND spent IS NULL AND deadline>unixepoch()) AS live
+        FROM reseller_customers c LEFT JOIN vpn_meter q ON q.uuid=c.uuid AND q.epoch=1
+        WHERE c.owner=? AND c.deleted_at IS NULL ORDER BY c.created_at DESC,c.uuid`).bind(owner).all(),
+      db.prepare(`SELECT id,quantity,unit_cents,created_at,paid_at,expires_at,closed,transaction_id
+        FROM reseller_orders WHERE owner=? ORDER BY created_at DESC,id LIMIT 25`).bind(owner).all(),price(db)
+    ]);
+    return {...balance,price:pricing,checkout:!admin&&!!key,customers:customers.results,orders:orders.results};
+  }
+  if(!admin&&method==="POST"&&path.startsWith("/orders")){
+    if(!key)throw new HttpError(503,"Purchases are currently disabled");
+    await scope.rate();
+    if(path==="/orders")return buy(db,key,base,owner,b);
+    const match=path.match(/^\/orders\/(rs_[a-f0-9]{20})\/check$/);
+    if(match)return checkPurchase(db,key,match[1],owner,b.transaction_id);
+  }
+  if(path==="/customers"&&method==="POST"){
+    const a=fields(b),uuid=crypto.randomUUID();
+    if(a.expiry!==null&&a.expiry<=Date.now()/1000)throw new HttpError(400,"Choose a future expiration");
+    // A single conditional write arbitrates concurrent tabs competing for the last slot.
+    const row=await db.prepare(`INSERT INTO reseller_customers(uuid,handle,owner,name,created_at,ip_limit,quota_bytes,expires_at,blocked)
+      SELECT ?,?,owner,?,unixepoch(),?,?,?,? FROM reseller_balance WHERE owner=? AND enabled=1
+      AND purchased-allocated>=? AND NOT EXISTS(SELECT 1 FROM vpn_access WHERE uuid=?)
+      AND NOT EXISTS(SELECT 1 FROM vpn_manual WHERE uuid=?) RETURNING handle`)
+      .bind(uuid,crypto.randomUUID(),a.name,a.limit,a.quota,a.expiry,a.blocked,owner,a.limit,uuid,uuid).first();
+    if(!row)throw new HttpError(409,"Not enough available IPs. Refresh your balance.");
+    return row;
+  }
+  const m=path.match(/^\/customers\/([0-9a-f-]+)(\/config)?$/);
+  if(!m||!UUID.test(m[1]))throw new HttpError(404,"Unknown resource");
+  const old=await db.prepare("SELECT * FROM reseller_customers WHERE owner=? AND handle=? AND deleted_at IS NULL")
+    .bind(owner,m[1]).first<Customer>();
+  if(!old)throw new HttpError(404,"Customer not found");
+  const id=old.uuid;
+  if(m[2]&&method==="GET"){
+    const {host,address}=await settings(db,hosts);
+    const link=vlessLink(id,host,address).split("#")[0]+"#"+encodeURIComponent("PN-CAM · "+old.name);
+    const code=qr(0,"M");code.addData(link);code.make();
+    return {link,image:code.createDataURL(4,16)};
+  }
+  if(m[2]||!["DELETE","PATCH"].includes(method))throw new HttpError(405,"Method unavailable");
+  if(b.revision!==old.revision)throw new HttpError(409,"Customer changed. Refresh first.");
+  if(method==="DELETE"){
+    const removed=await db.prepare(`UPDATE reseller_customers SET deleted_at=unixepoch(),blocked=1,name='',revision=revision+1
+      WHERE owner=? AND uuid=? AND revision=? AND deleted_at IS NULL AND
+      (?=1 OR EXISTS(SELECT 1 FROM portal_resellers WHERE owner=? AND enabled=1)) RETURNING handle`)
+      .bind(owner,id,old.revision,Number(admin),owner).first();
+    if(!removed)throw new HttpError(409,"Refresh and try again.");
+    return removed;
+  }
+  const a=fields(b,old);
+  // Expired accounts must reacquire capacity, including when the IP count stays the same.
+  const saved=await db.prepare(`UPDATE reseller_customers SET name=?,ip_limit=?,quota_bytes=?,expires_at=?,blocked=?,revision=revision+1
+    WHERE owner=? AND uuid=? AND revision=? AND deleted_at IS NULL
+      AND EXISTS (SELECT 1 FROM reseller_balance r WHERE r.owner=reseller_customers.owner AND (r.enabled=1 OR ?=1)
+      AND r.purchased-r.allocated+CASE WHEN expires_at IS NULL OR expires_at>unixepoch() THEN ip_limit ELSE 0 END
+      >= CASE WHEN ? IS NULL OR ?>unixepoch() THEN ? ELSE 0 END)
+      AND (SELECT count(DISTINCT ip) FROM vpn_leases WHERE uuid=? AND spent IS NULL AND deadline>unixepoch())
+      <= CASE WHEN ? IS NULL OR ?>unixepoch() THEN ? ELSE 0 END RETURNING handle`)
+      .bind(a.name,a.limit,a.quota,a.expiry,a.blocked,owner,id,old.revision,Number(admin),
+        a.expiry,a.expiry,a.limit,id,a.expiry,a.expiry,a.limit).first();
+  if(!saved)throw new HttpError(409,"Check available slots and active connections, then refresh.");
+  return saved;
+}

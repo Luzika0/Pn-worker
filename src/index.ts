@@ -19,7 +19,7 @@ export default {
     };
     const configured=env.GATEWAY_MODE==="managed"&&!!env.PORTAL_DB&&!!env.PORTAL_ORIGIN&&!!ctx;
     const path=new URL(request.url).pathname;
-    if(path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/"))return handlePortal(request,env,async()=>{
+    if(path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/"))return handlePortal(request,env,async()=>{
       if(!ctx)throw Error("Missing Worker context");
       const ns=(ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay;
       return ns.getByName("pn-worker-udp-v1").probe();

@@ -95,6 +95,7 @@ export function customerPage(offer:TrialOffer|null=defaultOffer){
 <main><div hidden id="notice" role="status"></div><p id="loading" data-km="កំពុងផ្ទុក…">Loading your account…</p>
 ${signInPanel(offer)}
 <section id="member" hidden><div class="row spread"><h1 id="greeting"></h1><button class="soft" id="refresh" data-km="ផ្ទុកឡើងវិញ">Refresh</button></div>
+<a id="resellerAccess" class="soft" href="/reseller" hidden data-km="ផ្ទាំងអ្នកលក់បន្ត">Reseller dashboard →</a>
 <div id="overview"><div class="pass">${horizon}<div><span id="status" class="pill"></span></div>
 <div><h2 id="currentPlan"></h2><p id="expiry"></p></div><div id="usage" hidden></div></div>
 <div id="task" class="card"></div></div>
@@ -301,6 +302,7 @@ function billing(p){
 }
 function render(p){
   clearPrivate();profile=p;
+  $("resellerAccess").hidden=!p.reseller;
   document.body.classList.remove("guest");
   $("signin").hidden=true;$("member").hidden=$("logout").hidden=false;
   $("greeting").textContent=t("Hello, ","សួស្តី ")+p.name;

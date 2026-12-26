@@ -1,3 +1,5 @@
+import {resellerEnabled, directory, resellerRoute} from "./resellers";
+import {resellerPage} from "./reseller-page";
 import {sweepLeases} from "../network/database";
 import { getOffer, publicOffer, saveOffer } from "./trial-offer";
 import { activateTrial, memberControls, requestMoreIps, reviewRequest } from "./member-controls";
@@ -178,7 +180,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
         UNION ALL SELECT id,plan_id,amount_cents,state,created_at,environment,1,NULL
         FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10`).bind(s.subject,s.subject).all();
     });
-  return {role:"user",name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
+  return {role:"user",reseller:await resellerEnabled(db,s.subject),name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
     expiresAt:expiry,status,vless:link,orders:orders.results,plans:PLANS,paymentsEnabled:controlsReady&&migrated&&paymentEnabled(env)&&!member.vpn_uuid&&!managed?.blocked,
     request:controls?.request_kind==="ips"?{kind:"ips",declined:!!controls.declined}:null,
     canRequestIps:controlsReady&&liveReady(env)&&!!managed&&managed.plan_id!=="trial"&&status==="Active",
@@ -191,6 +193,7 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
   const url=new URL(request.url),path=url.pathname,method=request.method;
   let loginStage="";
   try{
+    if((path==="/reseller"||path==="/admin/resellers")&&method==="GET")return resellerPage(path==="/admin/resellers");
     if((path==="/admin"||path==="/admin/")&&method==="GET")return adminPage();
     if((path==="/portal"||path==="/portal/")&&method==="GET")return customerPage(await publicOffer(env.PORTAL_DB));
     if(path==="/api/portal/plans"&&method==="GET")return json({plans:PLANS,trial:await publicOffer(env.PORTAL_DB),paymentsEnabled:paymentEnabled(env)});
@@ -244,6 +247,20 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       const token=cookieValue(request,cookie);
       if(/^[a-f0-9]{64}$/.test(token))await db.prepare("DELETE FROM portal_sessions WHERE token_hash=?").bind(await sha256(token)).run();
       return json({ok:true},200,{"Set-Cookie":secureCookie(cookie,"",0)});
+    }
+    const sellers=path.match(/^\/api\/portal\/admin\/resellers(?:\/(\d{1,32})(\/.*)?)?$/);
+    const seller=path.match(/^\/api\/portal\/reseller(\/.*)?$/);
+    if(sellers||seller){
+      const actor=requireRole(s,sellers?"admin":"user");
+      const body=method==="GET"?{}:await readBody(request);
+      if(sellers&&!sellers[1])return json(await directory(db,method,body));
+      const owner=sellers?sellers[1]:actor.subject;
+      const resource=(sellers?sellers[2]:seller?.[1])??"";
+      const key=paymentEnabled(env)?env.KHPAY_API_KEY!.trim():undefined;
+      const response=await resellerRoute({db,owner,admin:!!sellers,base,hosts:vpnHosts(base,env.VPN_CUSTOM_DOMAINS),key,
+        rate:()=>rate(db,"reseller:"+owner,resource==="/orders"?5:30,resource==="/orders"?600:60)
+      },resource,method,body);
+      return json(response,method==="POST"&&["/orders","/customers"].includes(resource)?201:200);
     }
     if(path==="/api/portal/config-qr"&&method==="GET"){
       const user=requireRole(s,"user");
@@ -358,6 +375,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     throw new HttpError(404,"Not found");
   }catch(e){
+    if(e instanceof Error&&/no such table: (?:main\.)?(portal_resellers|reseller_)/i.test(e.message))
+      return json({error:"The reseller upgrade is not installed."},503);
     if(loginStage&&!(e instanceof HttpError))console.error("[Telegram Login]",loginStage);
     if(e instanceof HttpError)return json({error:e.message},e.status);
     if(e instanceof Error&&/no such table: (?:main\.)?portal_trial_/i.test(e.message))

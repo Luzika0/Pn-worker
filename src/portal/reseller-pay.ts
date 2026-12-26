@@ -1,0 +1,81 @@
+import { HttpError } from "./accounts";
+import { randomHex } from "./crypto";
+import * as khpay from "./khpay";
+
+type Order={id:string;owner:string;quantity:number;unit_cents:number;transaction_id:string|null;
+  expires_at:number;paid_at:number|null;closed:string|null};
+const now=()=>Math.floor(Date.now()/1000);
+export async function price(db:D1Database){
+  return await db.prepare("SELECT cents,revision FROM reseller_pricing WHERE id=1")
+    .first<{cents:number;revision:number}>()??{cents:15,revision:0};
+}
+function summary(o:Order){
+  return {id:o.id,quantity:o.quantity,bonus:Math.floor(o.quantity/10),amount:o.unit_cents*o.quantity,
+    state:o.paid_at?"paid":o.closed??(o.expires_at<=now()?"expired":"pending")};
+}
+
+async function find(db:D1Database,id:string,owner?:string){
+  const order=await db.prepare("SELECT * FROM reseller_orders WHERE id=?").bind(id).first<Order>();
+  if(!order||(owner!==undefined&&order.owner!==owner))throw new HttpError(404,"Unknown purchase");
+  return order;
+}
+export async function buy(db:D1Database,key:string,base:string,owner:string,b:Record<string,unknown>){
+  const n=b.quantity;
+  if(typeof n!=="number"||!Number.isSafeInteger(n)||n<1||n>10000)throw new HttpError(400,"Choose 1 to 10,000 IPs");
+  const p=await price(db);
+  if(b.revision!==p.revision)throw new HttpError(409,"Pricing changed. Refresh to see the new quote.");
+  const id="rs_"+randomHex(10);
+  const row=await db.prepare(`INSERT INTO reseller_orders(id,owner,quantity,unit_cents,created_at,expires_at)
+    SELECT ?,owner,?,?,unixepoch(),unixepoch()+60 FROM portal_resellers WHERE owner=? AND enabled=1
+    AND coalesce((SELECT revision FROM reseller_pricing WHERE id=1),0)=?
+    AND NOT EXISTS(SELECT 1 FROM reseller_orders WHERE owner=? AND closed IS NULL AND paid_at IS NULL AND expires_at>unixepoch())
+    RETURNING id`).bind(id,n,p.cents,owner,p.revision,owner).first();
+  if(!row)throw new HttpError(409,"Refresh and finish any pending payment first.");
+  try{
+    const status=await khpay.accountStatus(key);
+    if(!status.payway_link_set||!status.aba_available)throw new HttpError(503,"ABA QR is unavailable");
+    const qr=await khpay.generate(key,base,id,{label:n+" reseller IPs",cents:n*p.cents},"/reseller");
+    const bound=await db.prepare(`UPDATE reseller_orders SET transaction_id=?,expires_at=unixepoch()+?
+      WHERE id=? AND transaction_id IS NULL AND closed IS NULL
+      AND NOT EXISTS(SELECT 1 FROM portal_khpay WHERE transaction_id=?) RETURNING id`)
+      .bind(qr.transaction_id,qr.expires_in,id,qr.transaction_id).first();
+    if(!bound)throw new HttpError(409,"Payment registration failed");
+    return {id,...qr};
+  }catch(error){
+    await db.prepare("UPDATE reseller_orders SET closed='failed' WHERE id=? AND transaction_id IS NULL").bind(id).run();
+    throw error;
+  }
+}
+async function verify(db:D1Database,key:string,o:Order){
+  if(o.paid_at)return summary(o);
+  if(!o.transaction_id)throw new HttpError(409,"Payment registration pending");
+  const state=await khpay.check(key,o.transaction_id,o.id,o.quantity*o.unit_cents);
+  if(state==="paid"){
+    await db.prepare(`UPDATE reseller_orders SET paid_at=unixepoch(),checked_at=unixepoch(),closed=NULL
+      WHERE id=? AND transaction_id=? AND quantity=? AND unit_cents=? AND paid_at IS NULL`)
+      .bind(o.id,o.transaction_id,o.quantity,o.unit_cents).run();
+  }else{
+    await db.prepare(`UPDATE reseller_orders SET checked_at=unixepoch(),closed=coalesce(closed,?)
+      WHERE id=? AND paid_at IS NULL`).bind(state==="pending"?(now()>o.expires_at+600?"expired":null):state,o.id).run();
+  }
+  return summary(await find(db,o.id));
+}
+export async function checkPurchase(db:D1Database,key:string,id:string,owner:string,tx:unknown){
+  const o=await find(db,id,owner);
+  if(tx!==undefined&&tx!==o.transaction_id)throw new HttpError(409,"Payment reference mismatch");
+  return verify(db,key,o);
+}
+export async function purchaseEvent(db:D1Database,key:string,event:{id:string;tx:string;amount:number;event:string}){
+  const o=await find(db,event.id);
+  if(!o.transaction_id)throw new HttpError(503,"Payment registration pending");
+  if(o.transaction_id!==event.tx||o.quantity*o.unit_cents!==event.amount)throw new HttpError(409,"Payment mismatch");
+  const result=await verify(db,key,o);
+  if(event.event==="payment.paid"&&result.state!=="paid")throw new HttpError(503,"Awaiting payment verification");
+}
+export async function reconcilePurchases(db:D1Database,key:string){
+  const rows=await db.prepare(`SELECT * FROM reseller_orders WHERE paid_at IS NULL AND transaction_id IS NOT NULL
+    AND closed IS NULL AND checked_at<unixepoch()-60 AND created_at>unixepoch()-86400
+    ORDER BY checked_at,created_at LIMIT 10`).all<Order>();
+  const checked=await Promise.allSettled(rows.results.map(o=>verify(db,key,o)));
+  if(checked.some(r=>r.status==="rejected"))console.warn("[KHPAY] Reseller payment check pending");
+}
