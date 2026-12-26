@@ -1,0 +1,137 @@
+import { env } from "cloudflare:workers";
+import { afterEach, expect, it, vi } from "vite-plus/test";
+import schema from "../schema.sql?raw";
+import worker from "../src/index";
+import { addresses, connectTcp, gatewayReason } from "../src/network/gateway";
+import { databaseReason, checkDatabase, sweepLeases } from "../src/network/database";
+import type { ByteChannel } from "../src/network/relay";
+
+afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();});
+const ips=["8.8.8.8","1.1.1.1"];
+function channel(){
+  return {read:vi.fn(async()=>null),write:vi.fn(async(_chunk:Uint8Array)=>{}),close:vi.fn()};
+}
+
+it("starts a second handshake after 250ms, and closes a late socket without writing to it",async()=>{
+  vi.useFakeTimers();
+  const slow=Promise.withResolvers<ByteChannel>();
+  const loser=channel(),winner=channel();
+  const dial=vi.fn(async(host:string,_port:number,_signal:AbortSignal)=>host===ips[0]?slow.promise:winner);
+  const connecting=connectTcp(ips,443,new AbortController().signal,dial);
+  await vi.advanceTimersByTimeAsync(249);
+  expect(dial).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  const result=await connecting;
+  expect(result).toBe(winner);
+  expect(dial.mock.calls.map(c=>c[2].aborted)).toEqual([true,false]);
+  await result.write(Uint8Array.of(23));
+  slow.resolve(loser);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(loser.close).toHaveBeenCalledTimes(1);
+  expect(loser.write).not.toHaveBeenCalled();
+  expect(winner.close).not.toHaveBeenCalled();
+  expect(winner.write).toHaveBeenCalledTimes(1);
+});
+
+it("keeps one fast connection and immediately tries a second IP on a refused first connection",async()=>{
+  vi.useFakeTimers();
+  const good=channel();
+  const signal=new AbortController().signal;
+  const fast=vi.fn(async()=>good);
+  expect(await connectTcp(ips,443,signal,fast)).toBe(good);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(fast).toHaveBeenCalledTimes(1);
+  const retry=vi.fn(async(host:string)=>{
+    if(host===ips[0])throw Error("connection refused");
+    return good;
+  });
+  expect(await connectTcp(ips,443,signal,retry)).toBe(good);
+  expect(retry).toHaveBeenCalledTimes(2);
+});
+
+it("cancels outstanding attempts on disconnect and never starts a third address",async()=>{
+  vi.useFakeTimers();
+  const controller=new AbortController();
+  const pending=Promise.withResolvers<ByteChannel>();
+  const dial=vi.fn(async(_host:string,_port:number,_signal:AbortSignal)=>pending.promise);
+  const connecting=connectTcp([...ips,"9.9.9.9"],443,controller.signal,dial);
+  await vi.advanceTimersByTimeAsync(600);
+  controller.abort(Error("cancelled"));
+  await expect(connecting).rejects.toThrow("cancelled");
+  expect(dial.mock.calls.map(c=>c[2].aborted)).toEqual([true,true]);
+  pending.reject(Error("late close"));
+  await vi.advanceTimersByTimeAsync(1);
+});
+
+it("preserves restricted egress fallback and avoids retrying unrelated errors on the container",async()=>{
+  const signal=new AbortController().signal;
+  await expect(connectTcp(ips,443,signal,async host=>{
+    throw Error(host===ips[0]?"proxy request failed":"timeout");
+  })).rejects.toThrow("Worker egress restricted");
+  await expect(connectTcp(ips,443,signal,async()=>{throw Error("connection refused");})).rejects.toThrow("connection refused");
+});
+
+it("reuses only public answers, respects CNAME TTL and response age and never skips port checks",async()=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  vi.setSystemTime(100000);
+  const lookup=vi.fn(async()=>Response.json({Answer:[
+    {type:5,TTL:5,data:"alias.example.org"},{type:1,TTL:80,data:ips[0]},{type:1,TTL:80,data:"127.0.0.1"}
+  ]},{headers:{age:"2"}}));
+  const name="cache.example.org";
+  const first=await addresses(name,443,lookup);
+  first[0]="10.0.0.1";
+  vi.setSystemTime(102999);
+  expect(await addresses(name.toUpperCase(),80,lookup)).toEqual([ips[0]]);
+  await expect(addresses(name,25,lookup)).rejects.toThrow("blocked_port");
+  expect(lookup).toHaveBeenCalledTimes(1);
+  vi.setSystemTime(103000);
+  expect(await addresses(name,443,lookup)).toEqual([ips[0]]);
+  expect(lookup).toHaveBeenCalledTimes(2);
+});
+
+it("never caches missing TTL, private, no-store, zero TTL, rejected or failed lookups",async()=>{
+  for(const [i,policy] of ["private","no-store","max-age=0","",""].entries()){
+    const lookup=vi.fn(async()=>Response.json({Answer:[
+      {type:1,data:ips[1],TTL:i===3?undefined:i===4?0:60}
+    ]},{headers:{"Cache-Control":policy}}));
+    for(let j=0;j<2;j++)await addresses("skip"+i+".example.org",443,lookup);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  }
+  const host="retry.example.org";
+  await expect(addresses(host,443,async()=>new Response(null,{status:503}))).rejects.toThrow("DNS unavailable");
+  await expect(addresses(host,443,async()=>Response.json({Answer:[{type:1,data:"10.0.0.1",TTL:60}]}))).rejects.toThrow("Blocked DNS");
+  expect(await addresses(host,443,async()=>Response.json({Answer:[{type:1,data:ips[0]}]}))).toEqual([ips[0]]);
+});
+
+it("keeps D1 failure categories safe and returns 503 without leaking exception text",async()=>{
+  const spy=vi.spyOn(console,"error").mockImplementation(()=>{});
+  const error=Error("D1_ERROR: redacted",{cause:Error("D1 DB is overloaded. Too many requests queued.")});
+  const db={prepare:()=>({first:async()=>{throw error;}})} as unknown as D1Database;
+  const response=await worker.fetch(new Request("https://example.com/ready"),
+    {PORTAL_DB:db,GATEWAY_MODE:"managed",PORTAL_ORIGIN:"https://example.com"},{} as ExecutionContext);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ready:false,reason:"database_busy"});
+  expect(spy).toHaveBeenCalledWith("[VPN Gateway] readiness","database_busy");
+  expect(gatewayReason(error)).toBe("database_busy");
+  expect(databaseReason(Error("D1_ERROR: no such column: confidential"))).toBe("database_schema");
+  expect(databaseReason(Error("daily write limit exceeded"))).toBe("database_limit");
+  expect(databaseReason(Error("D1_ERROR: Network connection lost."))).toBe("database_unavailable");
+  expect(databaseReason(Error("private detail"))).toBe("database_error");
+});
+
+it("checks an empty D1 schema and sweeps expired history in batches without touching live leases or usage",async()=>{
+  const db=env.PORTAL_DB;
+  const statements=schema.replace(/^--.*$/gm,"").trim().split(/;\s*(?=CREATE\s|DROP VIEW|$)/).filter(Boolean);
+  await db.batch(statements.map(s=>db.prepare(s)));
+  await checkDatabase(db);
+  await db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1005)
+    INSERT INTO vpn_leases(id,uuid,epoch,revision,ip,deadline,budget)
+    SELECT 'old-'||i,'old',1,1,'192.0.2.1',unixepoch()-400,1 FROM n`).run();
+  await db.prepare(`INSERT INTO vpn_leases(id,uuid,epoch,revision,ip,deadline,budget) VALUES
+    ('live','live',1,1,'192.0.2.2',unixepoch()+30,100),
+    ('recent','old',1,1,'192.0.2.1',unixepoch()-20,5)`).run();
+  await sweepLeases(db);
+  expect((await db.prepare("SELECT id FROM vpn_leases ORDER BY id").all()).results).toEqual([{id:"live"},{id:"recent"}]);
+  expect((await db.prepare("SELECT uuid,ip,used FROM vpn_meter ORDER BY uuid").all()).results)
+    .toEqual([{uuid:"live",ip:"192.0.2.2",used:100},{uuid:"old",ip:"",used:1010}]);
+});

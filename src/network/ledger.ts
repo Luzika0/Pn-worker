@@ -9,7 +9,7 @@ export class Ledger {
   async release(l:Lease,u:LeaseUsage){
     await this.db.batch([
       this.settle(l,u),
-      this.db.prepare("UPDATE vpn_meter SET ip='' WHERE uuid=? AND NOT EXISTS (SELECT 1 FROM vpn_leases WHERE uuid=? AND spent IS NULL AND deadline>unixepoch())").bind(this.uuid,this.uuid),
+      this.db.prepare("UPDATE vpn_meter SET ip='' WHERE uuid=? AND ip<>'' AND NOT EXISTS (SELECT 1 FROM vpn_leases WHERE uuid=? AND spent IS NULL AND deadline>unixepoch())").bind(this.uuid,this.uuid),
     ]);
   }
   async renew(l:Lease,u:LeaseUsage){return this.issue({l,u});}
@@ -64,7 +64,9 @@ export class Ledger {
       AND (? IS NULL OR EXISTS(SELECT 1 FROM vpn_leases WHERE id=? AND revision=m.revision AND uuid=m.uuid AND deadline>unixepoch() AND spent IS NOT NULL AND successor IS NULL))
       AND (SELECT count(*) FROM vpn_leases WHERE uuid=m.uuid AND spent IS NULL AND deadline>unixepoch())<m.connection_limit
       RETURNING deadline,budget`).bind(id,this.ip,this.uuid,this.ip,previous?.l.id??null,previous?.l.id??null));
-    batch.push(this.db.prepare("UPDATE vpn_meter SET ip=? WHERE uuid=? AND ip<>? AND epoch=(SELECT epoch FROM vpn_leases WHERE id=?)").bind(this.ip,this.uuid,this.ip,id));
+    // Renewal transfers the existing live IP inside the same transaction.
+    // Only a new connection needs to refresh the legacy meter display.
+    if(!previous)batch.push(this.db.prepare("UPDATE vpn_meter SET ip=? WHERE uuid=? AND ip<>? AND epoch=(SELECT epoch FROM vpn_leases WHERE id=?)").bind(this.ip,this.uuid,this.ip,id));
     if(previous)batch.push(this.db.prepare("UPDATE vpn_leases SET successor=? WHERE id=? AND successor IS NULL AND EXISTS(SELECT 1 FROM vpn_leases WHERE id=?)").bind(id,previous.l.id,id));
     const result=await this.db.batch<{deadline:number;budget:number}>(batch);
     const row=result[previous?1:0].results[0];

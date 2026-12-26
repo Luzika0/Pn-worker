@@ -17,6 +17,8 @@ export async function checkGateway(uuid, Socket = WebSocket) {
       : Buffer.concat([Buffer.from([1,0,80,2,host.length]), host,
         Buffer.from("GET / HTTP/1.1\r\nHost: www.google.com\r\nConnection: close\r\n\r\n")]);
     const frame = Buffer.concat([Buffer.from([0]), key, Buffer.from([0]), command]);
+    const start = performance.now();
+    let opened, accepted;
     const socket = new Socket("wss://worker.kh-host.site/ws");
     socket.binaryType = "arraybuffer";
     let timer;
@@ -24,7 +26,14 @@ export async function checkGateway(uuid, Socket = WebSocket) {
       return await new Promise((resolve, reject) => {
         let data = Buffer.alloc(0);
         timer = setTimeout(() => reject(Error("timeout")), 35000);
-        socket.onopen = () => socket.send(frame);
+        socket.onopen = () => {
+          opened=performance.now();
+          socket.send(frame);
+        };
+        const result = summary => resolve(summary+
+          " | WebSocket "+Math.round(opened-start)+"ms"+
+          " | VLESS "+Math.round(accepted-opened)+"ms"+
+          " | response "+Math.round(performance.now()-accepted)+"ms");
         socket.onerror = () => reject(Error("WebSocket error"));
         socket.onclose = event => reject(Error("closed " + event.code));
         socket.onmessage = event => {
@@ -33,11 +42,13 @@ export async function checkGateway(uuid, Socket = WebSocket) {
           if (data.length > 1048576) return reject(Error("oversized response"));
           if (data.length < 2) return;
           if (data[0] !== 0) return reject(Error("invalid VLESS response"));
+          if (data.length < 2 + data[1]) return;
+          accepted ??= performance.now();
           const body = data.subarray(2 + data[1]);
           if (!udp) {
             if (body.length < 12) return;
             const status = /^HTTP\/1\.[01] [1-5]\d\d/.exec(body.toString("ascii",0,12));
-            return status ? resolve(status[0]) : reject(Error("invalid HTTP response"));
+            return status ? result(status[0]) : reject(Error("invalid HTTP response"));
           }
           if (body.length < 2) return;
           const length = body.readUInt16BE(0);
@@ -46,7 +57,7 @@ export async function checkGateway(uuid, Socket = WebSocket) {
           const answer = body.subarray(2, 2 + length);
           if (!answer.subarray(0,2).equals(id) || !(answer[2] & 128)) return reject(Error("invalid DNS reply"));
           if ((answer[3] & 15) || !answer.readUInt16BE(6)) return reject(Error("DNS reply without successful answers"));
-          resolve("DNS answers " + answer.readUInt16BE(6));
+          result("DNS answers " + answer.readUInt16BE(6));
         };
       });
     } finally {

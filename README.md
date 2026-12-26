@@ -58,9 +58,24 @@ unset TEST_UUID
 
 Expect both TCP HTTP and UDP DNS replies. To test trial handoff, connect the first device and confirm a second network is denied. Disconnect the first device and retry on the second. In another terminal use `npx wrangler tail pn-worker --format pretty`. Share only the category and reason, never full request URLs or account credentials.
 
+### When only some apps are slow
+
+Check `/health` for the deployed version and `/ready` for database access. A healthy Worker can still fail to open new VPN sessions. If readiness returns HTTP 503, check the reason and run this read-only command against the same production database. It returns only a constant, with no rows if there are no accounts.
+
+```bash
+npx wrangler d1 execute pn-worker-portal --remote --command="SELECT 1 AS ok FROM vpn_access a LEFT JOIN vpn_meter q ON q.uuid=a.uuid AND q.epoch=a.quota_epoch LEFT JOIN vpn_leases l ON l.uuid=a.uuid AND l.spent IS NULL AND l.deadline>unixepoch() LIMIT 1;"
+```
+
+- `database_schema` means the query detected a missing or incompatible table, column or view. Compare the installed schema with the upgrade files before applying any changes.
+- For `database_busy`, look for slow queries and peaks in D1 load. For `database_limit`, check usage and storage. Check the binding for `database_binding`, and check for transient service errors for `database_unavailable`. Other errors return `database_error`. See [D1 error guidance](https://developers.cloudflare.com/d1/observability/debug-d1/). Never bypass admission or replay a failed reservation.
+- `scripts/check-gateway.mjs` reports sequential intervals for opening the WebSocket, receiving the VLESS header, and receiving a valid HTTP or DNS response. The last interval can be zero when the header and reply arrive together. Compare the first run with another on the same network.
+- Run `npx wrangler tail pn-worker --format pretty` while opening the affected app. Successful gateway setups taking at least one second log `[VPN Timing] slow_setup` with admission (including slot retries), DNS and connection times. For container routes the connection time measures the private handoff. The remote server may respond later. `[PnRelay] starting` records a start attempt and `runtime_config_changed` precedes a planned restart.
+
+Each Worker isolate may reuse up to 512 validated public IPv4 DNS answers for at most 30 seconds, respecting shorter TTLs. When two validated IPs exist, the second TCP attempt starts after 250 ms or immediately after an earlier failure. Only the winning socket receives data. The gateway never caches account or quota decisions.
+
 ### Checking calls
 
-After deployment, verify that `/health` reports version 0.4.1 and `/ready` reports managed mode. Readiness checks D1. The private relay starts on demand. The internal GET to `https://relay.invalid/udp` is a Durable Object handoff for UDP and TCP fallback. It does not require a DNS entry. Use the outcome and nearby log messages to diagnose it.
+After deployment, verify that `/health` reports version 0.4.2 and `/ready` reports managed mode. Readiness checks D1. The private relay starts on demand. The internal GET to `https://relay.invalid/udp` is a Durable Object handoff for UDP and TCP fallback. It does not require a DNS entry. Use the outcome and nearby log messages to diagnose it.
 
 On one network with the VPN app disconnected, run the following from Git Bash using a dedicated active test profile. Do not post a UUID or VLESS link in logs. The probe uses metered traffic and one live IP slot.
 

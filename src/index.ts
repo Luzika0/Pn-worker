@@ -3,6 +3,7 @@ import {landingPage} from "./portal/landing";
 import {vpnHosts} from "./portal/accounts";
 import {canonicalIp} from "./security/destination";
 import {serve} from "./network/gateway";
+import {checkDatabase, databaseReason} from "./network/database";
 export { PnRelay } from "./relay-container";
 import { handlePortal, reconcilePortal, type PortalEnv } from "./portal/http";
 
@@ -32,13 +33,19 @@ export default {
       }
     }
     if(path==="/"||path==="/health"){
-      const status=json({name:"Pn-worker",status:"healthy",version:"0.4.1"});
+      const status=json({name:"Pn-worker",status:"healthy",version:"0.4.2"});
       if(path==="/")status.headers.set("Vary","Accept");
       return status;
     }
     if(path==="/ready"&&configured){
-      try{await env.PORTAL_DB!.prepare("SELECT a.uuid FROM vpn_access a LEFT JOIN vpn_leases l ON l.uuid=a.uuid LIMIT 1").first();return json({ready:true,mode:"managed",relay:"on-demand"});}
-      catch{return json({ready:false},503);}
+      try {
+        await checkDatabase(env.PORTAL_DB!);
+        return json({ready:true,mode:"managed",relay:"on-demand"});
+      } catch(error) {
+        const reason=databaseReason(error);
+        console.error("[VPN Gateway] readiness",reason);
+        return json({ready:false,reason},503);
+      }
     }
     if(path==="/ready")return json({ready:false,reason:"Shared admission and trusted Container relay are not configured"},503);
     if(path==="/vless"||path==="/ws"){

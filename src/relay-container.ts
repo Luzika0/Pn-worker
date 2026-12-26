@@ -55,13 +55,17 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
     const shutdownSeconds=numberSetting(this.env.RELAY_SHUTDOWN_TIMEOUT_SECONDS,25,1,300,true);
     const runtimeKey=JSON.stringify({instance,idleSeconds,maxConnections,maxHandshakes,maxPerIp,shutdownSeconds});
     const previousKey=await this.ctx.storage.get<string>("runtime-config");
-    if(container.running&&previousKey!==runtimeKey)await container.destroy();
+    if(container.running&&previousKey!==runtimeKey){
+      console.info("[PnRelay] runtime_config_changed");
+      await container.destroy();
+    }
     if(!container.running){
       let key=await this.ctx.storage.get<string>("service-uuid");
       if(!key){
         key=crypto.randomUUID();
         await this.ctx.storage.put("service-uuid",key);
       }
+      console.info("[PnRelay] starting");
       container.start({image:container.images.base,enableInternet:true,
         instance,
         env:{

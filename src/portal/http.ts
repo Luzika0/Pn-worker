@@ -1,3 +1,4 @@
+import {sweepLeases} from "../network/database";
 import { getOffer, publicOffer, saveOffer } from "./trial-offer";
 import { activateTrial, memberControls, requestMoreIps, reviewRequest } from "./member-controls";
 import qr from "qrcode-generator";
@@ -89,10 +90,7 @@ function paymentEnabled(env:PortalEnv):boolean{
 export async function reconcilePortal(env:PortalEnv):Promise<void>{
   const db=env.PORTAL_DB;if(!db)return;
   const t=now();
-  if(liveReady(env))await db.batch([
-    db.prepare("DELETE FROM vpn_leases WHERE deadline<unixepoch()-300"),
-    db.prepare("UPDATE vpn_meter SET ip='' WHERE NOT EXISTS (SELECT 1 FROM vpn_leases WHERE vpn_leases.uuid=vpn_meter.uuid AND spent IS NULL AND deadline>unixepoch())"),
-  ]);
+  if(liveReady(env))await sweepLeases(db);
   else await reconcileManaged(db,env,t);
   await reconcilePayments(db,env);
 }

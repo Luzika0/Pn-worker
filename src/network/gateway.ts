@@ -2,7 +2,9 @@ import { connect } from "cloudflare:sockets";
 import { classifyVless, type RouteDecision } from "../vless/hybrid";
 import { ipTarget, xudpChannel, xudpHeader, XUDP_HEADER_LIMIT } from "../vless/xudp";
 import { ProtocolError } from "../vless/protocol";
-import { canonicalIp, destinationDenial, isAllowedDestination } from "../security/destination";
+import { addresses } from "./dns";
+export { addresses } from "./dns";
+import { databaseReason } from "./database";
 import { SocketFault, webChannel } from "./channel";
 export { webChannel } from "./channel";
 import { Ledger } from "./ledger";
@@ -28,7 +30,7 @@ export function isWorkerEgressBlocked(error: unknown): boolean {
 export function gatewayReason(error: unknown) {
     if (!(error instanceof Error)) return "unexpected";
     if (safeReasons.has(error.message)) return error.message;
-    if (/D1_ERROR|SQLITE/i.test(error.message)) return "database_error";
+    if (/D1_|SQLITE/i.test(error.message)) return databaseReason(error);
     if (isWorkerEgressBlocked(error) || /prohibited|disallowed|forbidden|not allowed/i.test(error.message)) return "egress_restricted";
     if (/refused/i.test(error.message)) return "connection_refused";
     if (/timeout|timed out/i.test(error.name + " " + error.message)) return "timeout";
@@ -80,64 +82,65 @@ export async function header(client: ByteChannel): Promise<RouteDecision & {xudp
 export async function destination(host: string, port: number): Promise<string> {
     return (await addresses(host, port))[0];
 }
-export async function addresses(host: string, port: number,
-    lookup: typeof fetch = (input, init) => fetch(input, init)): Promise<string[]> {
-    const denied = destinationDenial(host, port);
-    if (denied) throw Error(denied);
-    const ip = canonicalIp(host);
-    if (ip) return [ip];
-    try {
-        if (new URL("https://" + host).hostname !== host.toLowerCase()) throw Error();
-    } catch { throw Error("Ambiguous destination"); }
+// Only race the initial TCP handshakes. No application bytes go to the
+// second address unless it wins. A pending or late losing socket is closed.
+export async function connectTcp(ips: string[], port: number, signal: AbortSignal, dial = tcp): Promise<ByteChannel> {
+    signal.throwIfAborted();
+    if (!ips.length) throw Error("TCP connect failed");
+    const result = Promise.withResolvers<ByteChannel>();
+    const attempts = [new AbortController(),new AbortController()];
+    let done = false, started = 0, failed = 0, restricted = false;
+    let stagger: ReturnType<typeof setTimeout> | null = null;
+    function finish(winner?:number) {
+        done = true;
+        clearTimeout(stagger);
+        signal.removeEventListener("abort",cancel);
+        attempts.forEach((attempt,i)=>{ if (i!==winner) attempt.abort(); });
+    }
+    function cancel() {
+        finish();
+        result.reject(signal.reason);
+    }
+    async function start() {
+        if (done || started>=Math.min(ips.length,2)) return;
+        const index=started++;
+        try {
+            const channel=await dial(ips[index],port,attempts[index].signal);
+            if (done) { await channel.close(); return; }
+            finish(index);
+            result.resolve(channel);
+        } catch(error) {
+            if (done) return;
+            restricted ||= isWorkerEgressBlocked(error);
+            failed++;
+            if (started===1 && ips.length>1) {
+                clearTimeout(stagger);
+                void start();
+            } else if (failed===started) {
+                finish();
+                result.reject(restricted ? Error("Worker egress restricted") : error);
+            }
+        }
+    }
+    signal.addEventListener("abort",cancel,{once:true});
+    if (ips.length>1) stagger=setTimeout(()=>{void start();},250);
+    void start();
+    return result.promise;
+}
 
-    // Keep IPv4 first, and use AAAA only for names without A records.
-    for (const type of [1,28]) {
-        const r = await lookup("https://cloudflare-dns.com/dns-query?type=" +
-            (type === 1 ? "A" : "AAAA") + "&name=" + encodeURIComponent(host), {
-            headers: {accept:"application/dns-json"}, redirect:"manual", signal:AbortSignal.timeout(5000)
-        });
-        if (!r.ok) throw Error("DNS unavailable");
-        const data = await r.json() as { Status?: number; Answer?: {type:number;data:string}[] };
-        if (data.Status === 3) break;
-        if (data.Status) throw Error("DNS unavailable");
-        const records = data.Answer?.filter(x=>x.type === type) ?? [];
-        if (!records.length) continue;
-        const ips = new Set<string>();
-        for (const {data} of records) {
-            if (typeof data !== "string" || (type === 28) !== data.includes(":")) continue;
-            const ip = canonicalIp(data);
-            if (ip && isAllowedDestination(ip,port)) ips.add(ip);
-        }
-        if (!ips.size) throw Error("Blocked DNS result");
-        return [...ips].slice(0,2);
-    }
-    throw Error("DNS no A records");
-}
-async function connectTcp(ips: string[], port: number, signal: AbortSignal) {
-    let lastError: unknown, egressBlocked = false;
-    for (const ip of ips) {
-        signal.throwIfAborted();
-        try { return await tcp(ip, port, signal); }
-        catch (error) {
-            signal.throwIfAborted();
-            lastError = error;
-            if (isWorkerEgressBlocked(error)) egressBlocked = true;
-        }
-    }
-    if (egressBlocked) throw Error("Worker egress restricted");
-    throw lastError ?? Error("TCP connect failed");
-}
 async function tcp(hostname: string, port: number, signal: AbortSignal): Promise<ByteChannel> {
     const socket = connect(hostname.includes(":") ? "["+hostname+"]:"+port : { hostname, port });
     void socket.closed.catch(() => { });
     const close = () => { void socket.close().catch(() => { }); };
-    const timer = setTimeout(close, 8000);
-    signal.addEventListener("abort",close,{once:true});
+    const interrupted = Promise.withResolvers<never>();
+    const cancel = () => interrupted.reject(signal.reason);
+    const timer = setTimeout(()=>interrupted.reject(Error("TCP connect timeout")),8000);
+    signal.addEventListener("abort",cancel,{once:true});
     try {
-        await socket.opened;
+        await Promise.race([socket.opened,interrupted.promise]);
         signal.throwIfAborted();
     } catch (e) { close(); throw e; }
-    finally { clearTimeout(timer); signal.removeEventListener("abort",close); }
+    finally { clearTimeout(timer); signal.removeEventListener("abort",cancel); }
     const reader = socket.readable.getReader(), writer = socket.writable.getWriter();
     return { async read() { const r = await reader.read(); return r.done ? null : r.value; }, async write(b) { await writer.write(b); }, close };
 }
@@ -174,8 +177,11 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
         clearTimeout(timeout);
         transport = xudp ? "xudp" : route === "container" ? "udp" : "tcp";
         stage = "admission";
+        const setupStart = Date.now();
         const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID());
         const lease = await ledger.admit(signal);
+        const admitted = Date.now();
+        let resolved = admitted;
         let upstream: ByteChannel | undefined, started = false, direct = false;
         let source:ByteChannel=client;
         const resolve = (host:string,port:number) => addresses(host,port,(input,init)=>fetch(input,{
@@ -188,6 +194,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
                 signal.throwIfAborted();
                 stage = "destination";
                 const ips = await resolve(v.address,v.port);
+                resolved = Date.now();
                 signal.throwIfAborted();
                 if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
                 if (route === "container") {
@@ -229,6 +236,13 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
             } finally { signal.removeEventListener("abort",cancel); }
             signal.throwIfAborted();
             if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
+            const opened = Date.now();
+            if (opened-setupStart >= 1000) {
+                console.info("[VPN Timing] slow_setup",{
+                    transport, admissionMs:admitted-setupStart, dnsMs:resolved-admitted,
+                    connectMs:opened-resolved, totalMs:opened-setupStart
+                });
+            }
             stage = "response";
             if (direct) await client.write(new Uint8Array([0,0]));
             client.prepend(v.payload);
