@@ -27,17 +27,28 @@ export class Ledger {
       WHERE m.uuid=?`).bind(this.ip,this.uuid).first<string>("reason");
     return reason??"unknown_account";
   }
-  // One brief wait for a previous socket to settle during reconnect bursts.
-  // Never retry a renewal, an ambiguous DB failure or a permanent denial.
+  // Let a recently disconnected IP or stream settle. Stagger concurrent app
+  // reconnects, and never retry renewals, ambiguous DB errors or other denials.
   async admit(signal:AbortSignal):Promise<Lease>{
-    signal.throwIfAborted();
-    try{return await this.issue();}
-    catch(error){
-      if(!(error instanceof Error)||!["ip_mismatch","connection_limit"].includes(error.message))throw error;
-      await new Promise(resolve=>setTimeout(resolve,180));
+    for(const delay of [160,400]){
       signal.throwIfAborted();
-      return this.issue();
+      try{return await this.issue();}
+      catch(error){
+        if(!(error instanceof Error)||!["ip_mismatch","connection_limit"].includes(error.message))throw error;
+        signal.throwIfAborted();
+        await new Promise<void>(resolve=>{
+          const finish=()=>{
+            clearTimeout(timer);
+            signal.removeEventListener("abort",finish);
+            resolve();
+          };
+          const timer=setTimeout(finish,delay+Math.floor(80*Math.random()));
+          signal.addEventListener("abort",finish,{once:true});
+        });
+      }
     }
+    signal.throwIfAborted();
+    return this.issue();
   }
   async issue(previous?:{l:Lease;u:LeaseUsage}):Promise<Lease>{
     const id=crypto.randomUUID();

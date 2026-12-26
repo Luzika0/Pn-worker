@@ -2,6 +2,8 @@ import { connect } from "cloudflare:sockets";
 import { classifyVless } from "../vless/hybrid";
 import { ProtocolError } from "../vless/protocol";
 import { canonicalIp, destinationDenial, ipv4Bytes, ipv6Words, isAllowedDestination } from "../security/destination";
+import { SocketFault, webChannel } from "./channel";
+export { webChannel } from "./channel";
 import { Ledger } from "./ledger";
 import { PeerClosed, relayTcp, type ByteChannel } from "./relay";
 import type { PnRelay } from "../relay-container";
@@ -30,67 +32,6 @@ export function gatewayReason(error: unknown) {
     if (/timeout|timed out/i.test(error.name + " " + error.message)) return "timeout";
     if (/reset|connection lost/i.test(error.message)) return "connection_lost";
     return error instanceof TypeError ? "type_error" : "unexpected";
-}
-
-export function webChannel(ws: WebSocket, upstream = false) {
-    const q: Uint8Array[] = [];
-    const stop = new AbortController();
-    const {signal} = stop;
-    let size = 0, received = false, wake: undefined | (() => void);
-    const finish = (code: number, reason: Error = new PeerClosed()) => {
-        if (signal.aborted) return;
-        stop.abort(reason);
-        wake?.();
-        try { ws.close(code, code === 1000 ? "closed" : "Unavailable"); } catch { }
-    };
-    const close = () => finish(1000);
-    ws.binaryType = "arraybuffer";
-    ws.addEventListener("close", event => {
-        if (upstream && !received) return finish(1011, Error("relay_closed_early"));
-        if (upstream && ![1000,1001,1005].includes(event.code)) return finish(1011, Error("websocket_error"));
-        close();
-    });
-    ws.addEventListener("error", () => finish(1011, Error("websocket_error")));
-    ws.addEventListener("message", e => {
-        if (signal.aborted) return;
-        if (!(e.data instanceof ArrayBuffer)) return finish(1003, new ProtocolError("binary_required"));
-        if (size + e.data.byteLength > 1048576 || q.length >= 128) return finish(1009, Error("receive_limit"));
-        if (e.data.byteLength) {
-            received = true;
-            q.push(new Uint8Array(e.data)); size += e.data.byteLength; wake?.();
-        }
-    });
-    ws.accept();
-    return {
-        close, fail: finish, signal,
-        prepend(b: Uint8Array) {
-            if (b.length) {
-                if (size + b.length > 1048576 || q.length >= 128) throw Error("receive_limit");
-                q.unshift(b); size += b.length;
-            }
-        },
-        async read() {
-            while (!signal.aborted && !q.length) await new Promise<void>(r => { wake = r; });
-            if (signal.aborted) {
-                if (!(signal.reason instanceof PeerClosed)) throw signal.reason;
-                if (!upstream || !q.length) return null;
-            }
-            const b = q.shift()!; size -= b.length; return b;
-        },
-        async write(b: Uint8Array) {
-            signal.throwIfAborted();
-            if (ws.readyState !== 1) {
-                if (upstream && !received) throw Error("relay_closed_early");
-                throw new PeerClosed();
-            }
-            const buffered = (ws as unknown as {bufferedAmount?:number}).bufferedAmount ?? 0;
-            if (buffered > 1048576) throw Error("write_backpressure");
-            try { ws.send(b); } catch (error) {
-                if (ws.readyState !== 1 && (!upstream || received)) throw new PeerClosed();
-                throw error;
-            }
-        }
-    } satisfies ByteChannel & {signal:AbortSignal; fail: typeof finish; prepend(b:Uint8Array):void};
 }
 
 // Some VLESS clients put the first binary bytes in a single base64url
@@ -221,11 +162,12 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
     const client = webChannel(ws);
     const {signal} = client;
     const timeout = setTimeout(()=>client.fail(1008,new ProtocolError("header_timeout")),10000);
-    let stage = "header";
+    let stage = "header", transport = "unknown";
     try {
         if (protocol && protocol !== "binary" && protocol !== "vless") client.prepend(earlyData(protocol));
         const {route, request:v} = await header(client);
         clearTimeout(timeout);
+        transport = route === "container" ? "udp" : "tcp";
         stage = "admission";
         const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID());
         const lease = await ledger.admit(signal);
@@ -255,6 +197,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
                     signal.throwIfAborted();
                     if (!isWorkerEgressBlocked(error)) throw error;
                     stage = "tcp-fallback";
+                    transport = "tcp-fallback";
                     console.info("[VPN Gateway] tcp-fallback","egress_restricted");
                     return containerRelay(relay(),ips[0],v.port,1,signal);
                 }
@@ -292,7 +235,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
         if (error instanceof PeerClosed) return;
         const reason = gatewayReason(error);
         if (policy.has(reason)) {
-            console.info("[VPN Policy]",stage,reason);
+            console.info("[VPN Policy]",stage,reason,transport);
             client.fail(1008);
             return;
         }
@@ -301,7 +244,11 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
             client.fail(1008);
             return;
         }
-        console.error("[VPN Gateway]",stage,reason);
+        if (error instanceof SocketFault) {
+            console.error("[VPN Gateway]",stage,reason,transport,error.side,error.code ?? "no_code");
+        } else {
+            console.error("[VPN Gateway]",stage,reason,transport);
+        }
         client.fail(1011);
         throw error;
     } finally { clearTimeout(timeout); client.close(); }

@@ -87,8 +87,9 @@ console.log("Manual account, IP limit, handoff, connection limit, revocation, qu
 const signal = new AbortController().signal;
 const idle = {uploadedBytes:0,downloadedBytes:0};
 const oldSession = await a.issue();
+// Simulate an old mobile IP that releases after the first retry.
 const pending = b.admit(signal);
-await new Promise(resolve=>setTimeout(resolve,20));
+await new Promise(resolve=>setTimeout(resolve,300));
 await a.release(oldSession,idle);
 const newSession = await pending;
 await assert.rejects(a.admit(signal),/ip_mismatch/);
@@ -102,10 +103,10 @@ await new Promise(resolve=>setTimeout(resolve,20));
 await clients[0].release(busy,idle);
 const accepted=await waiting;
 const aborted=new AbortController();
-const cancel=clients[2].admit(aborted.signal);
+const cancelled=assert.rejects(clients[2].admit(aborted.signal),{name:"AbortError"});
 await new Promise(resolve=>setTimeout(resolve,20));
 aborted.abort();
 await clients[1].release(accepted,idle);
-await assert.rejects(cancel,{name:"AbortError"});
+await cancelled;
 assert.equal(sql.prepare("SELECT count(*) AS n FROM vpn_leases WHERE spent IS NULL AND deadline>unixepoch()").get().n,0);
 console.log("Reconnect handoff, persistent IP and connection limits, and cancellation passed");

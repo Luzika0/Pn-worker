@@ -31,8 +31,11 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
   let chain=Promise.resolve(),timer:ReturnType<typeof setTimeout>|undefined;
   const abort=async()=>{if(closed)return;closed=true;await Promise.allSettled([Promise.resolve().then(()=>client.close()),Promise.resolve().then(()=>upstream.close())]);};
   const arm=()=>{if(timer)clearTimeout(timer);timer=setTimeout(()=>{void abort();},Math.max(0,Math.min(timeout,(lease.expiresAt-clock())*1000)));};
-  function locked(action:()=>Promise<void>):Promise<void>{const next=chain.then(action);chain=next.catch(()=>undefined);return next;}
-  const send=(target:ByteChannel,chunk:Uint8Array,side:keyof LeaseUsage)=>locked(async()=>{
+  function locked(action:()=>Promise<void>):Promise<void>{const next=chain.then(action);chain=next.catch(()=>{void abort();});return next;}
+  // Serialize accounting and renewals only. A slow device must not block
+  // microphone traffic in the opposite direction. Each pump still waits for
+  // its own write and never replays a partially sent chunk.
+  const reserve=(chunk:Uint8Array,side:keyof LeaseUsage)=>locked(async()=>{
     if(closed)return;
     if(lease.expiresAt<=clock())throw new Error("lease expired");
     if(usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget||lease.expiresAt-clock()<=5){
@@ -47,7 +50,6 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
     if(closed||lease.expiresAt<=clock()||usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget)throw new Error("lease exhausted");
     // Reserve before write. If a socket fails mid-write, conservatively count the attempt.
     usage[side]+=chunk.byteLength;
-    await target.write(chunk);
   });
   const pump=async(source:ByteChannel,target:ByteChannel,side:keyof LeaseUsage)=>{
     try{
@@ -55,8 +57,11 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
         const chunk=await source.read();
         if(chunk===null)break;
         // TCP reads are streams and can exceed the per-write bound.
-        for(let i=0;!closed && i<chunk.byteLength;i+=MAX_CHUNK)
-          await send(target,chunk.subarray(i,i+MAX_CHUNK),side);
+        for(let i=0;!closed && i<chunk.byteLength;i+=MAX_CHUNK){
+          const part=chunk.subarray(i,i+MAX_CHUNK);
+          await reserve(part,side);
+          if(!closed)await target.write(part);
+        }
       }
     }
     catch(error){

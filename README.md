@@ -43,9 +43,9 @@ The checks exercise English and Khmer layouts, portrait and landscape rotation, 
 
 For the managed gateway use VLESS v0 over TLS WebSocket at `/ws`, with ordinary TCP or native VLESS UDP. Turn off Mux, XUDP and packet encoding modes that wrap multiple destinations. Standard domain, IPv4 and IPv6 destinations are supported. Public IPv6 still requires upstream IPv6 connectivity. The Worker checks both transports before reserving a slot, resolves names to validated addresses and uses AAAA only if A is empty. Private, local, reserved, ambiguous and port 25 destinations remain blocked.
 
-- `[VPN Policy]` identifies a refused destination, invalid account, expired subscription or exhausted limit. A session can use many WebSockets. The internal safety limit is 64 streams. The dashboard counts distinct active public IPs, one for a trial and three by default for a paid plan. A new connection waits 180 ms and retries once on a full slot or IP limit. Manual limits still come from the account. After a lost network connection, the last unreleased reservation expires within 30 seconds of issue or renewal.
+- `[VPN Policy]` identifies a refused destination, invalid account, expired subscription or exhausted limit. A session can use many WebSockets. The internal safety limit is 64 streams. The dashboard counts distinct active public IPs, one for a trial and three by default for a paid plan. On a full slot or IP limit the gateway retries twice, after 160–239 ms and another 400–479 ms. The same D1 checks run each time. Manual limits still come from the account. After a lost network connection, the last unreleased reservation expires within 30 seconds of issue or renewal.
 - `[VPN Client]` identifies a partial, malformed or unsupported request. Empty disconnects are ignored. A mux warning means the client must send native VLESS instead. Keep ambiguous address types disabled.
-- `[VPN Gateway]` reports transport, DNS, backpressure, database and other operational failures. Early Container closure and WebSocket errors are distinct from a normal close. The gateway never prints the incoming header or the original exception text.
+- `[VPN Gateway]` reports transport, DNS, backpressure, database and other operational failures. Early Container closure and WebSocket errors are distinct from a normal close. The gateway never prints the incoming header or the original exception text. Socket errors identify the route, the client or container side and a close code when available. A client network drop and a container failure need different investigation.
 
 After deploying with the production D1 binding, `GATEWAY_MODE=managed` and your existing secrets, check `/ready` and run these in Git Bash from the device allowed by the account. Use a dedicated active test UUID. The test consumes metered traffic.
 
@@ -58,6 +58,28 @@ unset TEST_UUID
 
 Expect both TCP HTTP and UDP DNS replies. To test trial handoff, connect the first device and confirm a second network is denied. Disconnect the first device and retry on the second. In another terminal use `npx wrangler tail pn-worker --format pretty`. Share only the category and reason, never full request URLs or account credentials.
 
+### Checking calls
+
+After deployment, verify that `/health` reports version 0.4.0 and `/ready` reports managed mode. Readiness checks D1. The private relay starts on demand. The internal GET to `https://relay.invalid/udp` is a Durable Object handoff for UDP and TCP fallback. It does not require a DNS entry. Use the outcome and nearby log messages to diagnose it.
+
+On one network with the VPN app disconnected, run the following from Git Bash using a dedicated active test profile. Do not post a UUID or VLESS link in logs. The probe uses metered traffic and one live IP slot.
+
+```bash
+read -rsp "Test UUID: " TEST_UUID
+echo
+TEST_UUID="$TEST_UUID" node scripts/check-call.mjs
+unset TEST_UUID
+```
+
+This sends 36 STUN Binding requests to [Cloudflare's public STUN server](https://developers.cloudflare.com/realtime/turn/) on UDP port 3478 through one VLESS session. It reports matching replies, median and p95 round-trip times. The session crosses a 30-second lease boundary. Compare repeated runs on Wi-Fi and mobile data separately, letting the old connection close first. Even 36/36 can hide poor media latency. Run a real Telegram or Messenger call for at least a minute with native VLESS UDP and Mux/XUDP off. Check logs during the same time window.
+
+- `listener_timeout` means cold readiness failed. Check the container startup logs and effective runtime settings. `warm_upgrade_failed` means a previously ready listener failed its bounded upgrade retries. Inspect relay load and private TCP peer limits.
+- `receive_limit` indicates the 1 MiB byte queue filled. Small WebSocket messages are packed together under load, preserving length-prefixed UDP. `write_backpressure` means the send buffer stayed congested for two seconds. The two directions can write independently.
+- `connection_limit` counts streams, including background apps, while `ip_mismatch` counts live public IPs. Disconnect old sessions and check active IPs in the admin dashboard. Private or reserved destinations remain blocked.
+- The relay uses one UDP destination per native VLESS stream. This setup cannot guarantee peer-to-peer connectivity or eliminate delays caused by loss on the underlying WebSocket connection.
+
+For offline checks, run `node --test scripts/check-call-local.mjs` and `npm test -- test/call-transport.spec.ts test/udp-call.spec.ts`. The latter uses local D1 and an in-memory echo peer.
+
 ## Relay environment settings
 
 Set these as plain-text Worker variables in the Cloudflare dashboard under **Workers & Pages → pn-worker → Settings → Variables and Secrets**. The repository defaults are declared in `cloudflare.config.ts`.
@@ -67,13 +89,15 @@ Set these as plain-text Worker variables in the Cloudflare dashboard under **Wor
 | `RELAY_VCPU` | `0.25` | `0.0625` to `8` |
 | `RELAY_MEMORY_MIB` | `512` | `256` to `24576` MiB, whole numbers |
 | `RELAY_DISK_MB` | `2000` | `2000` to `40960` MB, whole numbers |
-| `RELAY_IDLE_TIMEOUT_SECONDS` | `900` | `60` to `86400` seconds, whole numbers |
+| `RELAY_IDLE_TIMEOUT_SECONDS` | `900` | `60` to `21600` seconds, whole numbers |
 | `RELAY_MAX_CONNECTIONS` | `512` | `1` to `10000`, whole numbers |
 | `RELAY_MAX_TLS_HANDSHAKES` | `32` | `1` to the connection limit |
-| `RELAY_MAX_CONNECTIONS_PER_IP` | `48` | `1` to the connection limit |
+| `RELAY_MAX_CONNECTIONS_PER_IP` | `auto` | `auto` uses the global relay limit. A number from `1` to that limit sets a separate cap. |
 | `RELAY_SHUTDOWN_TIMEOUT_SECONDS` | `25` | `1` to `300` seconds, whole numbers |
 
-A setting outside its allowed range falls back to the default. Resource maxima are also subject to your Cloudflare account limits. After you change variables and deploy the Worker, the relay adopts the new values on its next UDP request. Changing instance resources restarts the relay container and closes UDP sessions currently using it.
+The Rust listener counts incoming TCP peers. Many users can share a private peer, so the old value of 48 could restrict the whole relay. Use `auto` unless you intentionally need a lower private peer limit. The Worker still enforces D1 limits on customer public IPs.
+
+A setting outside its allowed range falls back to the default. Resource maxima are also subject to your Cloudflare account limits. After you change variables and deploy the Worker, the relay adopts the new values on its next relay request. A change in effective runtime configuration, including switching from 48 to `auto`, restarts the relay and interrupts existing container sessions. Deploy during a quiet period.
 
 ## Plans
 Eligible customers tap **Start free trial** in their Telegram-linked account and get the VPN link immediately. By default it lasts 3 days, includes 30 GB of combined traffic and allows one active public IP. The default wait before another trial is 7 days after expiry. Payment activates the purchased plan immediately after verification. Each paid plan includes unlimited data and three active public IPs by default. Prices are $0.89 for 14 days, $1.49 for 30 days and $3.99 for 90 days.

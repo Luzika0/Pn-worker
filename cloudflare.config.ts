@@ -24,7 +24,7 @@ export default defineConfig({
       RELAY_IDLE_TIMEOUT_SECONDS: bindings.text("900"),
       RELAY_MAX_CONNECTIONS: bindings.text("512"),
       RELAY_MAX_TLS_HANDSHAKES: bindings.text("32"),
-      RELAY_MAX_CONNECTIONS_PER_IP: bindings.text("48"),
+      RELAY_MAX_CONNECTIONS_PER_IP: bindings.text("auto"),
       RELAY_SHUTDOWN_TIMEOUT_SECONDS: bindings.text("25"),
       GATEWAY_MODE:bindings.text("disabled"),
       PORTAL_DB: bindings.d1({name:"pn-worker-portal"}),

@@ -1,4 +1,4 @@
-import { openRelay } from "./network/upgrade";
+import { RelayListener } from "./network/upgrade";
 import { DurableObject } from "cloudflare:workers";
 
 interface RelayRuntimeEnv {
@@ -22,8 +22,25 @@ function numberSetting(raw: string | undefined, fallback: number, min: number, m
   return value;
 }
 
+// The private Rust listener sees the Cloudflare TCP peer, not the device.
+// Ledger still enforces the active public IP and stream limits per UUID.
+export function relayLimits(maxConnections:number, env:RelayRuntimeEnv) {
+  const perIp=env.RELAY_MAX_CONNECTIONS_PER_IP?.trim();
+  return {
+    maxHandshakes:numberSetting(env.RELAY_MAX_TLS_HANDSHAKES,Math.min(32,maxConnections),1,maxConnections,true),
+    maxPerIp:perIp==="auto" ? maxConnections : numberSetting(perIp,maxConnections,1,maxConnections,true),
+  };
+}
+
 export class PnRelay extends DurableObject<RelayRuntimeEnv> {
-  private starting?:Promise<void>;
+  private readonly listener = new RelayListener();
+  constructor(ctx: DurableObjectState, env: RelayRuntimeEnv) {
+    super(ctx, env);
+    if (ctx.container?.running) ctx.waitUntil(ctx.container.setInactivityTimeout(this.idleMs()));
+  }
+  private idleMs() {
+    return numberSetting(this.env.RELAY_IDLE_TIMEOUT_SECONDS,900,60,21600,true)*1000;
+  }
   private async start(){
     const container=this.ctx.container;
     if(!container)throw Error("Missing relay container");
@@ -32,10 +49,9 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
       memoryMib:numberSetting(this.env.RELAY_MEMORY_MIB,512,256,24576,true),
       diskMb:numberSetting(this.env.RELAY_DISK_MB,2000,2000,40960,true),
     };
-    const idleSeconds=numberSetting(this.env.RELAY_IDLE_TIMEOUT_SECONDS,900,60,86400,true);
+    const idleSeconds=this.idleMs()/1000;
     const maxConnections=numberSetting(this.env.RELAY_MAX_CONNECTIONS,512,1,10000,true);
-    const maxHandshakes=numberSetting(this.env.RELAY_MAX_TLS_HANDSHAKES,32,1,maxConnections,true);
-    const maxPerIp=numberSetting(this.env.RELAY_MAX_CONNECTIONS_PER_IP,48,1,maxConnections,true);
+    const {maxHandshakes, maxPerIp}=relayLimits(maxConnections,this.env);
     const shutdownSeconds=numberSetting(this.env.RELAY_SHUTDOWN_TIMEOUT_SECONDS,25,1,300,true);
     const runtimeKey=JSON.stringify({instance,idleSeconds,maxConnections,maxHandshakes,maxPerIp,shutdownSeconds});
     const previousKey=await this.ctx.storage.get<string>("runtime-config");
@@ -59,22 +75,26 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
     }
     await container.setInactivityTimeout(idleSeconds*1000);
   }
-  private async upgrade(){
-    return openRelay(async signal=>{
-      this.starting??=this.start().finally(()=>{this.starting=undefined;});
-      await this.starting;
-      const port=this.ctx.container!.getTcpPort(8080);
-      return port.fetch("http://vpn:8080/ws",{headers:{Upgrade:"websocket"},signal});
-    });
+  private async upgrade(signal?:AbortSignal){
+    const container=this.ctx.container;
+    if(!container)throw Error("Missing relay container");
+    return this.listener.connect(container.running,()=>this.start(),attemptSignal=>
+      container.getTcpPort(8080).fetch("http://vpn:8080/ws",{
+        headers:{Upgrade:"websocket"},signal:attemptSignal
+      }),signal);
   }
   async fetch(request:Request):Promise<Response>{
     if(new URL(request.url).pathname!=="/udp"||request.headers.get("Upgrade")?.toLowerCase()!=="websocket")return new Response(null,{status:404});
     let r:Response;
-    try { r=await this.upgrade(); }
+    try { r=await this.upgrade(request.signal); }
     catch(error){
+      if(request.signal.aborted)return new Response(null,{status:499});
       const message=error instanceof Error ? error.message : "";
-      const status=message==="Relay listener unavailable"?503:502;
-      console.error("[PnRelay]",status===503?"listener_timeout":message==="Relay upgrade rejected"?"upgrade_rejected":"startup_failed");
+      const reason=message==="Relay listener unavailable"?"listener_timeout":
+        message==="Relay upgrade unavailable"?"warm_upgrade_failed":
+        message==="Relay upgrade rejected"?"upgrade_rejected":"startup_failed";
+      const status=reason==="listener_timeout"?503:502;
+      console.error("[PnRelay]",reason);
       return new Response(null,{status});
     }
     const key=await this.ctx.storage.get<string>("service-uuid");
