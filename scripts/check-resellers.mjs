@@ -1,23 +1,34 @@
 import assert from "node:assert/strict";
 import {build} from "esbuild";
 import {chromium} from "playwright";
+import QR from "qrcode-generator";
 const bundle=await build({entryPoints:["src/portal/reseller-page.ts"],bundle:true,write:false,platform:"node",format:"esm",loader:{".woff2":"dataurl"}});
 const {resellerPage}=await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+const code=QR(0,"M"), link="vless://example.invalid:443?security=tls&type=ws#"+ "a".repeat(100);
+code.addData(link);code.make();
+const image=code.createDataURL(4,16);
+const checkout="https://khpay.site/pay/txn_mock";
 const browser=await chromium.launch({executablePath:process.env.BROWSER_PATH});
 try{
-  for(const width of [320,390,768,1280]){
-    const p=await browser.newPage({viewport:{width,height:860}});
+  for(const [width,height] of [[280,500],[320,568],[375,350],[390,844],[731,740],[768,1024],[844,390],[1280,720]]){
+    const p=await browser.newPage({viewport:{width,height},isMobile:width<1000,hasTouch:width<1000});
     const errors=[];
     p.on("pageerror",e=>errors.push(e.message));
     p.on("dialog",d=>d.accept());
     p.setDefaultTimeout(3500);
-    let created=false;
+    let created=false,order;
     const directory={price:{cents:15,revision:0},members:Array.from({length:123},(_,i)=>({owner:String(i+1),enabled:1,name:"Dara "+i,purchased:11,allocated:3}))};
+    directory.members[99].name+="A".repeat(64);
     directory.members.push({name:"Applicant",owner:"240",enabled:null,request_id:"request-1",requested_at:1798086600});
     directory.members.push({name:"Another member",owner:"241",enabled:null,request_id:"request-2",requested_at:1798086700});
     const data={...directory,enabled:1,purchased:11,allocated:3,checkout:true,orders:[],customers:[{name:"Sok Dara",handle:"11111111-1111-4111-8111-111111111111",blocked:0,ip_limit:3,quota_bytes:5000000000,used:0,live:2,revision:1}]};
     await p.route("**/*",async route=>{
       const r=route.request(),path=new URL(r.url()).pathname;
+      if(r.url()===checkout)return route.fulfill({contentType:"text/html",body:"Mock QR checkout"});
+      if(path==="/api/portal/reseller/orders"&&r.method()==="POST"){
+        order=r.postDataJSON();
+        return route.fulfill({json:{payment_url:checkout}});
+      }
       if(path==="/admin/resellers"||path==="/reseller"){
         const response=resellerPage(path.startsWith("/admin"));
         return route.fulfill({body:await response.text(),headers:Object.fromEntries(response.headers)});
@@ -35,10 +46,27 @@ try{
         else {assert.equal(decision,"decline");m.declined_at=1798086800}
         return route.fulfill({json:{owner}})
       }
-      if(path.endsWith("/config"))return route.fulfill({json:{image:"data:,",link:"vless://example"}});
+      if(path.endsWith("/config"))return route.fulfill({json:{image,link}});
       return route.fulfill({json:path==="/api/portal/admin/resellers"?directory:data});
     });
-    const fits=async()=>assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,"overflow at "+width);
+    const fits=async()=>assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth)<=width,"overflow at "+width);
+    async function checkDialog(...ids){
+      const failures=await p.evaluate(ids=>{
+        const dialog=document.querySelector("dialog[open]");
+        const box=dialog.getBoundingClientRect(),v=window.visualViewport;
+        const failed=[];
+        if(box.left<0||box.right>v.width||box.top<v.offsetTop||box.bottom>v.offsetTop+v.height)failed.push("dialog bounds");
+        const body=dialog.querySelector(".dialogBody");
+        if(body.scrollWidth>body.clientWidth)failed.push("horizontal scroll");
+        for(const id of ids){
+          const control=document.getElementById(id),r=control.getBoundingClientRect();
+          const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+          if(!control.contains(hit)||r.left<box.left||r.right>box.right||r.top<box.top||r.bottom>box.bottom)failed.push(id);
+        }
+        return failed;
+      },ids);
+      assert.deepEqual(failures,[],"clipped controls at "+width+"x"+height+": "+failures.join(", "));
+    }
     await p.goto("https://test.invalid/admin/resellers");
     await p.locator("#people .row").first().waitFor();await fits();
     assert.equal(await p.innerText("#priceLabel"),"$0.15");
@@ -58,14 +86,50 @@ try{
     await p.goto("https://test.invalid/reseller");
     await p.locator("#remaining").waitFor();await fits();
     assert.equal(await p.locator("#remaining").textContent(),"8");
+    await p.evaluate(()=>document.fonts.ready);
+    const pay=p.getByRole("button",{name:"Pay with QR code",exact:true});
+    const inputBox=await p.locator("#quantity").boundingBox(),payBox=await pay.boundingBox();
+    assert.equal(payBox.height,inputBox.height);
+    if(width>=320){
+      assert.equal(payBox.y,inputBox.y,"payment button alignment at "+width);
+      assert.ok(payBox.x>inputBox.x+inputBox.width);
+    }else{
+      assert.equal(payBox.width,inputBox.width);
+      assert.ok(payBox.y>inputBox.y+inputBox.height);
+    }
+    assert.ok(await pay.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.scrollHeight<=el.clientHeight));
     assert.match(await p.locator("#quote").textContent(),/11 slots .*1.50/);
     await p.locator("#quantity").fill("20");
     assert.match(await p.locator("#quote").textContent(),/22 slots .*3.00/);
-    await p.locator("#new").click();await p.locator("#name").fill("New member");
+    await p.locator("#new").click();await checkDialog("close","name","save");
+    await p.locator("#name").fill("New member");
     await p.locator("#limit").fill("2");await p.locator("#save").click();
     await p.locator("#link").waitFor();assert.ok(created);
+    await p.locator("#qr").evaluate(img=>img.decode());
+    await checkDialog("hide","qr","link","copy");
     await p.locator("#hide").click();await p.getByText("Edit",{exact:true}).click();
     assert.equal(await p.locator("#name").inputValue(),"Sok Dara");
+    await checkDialog("close","name","remove","save");
+    if(width===390){
+      // Simulate a keyboard that shrinks and pans only the visual viewport.
+      await p.focus("#gb");
+      await p.evaluate(()=>{
+        Object.defineProperties(visualViewport,{height:{value:300,configurable:true},offsetTop:{value:45,configurable:true}});
+        visualViewport.dispatchEvent(new Event("resize"));
+      });
+      await checkDialog("close","gb","remove","save");
+      await p.evaluate(()=>{
+        delete visualViewport.height;delete visualViewport.offsetTop;
+        visualViewport.dispatchEvent(new Event("resize"));
+      });
+      await checkDialog("close","gb","remove","save");
+    }
+    await p.click("#close");
+    await p.locator("#new").click();await checkDialog("name","save");
+    await p.click("#close");
+    await p.locator("#quantity").fill("10");
+    await pay.click();await p.waitForURL(checkout);
+    assert.deepEqual(order,{quantity:10,revision:0});
     assert.deepEqual(errors,[]);
     await p.close();console.log(width,"OK");
   }

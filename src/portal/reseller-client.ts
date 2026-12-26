@@ -12,7 +12,10 @@ async function run(action){
  if(busy)return;
  busy=true;notice("");$("error").textContent="";
  try{await action()}catch(e){
-   if($("edit").open)$("error").textContent=e.message;
+   if($("edit").open){
+     $("error").textContent=e.message;
+     $("error").scrollIntoView({block:"nearest"})
+   }
    else {notice(e.message);$("note").scrollIntoView({block:"nearest"})}
  }finally{busy=false}
 }
@@ -109,17 +112,37 @@ function customers(){
  }
  if(!list.length)$("customers").append(node("p",q?"No matching customers.":"Add a customer to generate a VLESS link.","empty"))
 }
+// Some mobile browsers resize only the visual viewport for the keyboard.
+const viewport=window.visualViewport;
+function fitDialog(){
+ const dialog=document.querySelector("dialog[open]");
+ if(!dialog||!viewport||viewport.scale!==1)return;
+ dialog.style.setProperty("--visible-height",viewport.height+"px");
+ dialog.style.setProperty("--visible-top",viewport.offsetTop+"px");
+ dialog.style.setProperty("--visible-bottom",Math.max(0,innerHeight-viewport.height-viewport.offsetTop)+"px");
+}
+function openDialog(dialog){
+ dialog.showModal();
+ dialog.querySelector(".dialogBody").scrollTop=0;
+ fitDialog()
+}
+viewport?.addEventListener("resize",()=>{
+ fitDialog();
+ const field=document.activeElement;
+ if(field?.matches("dialog[open] .fields input,dialog[open] select"))field.scrollIntoView({block:"nearest"})
+});
+viewport?.addEventListener("scroll",fitDialog);
 function edit(c){
  editing=c;$("editTitle").textContent=c?"Edit customer":"New customer";
  $("name").value=c?.name??"";$("limit").value=c?.ip_limit??1;$("gb").value=(c?.quota_bytes??0)/1e9;
  const d=c?.expires_at?new Date(c.expires_at*1000):null;
  $("expiry").value=d?new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,19):"";
  $("status").value=c?.blocked??0;$("remove").hidden=!c;
- $("save").textContent=c?"Save changes":"Create UUID";$("edit").showModal()
+ $("save").textContent=c?"Save changes":"Create UUID";openDialog($("edit"))
 }
 async function showLink(id){
  const c=await api(endpoint()+"/customers/"+id+"/config");
- $("qr").src=c.image;$("link").value=c.link;$("copy").textContent="Copy link";$("config").showModal()
+ $("qr").src=c.image;$("link").value=c.link;$("copy").textContent="Copy link";openDialog($("config"))
 }
 $("config").onclose=()=>{$("link").value="";$("qr").removeAttribute("src")};
 $("copy").onclick=async()=>{try{await navigator.clipboard.writeText($("link").value);$("copy").textContent="Copied"}catch{$("link").select();$("copy").textContent="Copy selected link"}};
