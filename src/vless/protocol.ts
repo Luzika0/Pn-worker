@@ -23,6 +23,13 @@ export function parseVlessRequest(data: Uint8Array): VlessRequest {
   const commandId = data[offset++];
   const command = ({1:"tcp",2:"udp",3:"mux"} as const)[commandId as 1|2|3];
   if (!command) throw new ProtocolError("Unsupported VLESS command");
+  const {address,port,end} = parseTarget(data,offset);
+  return {uuid,command,address,port,payload:data.slice(end)};
+}
+
+// Standard VLESS and XUDP use the same port-first destination encoding.
+export function parseTarget(data:Uint8Array,offset:number) {
+  if (offset + 3 > data.length) throw new ProtocolError("Incomplete header");
   const port = (data[offset++] << 8) | data[offset++];
   if (port < 1) throw new ProtocolError("Invalid port");
   const kind = data[offset++];
@@ -43,6 +50,6 @@ export function parseVlessRequest(data: Uint8Array): VlessRequest {
     address = Array.from({length:8},(_,i)=>((view[i*2]<<8)|view[i*2+1]).toString(16)).join(":");
     offset += 16;
   } else throw new ProtocolError("Unsupported address type");
-  return {uuid,command,address,port,payload:data.slice(offset)};
+  return {address,port,end:offset};
 }
 export function responseHeader(): Uint8Array { return new Uint8Array([0,0]); }

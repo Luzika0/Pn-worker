@@ -1,7 +1,8 @@
 import { connect } from "cloudflare:sockets";
-import { classifyVless } from "../vless/hybrid";
+import { classifyVless, type RouteDecision } from "../vless/hybrid";
+import { ipTarget, xudpChannel, xudpHeader, XUDP_HEADER_LIMIT } from "../vless/xudp";
 import { ProtocolError } from "../vless/protocol";
-import { canonicalIp, destinationDenial, ipv4Bytes, ipv6Words, isAllowedDestination } from "../security/destination";
+import { canonicalIp, destinationDenial, isAllowedDestination } from "../security/destination";
 import { SocketFault, webChannel } from "./channel";
 export { webChannel } from "./channel";
 import { Ledger } from "./ledger";
@@ -18,6 +19,7 @@ const safeReasons = new Set([
     "Unsupported VLESS command", "Invalid domain encoding", "Invalid domain length", "Invalid early data",
     "DNS unavailable", "DNS no A records", "Relay unavailable", "Relay listener unavailable",
     "invalid renewal", "Invalid port", "Unsupported address type", "header_timeout",
+    "Invalid XUDP datagram", "Incomplete XUDP frame", "XUDP target limit",
     "binary_required", "receive_limit", "write_backpressure", "websocket_error", "relay_closed_early",
 ]);
 export function isWorkerEgressBlocked(error: unknown): boolean {
@@ -45,12 +47,13 @@ export function earlyData(protocol:string):Uint8Array {
     } catch { throw new ProtocolError("Invalid early data"); }
 }
 
-export async function header(client: ByteChannel) {
+export async function header(client: ByteChannel): Promise<RouteDecision & {xudp?:boolean}> {
     let first = new Uint8Array(0);
-    for (let i = 0; i < 280; i++) {
+    for (let i = 0; i < XUDP_HEADER_LIMIT; i++) {
         const bytes = await client.read();
         if (!bytes) {
             if (!first.length) throw new PeerClosed();
+            if (first[18]===3) throw new ProtocolError("Disable mux for hybrid transport");
             throw new ProtocolError("Incomplete header");
         }
         const joined = new Uint8Array(first.length + bytes.length);
@@ -58,8 +61,11 @@ export async function header(client: ByteChannel) {
         if (first[0] !== 0) throw new ProtocolError("Unsupported VLESS version");
         if (first.length < 19) continue;
         if (first[17] !== 0) throw new ProtocolError("Extensions unsupported");
-        // Mux has no ordinary destination. Do not parse its substream as an IP.
-        if (first[18] === 3) throw new ProtocolError("Disable mux for hybrid transport");
+        if (first[18] === 3) {
+            const decision=xudpHeader(first);
+            if (decision) return decision;
+            continue;
+        }
         if (first[18] !== 1 && first[18] !== 2) throw new ProtocolError("Unsupported VLESS command");
         if (first.length < 22) continue;
         if (first[21] === 2 && first.length < 23) continue;
@@ -136,16 +142,15 @@ async function tcp(hostname: string, port: number, signal: AbortSignal): Promise
     return { async read() { const r = await reader.read(); return r.done ? null : r.value; }, async write(b) { await writer.write(b); }, close };
 }
 
-export function relayFrame(key: string, ip: string, port: number, command: 1 | 2) {
-    const v4 = ipv4Bytes(ip), v6 = ipv6Words(ip);
-    if ((!v4 && !v6) || !isAllowedDestination(ip,port)) throw Error("Blocked DNS result");
-    const frame = new Uint8Array(v4 ? 26 : 38);
+export function relayFrame(key: string, ip: string, port: number, command: 1 | 2 | 3) {
+    const target = command === 3 ? new Uint8Array(0) : ipTarget(ip,port);
+    const frame = new Uint8Array(19+target.length);
     frame.set(key.match(/../g)!.map(v => parseInt(v,16)),1);
-    frame.set([command,port>>8,port&255,v4 ? 1 : 3],18);
-    frame.set(v4 ?? v6!.flatMap(word=>[word>>8,word&255]),22);
+    frame[18]=command;
+    frame.set(target,19);
     return frame;
 }
-async function containerRelay(stub: DurableObjectStub<PnRelay>, ip: string, port: number, command: 1 | 2, signal:AbortSignal) {
+async function containerRelay(stub: DurableObjectStub<PnRelay>, ip: string, port: number, command: 1 | 2 | 3, signal:AbortSignal) {
     const r = await stub.fetch("https://relay.invalid/udp", { headers: { Upgrade:"websocket" }, signal });
     if (r.status === 503) throw Error("Relay listener unavailable");
     const key = r.headers.get("X-Relay-Key");
@@ -165,27 +170,32 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
     let stage = "header", transport = "unknown";
     try {
         if (protocol && protocol !== "binary" && protocol !== "vless") client.prepend(earlyData(protocol));
-        const {route, request:v} = await header(client);
+        const {route, request:v, xudp} = await header(client);
         clearTimeout(timeout);
-        transport = route === "container" ? "udp" : "tcp";
+        transport = xudp ? "xudp" : route === "container" ? "udp" : "tcp";
         stage = "admission";
         const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID());
         const lease = await ledger.admit(signal);
         let upstream: ByteChannel | undefined, started = false, direct = false;
+        let source:ByteChannel=client;
+        const resolve = (host:string,port:number) => addresses(host,port,(input,init)=>fetch(input,{
+            ...init,signal:AbortSignal.any([signal,init!.signal!])
+        }));
         try {
             // Releasing a slot must not wait for DNS, a cold container or TCP
             // timeout. Abort transports and close late arrivals before use.
             const open = async ():Promise<ByteChannel> => {
                 signal.throwIfAborted();
                 stage = "destination";
-                const ips = await addresses(v.address,v.port,(input,init)=>fetch(input,{
-                    ...init,signal:AbortSignal.any([signal,init!.signal!])
-                }));
+                const ips = await resolve(v.address,v.port);
                 signal.throwIfAborted();
                 if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
                 if (route === "container") {
                     stage = "udp-connect";
-                    return containerRelay(relay(),ips[0],v.port,2,signal);
+                    if (xudp) {
+                        source=xudpChannel(client,v,ips[0],async(host,port)=>(await resolve(host,port))[0]);
+                    }
+                    return containerRelay(relay(),ips[0],v.port,xudp?3:2,signal);
                 }
                 stage = "tcp-connect";
                 try {
@@ -224,7 +234,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: ()
             client.prepend(v.payload);
             started = true;
             stage = "relay";
-            await relayTcp(client,upstream,lease,ledger,{signal});
+            await relayTcp(source,upstream,lease,ledger,{signal});
         } finally {
             if (!started) {
                 try { await upstream?.close(); }

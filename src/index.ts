@@ -32,7 +32,7 @@ export default {
       }
     }
     if(path==="/"||path==="/health"){
-      const status=json({name:"Pn-worker",status:"healthy",version:"0.4.0"});
+      const status=json({name:"Pn-worker",status:"healthy",version:"0.4.1"});
       if(path==="/")status.headers.set("Vary","Accept");
       return status;
     }

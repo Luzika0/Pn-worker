@@ -41,10 +41,10 @@ The checks exercise English and Khmer layouts, portrait and landscape rotation, 
 
 ## Gateway diagnostics
 
-For the managed gateway use VLESS v0 over TLS WebSocket at `/ws`, with ordinary TCP or native VLESS UDP. Turn off Mux, XUDP and packet encoding modes that wrap multiple destinations. Standard domain, IPv4 and IPv6 destinations are supported. Public IPv6 still requires upstream IPv6 connectivity. The Worker checks both transports before reserving a slot, resolves names to validated addresses and uses AAAA only if A is empty. Private, local, reserved, ambiguous and port 25 destinations remain blocked.
+For the managed gateway use VLESS v0 over TLS WebSocket at `/ws`, with ordinary TCP, native VLESS UDP or single-session XUDP. Keep general Mux disabled. [Xray](https://github.com/XTLS/Xray-core/blob/main/proxy/vless/outbound/outbound.go) can use XUDP automatically on call ports even when a DNS request on port 53 uses native UDP. Standard domain, IPv4 and IPv6 destinations are supported. Public IPv6 still requires upstream IPv6 connectivity. The Worker checks both transports before reserving a slot, resolves names to validated addresses and uses AAAA only if A is empty. Private, local, reserved, ambiguous and port 25 destinations remain blocked.
 
 - `[VPN Policy]` identifies a refused destination, invalid account, expired subscription or exhausted limit. A session can use many WebSockets. The internal safety limit is 64 streams. The dashboard counts distinct active public IPs, one for a trial and three by default for a paid plan. On a full slot or IP limit the gateway retries twice, after 160–239 ms and another 400–479 ms. The same D1 checks run each time. Manual limits still come from the account. After a lost network connection, the last unreleased reservation expires within 30 seconds of issue or renewal.
-- `[VPN Client]` identifies a partial, malformed or unsupported request. Empty disconnects are ignored. A mux warning means the client must send native VLESS instead. Keep ambiguous address types disabled.
+- `[VPN Client]` identifies a partial, malformed or unsupported request. Empty disconnects are ignored. A mux warning means the client sent an unsupported frame. Only single-session XUDP (session zero, UDP New then Keep) is accepted inside command 3. The Worker validates changed destinations and pins up to 16 public host and port pairs per session. TCP Mux and additional session IDs are rejected.
 - `[VPN Gateway]` reports transport, DNS, backpressure, database and other operational failures. Early Container closure and WebSocket errors are distinct from a normal close. The gateway never prints the incoming header or the original exception text. Socket errors identify the route, the client or container side and a close code when available. A client network drop and a container failure need different investigation.
 
 After deploying with the production D1 binding, `GATEWAY_MODE=managed` and your existing secrets, check `/ready` and run these in Git Bash from the device allowed by the account. Use a dedicated active test UUID. The test consumes metered traffic.
@@ -60,7 +60,7 @@ Expect both TCP HTTP and UDP DNS replies. To test trial handoff, connect the fir
 
 ### Checking calls
 
-After deployment, verify that `/health` reports version 0.4.0 and `/ready` reports managed mode. Readiness checks D1. The private relay starts on demand. The internal GET to `https://relay.invalid/udp` is a Durable Object handoff for UDP and TCP fallback. It does not require a DNS entry. Use the outcome and nearby log messages to diagnose it.
+After deployment, verify that `/health` reports version 0.4.1 and `/ready` reports managed mode. Readiness checks D1. The private relay starts on demand. The internal GET to `https://relay.invalid/udp` is a Durable Object handoff for UDP and TCP fallback. It does not require a DNS entry. Use the outcome and nearby log messages to diagnose it.
 
 On one network with the VPN app disconnected, run the following from Git Bash using a dedicated active test profile. Do not post a UUID or VLESS link in logs. The probe uses metered traffic and one live IP slot.
 
@@ -68,17 +68,18 @@ On one network with the VPN app disconnected, run the following from Git Bash us
 read -rsp "Test UUID: " TEST_UUID
 echo
 TEST_UUID="$TEST_UUID" node scripts/check-call.mjs
+TEST_UUID="$TEST_UUID" node scripts/check-call.mjs --xudp
 unset TEST_UUID
 ```
 
-This sends 36 STUN Binding requests to [Cloudflare's public STUN server](https://developers.cloudflare.com/realtime/turn/) on UDP port 3478 through one VLESS session. It reports matching replies, median and p95 round-trip times. The session crosses a 30-second lease boundary. Compare repeated runs on Wi-Fi and mobile data separately, letting the old connection close first. Even 36/36 can hide poor media latency. Run a real Telegram or Messenger call for at least a minute with native VLESS UDP and Mux/XUDP off. Check logs during the same time window.
+The first check uses native UDP. The second uses the Xray single-session XUDP format. Each sends 36 STUN Binding requests to [Cloudflare's public STUN server](https://developers.cloudflare.com/realtime/turn/) on UDP port 3478 through one VLESS session. It reports matching replies, median and p95 round-trip times. The session crosses a 30-second lease boundary. Compare repeated runs on Wi-Fi and mobile data separately, letting the old connection close first. Even 36/36 can hide poor media latency. Run a real Telegram or Messenger call for at least a minute with UDP enabled and general Mux off. Check logs during the same time window. If native UDP passes and XUDP fails, check the deployed Worker version and any client protocol or relay errors for that attempt.
 
 - `listener_timeout` means cold readiness failed. Check the container startup logs and effective runtime settings. `warm_upgrade_failed` means a previously ready listener failed its bounded upgrade retries. Inspect relay load and private TCP peer limits.
 - `receive_limit` indicates the 1 MiB byte queue filled. Small WebSocket messages are packed together under load, preserving length-prefixed UDP. `write_backpressure` means the send buffer stayed congested for two seconds. The two directions can write independently.
 - `connection_limit` counts streams, including background apps, while `ip_mismatch` counts live public IPs. Disconnect old sessions and check active IPs in the admin dashboard. Private or reserved destinations remain blocked.
 - The relay uses one UDP destination per native VLESS stream. This setup cannot guarantee peer-to-peer connectivity or eliminate delays caused by loss on the underlying WebSocket connection.
 
-For offline checks, run `node --test scripts/check-call-local.mjs` and `npm test -- test/call-transport.spec.ts test/udp-call.spec.ts`. The latter uses local D1 and an in-memory echo peer.
+For offline checks, run `node --test scripts/check-call-local.mjs` and `npm test -- test/call-transport.spec.ts test/udp-call.spec.ts test/xudp.spec.ts`. The latter uses local D1 and an in-memory echo peer.
 
 ## Relay environment settings
 
