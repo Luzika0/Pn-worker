@@ -139,14 +139,14 @@ function reset(){
 function showView(id,filter=""){
   view=id;reset();$("filter").value=filter;
   for(const key of Object.keys(titles))$(key+"View").hidden=key!==id;
-  for(const b of $("views").children)b.setAttribute("aria-pressed",String(b.getAttribute("aria-controls")===id+"View"));
+  for(const b of $("views").querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.getAttribute("aria-controls")===id+"View"));
   $("title").textContent=titles[id];$("directory").hidden=["settings","create","trials"].includes(id);
   $("filter").querySelector('[value="eligible"]').hidden=id==="accounts";
   $("sort").options[0].text=id==="requests"?"Oldest first":"Newest first";
   if(id==="trials"&&!savedOffer)loadTrial().catch(error);
   render();window.scrollTo(0,0);
 }
-for(const b of $("views").children)b.onclick=()=>showView(b.getAttribute("aria-controls").replace("View",""));
+for(const b of $("views").querySelectorAll("button"))b.onclick=()=>showView(b.getAttribute("aria-controls").replace("View",""));
 for(const b of $("stats").children)b.onclick=()=>{
   const value=b.dataset.filter;
   showView(value==="requests"?"requests":"accounts",["online","soon"].includes(value)?value:"");
@@ -180,6 +180,10 @@ async function load(){
     const [data,people,state]=await Promise.all([api("admin/accounts"),api("admin/members"),api("admin/live")]);
     if(!active||version!==loadVersion)return;
     accounts=data.accounts;members=people.members;plans=people.plans;ready=people.managed;
+    const count=people.resellerRequests||0;
+    $("sellerBadge").hidden=$("reviewSellers").hidden=!count;
+    $("sellerBadge").textContent=count>99?"99+":count;
+    $("sellerSummary").textContent=count+" reseller request"+(count===1?"":"s")+" waiting for review";
     $("gatewayWarning").hidden=ready;group(state.live);render();synced(true);
   }catch(e){synced(false);throw e}finally{if(version===loadVersion)loading=false}
 }

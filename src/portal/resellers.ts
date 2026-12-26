@@ -22,18 +22,80 @@ function fields(b:Body,old?:Customer){
   if(b.blocked!==undefined&&typeof b.blocked!=="boolean")throw new HttpError(400,"Invalid suspension");
   return {name:name.trim(),limit,quota:Math.round(gb*1e9),expiry:expiry as number|null,blocked:b.blocked===undefined?old?.blocked??0:Number(b.blocked)};
 }
-export async function resellerEnabled(db:D1Database,owner:string){
-  try{return !!await db.prepare("SELECT 1 FROM portal_resellers WHERE owner=? AND enabled=1").bind(owner).first();}
-  catch(e){if(/no such table: (main\.)?portal_resellers/i.test(String(e)))return false;throw e;}
+function missingApplications(error:unknown){
+  return /no such table: (main\.)?reseller_applications/i.test(String(error));
 }
+
+export async function sellerProfile(db:D1Database,owner:string){
+  try{
+    const row=await db.prepare(`SELECT s.enabled,a.requested_at,a.declined_at,
+      coalesce((SELECT cents FROM reseller_pricing WHERE id=1),15) AS cents
+      FROM portal_members m LEFT JOIN portal_resellers s ON s.owner=m.telegram_sub
+      LEFT JOIN reseller_applications a ON a.owner=m.telegram_sub WHERE m.telegram_sub=?`)
+      .bind(owner).first<{enabled:number|null;requested_at:number|null;declined_at:number|null;cents:number}>();
+    if(!row)return {reseller:false};
+    const state=row.enabled===1?"active":row.enabled===0?"suspended":row.declined_at?"declined":row.requested_at?"pending":"eligible";
+    return {reseller:state==="active",resellerProgram:{state,cents:row.cents}};
+  }catch(e){
+    // Preserve existing dashboards during a staged schema rollout.
+    if(missingApplications(e)){
+      try{return {reseller:!!await db.prepare("SELECT 1 FROM portal_resellers WHERE owner=? AND enabled=1").bind(owner).first()};}
+      catch(old){e=old;}
+    }
+    if(/no such table: (main\.)?(portal_resellers|reseller_pricing)/i.test(String(e)))return {reseller:false};
+    throw e;
+  }
+}
+
+export async function pendingApplications(db:D1Database){
+  try{return await db.prepare("SELECT count(*) AS n FROM reseller_applications WHERE declined_at IS NULL").first<number>("n");}
+  catch(e){if(missingApplications(e))return null;throw e;}
+}
+
+export async function applyForReseller(db:D1Database,owner:string){
+  // One open request per signed-in member. A reapplication gets a fresh ID
+  // so a decision from an older admin tab cannot affect the new request.
+  if(!/^\d{1,32}$/.test(owner))throw new HttpError(403,"Telegram membership required");
+  const saved=await db.prepare(`INSERT INTO reseller_applications(owner,request_id,requested_at)
+    SELECT telegram_sub,?,unixepoch() FROM portal_members WHERE telegram_sub=?
+    AND NOT EXISTS(SELECT 1 FROM portal_resellers WHERE owner=?)
+    ON CONFLICT(owner) DO UPDATE SET request_id=excluded.request_id,requested_at=excluded.requested_at,declined_at=NULL
+      WHERE reseller_applications.declined_at IS NOT NULL RETURNING owner`)
+    .bind(crypto.randomUUID(),owner,owner).first();
+  if(!saved)throw new HttpError(409,"Reseller status changed. Refresh your account.");
+}
+
+async function reviewApplication(db:D1Database,b:Body){
+  if(typeof b.owner!=="string"||!/^\d{1,32}$/.test(b.owner)||typeof b.requestId!=="string"||!UUID.test(b.requestId)
+    ||(b.decision!=="approve"&&b.decision!=="decline"))throw new HttpError(400,"Invalid reseller decision");
+  const sql=b.decision==="approve"
+    ? `INSERT INTO portal_resellers(owner,enabled,created_at)
+       SELECT owner,1,unixepoch() FROM reseller_applications WHERE owner=? AND request_id=? AND declined_at IS NULL
+       ON CONFLICT(owner) DO NOTHING RETURNING owner`
+    : `UPDATE reseller_applications SET declined_at=unixepoch()
+       WHERE owner=? AND request_id=? AND declined_at IS NULL RETURNING owner`;
+  const row=await db.prepare(sql).bind(b.owner,b.requestId).first();
+  if(!row)throw new HttpError(409,"This request has changed. Refresh the list.");
+  return row;
+}
+
 export async function directory(db:D1Database,method:string,b:Body){
   if(method==="GET"){
-    const rows=await db.prepare(`SELECT m.telegram_sub AS owner,m.display_name AS name,
-      r.enabled,r.purchased,r.allocated FROM portal_members m LEFT JOIN reseller_balance r ON m.telegram_sub=r.owner
+    const list=(withRequests:boolean)=>db.prepare(`SELECT m.telegram_sub AS owner,m.display_name AS name,
+      r.enabled,r.purchased,r.allocated ${withRequests?",a.request_id,a.requested_at,a.declined_at":""}
+      FROM portal_members m LEFT JOIN reseller_balance r ON m.telegram_sub=r.owner
+      ${withRequests?"LEFT JOIN reseller_applications a ON a.owner=m.telegram_sub":""}
       WHERE m.telegram_sub NOT GLOB '*[^0-9]*' AND length(m.telegram_sub) BETWEEN 1 AND 32
       ORDER BY r.enabled DESC,m.display_name,m.telegram_sub`).all();
-    return {members:rows.results,price:await price(db)};
+    let applications=true;
+    const rows=await list(true).catch(e=>{
+      if(!missingApplications(e))throw e;
+      applications=false;
+      return list(false);
+    });
+    return {members:rows.results,price:await price(db),applications};
   }
+  if(method==="PATCH")return reviewApplication(db,b);
   if(method==="PUT"){
     const saved=await db.prepare(`INSERT INTO reseller_pricing(id,cents,revision)
       SELECT 1,?,1 WHERE coalesce((SELECT revision FROM reseller_pricing WHERE id=1),0)=?

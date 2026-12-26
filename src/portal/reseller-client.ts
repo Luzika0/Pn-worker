@@ -42,21 +42,56 @@ function paginate(list,index,id,change){
  }
  return list.slice(index*10,index*10+10)
 }
+const pending=m=>m.enabled==null&&m.request_id&&!m.declined_at;
+let filter=new URLSearchParams(location.search).get("view")==="requests"?"requests":"";
+function selectList(value){
+ filter=value;peoplePage=0;$("peopleSearch").value="";
+ people()
+}
+for(const b of $("sellerFilters").children)b.onclick=()=>selectList(b.dataset.list);
+async function decide(m,decision){
+ const approve=decision==="approve";
+ if(!confirm((approve?"Approve reseller access for ":"Decline the reseller request from ")+m.name+" (Telegram "+m.owner+")?"))return;
+ try{await api(root,"PATCH",{owner:m.owner,requestId:m.request_id,decision})}
+ catch(e){if(e.status===409)await refresh();throw e}
+ await refresh();
+ notice(m.name+(approve?" can now open the reseller dashboard.":"’s request was declined."))
+}
 function people(){
  const q=$("peopleSearch").value.trim().toLowerCase();
- const list=book.members.filter(m=>(m.name+" "+m.owner).toLowerCase().includes(q));
+ const requests=book.members.filter(pending).sort((a,b)=>a.requested_at-b.requested_at);
+ const sellers=book.members.filter(m=>m.enabled!=null);
+ if(!filter)filter=requests.length?"requests":sellers.length?"sellers":"all";
+ if(book.applications===false&&filter==="requests")filter="all";
+ $("requestCount").textContent=requests.length;
+ for(const b of $("sellerFilters").children){
+   b.hidden=b.dataset.list==="requests"&&book.applications===false;
+   b.setAttribute("aria-pressed",String(b.dataset.list===filter))
+ }
+ const pool=filter==="requests"?requests:filter==="sellers"?sellers:book.members;
+ const list=pool.filter(m=>(m.name+" "+m.owner).toLowerCase().includes(q));
+ peoplePage=Math.min(peoplePage,Math.max(0,Math.ceil(list.length/10)-1));
  $("people").replaceChildren();
  for(const m of paginate(list,peoplePage,"peoplePager",i=>{peoplePage=i;people()})){
-   const enrolled=m.enabled!==null;
+   const person=pair(m.name,"Telegram "+m.owner);
+   if(pending(m)){
+     row("people",person,tag("Pending",true),pair(stamp(m.requested_at),"Requested"),
+       btn("Approve",()=>decide(m,"approve"),"primary"),btn("Decline",()=>decide(m,"decline"),"danger"));
+     continue
+   }
+   const enrolled=m.enabled!=null;
    const actions=[btn(m.enabled?"Suspend":enrolled?"Restore":"Enable",async()=>{
      if(!confirm((m.enabled?"Suspend the reseller and all their customer VPNs for ":"Enable reseller access for ")+m.name+"?"))return;
      await api(root,"POST",{owner:m.owner,enabled:!m.enabled});await refresh()
    },m.enabled?"danger":"")];
-   if(enrolled)actions.unshift(btn("Manage",async()=>{owner=m.owner;recipient=m.name;page=0;$("search").value="";await refresh()}));
-   row("people",pair(m.name,"Telegram "+m.owner),tag(m.enabled?"Active":enrolled?"Suspended":"Member",!m.enabled),
+   if(enrolled)actions.unshift(btn("Manage",async()=>{
+     owner=m.owner;recipient=m.name;page=0;$("search").value="";
+     try{await refresh()}catch(e){owner="";throw e}
+   },"primary"));
+   row("people",person,tag(m.enabled?"Active":enrolled?"Suspended":m.declined_at?"Declined":"Member",!m.enabled),
     pair(enrolled?m.allocated+" / "+m.purchased:"—","Allocated IPs"),...actions)
  }
- if(!list.length)$("people").append(node("p","No matching Telegram members.","empty"))
+ if(!list.length)$("people").append(node("p",q?"No matching Telegram members.":filter==="requests"?"No pending reseller requests.":filter==="sellers"?"No resellers yet. Enable someone from All members.":"No Telegram members yet.","empty"))
 }
 function quote(){
  const n=Number($("quantity").value),bonus=Math.floor(n/10);
@@ -103,9 +138,17 @@ $("remove").onclick=()=>run(async()=>{
  await api(endpoint()+"/customers/"+editing.handle,"DELETE",{revision:editing.revision});
  $("edit").close();await refresh()
 });
+function setEditor(open){
+ $("priceForm").hidden=!open;
+ $("editPrice").setAttribute("aria-expanded",String(open));
+ $("editPrice").textContent=open?"Cancel":"Edit price";
+ $("price").value=(book.price.cents/100).toFixed(2);
+ if(open)$("price").focus()
+}
+$("editPrice").onclick=()=>setEditor($("priceForm").hidden);
 $("priceForm").onsubmit=e=>{e.preventDefault();run(async()=>{
  await api(root,"PUT",{cents:Math.round(Number($("price").value)*100),revision:book.price.revision});
- await refresh();notice("New price saved. Existing orders keep their original price.")
+ await refresh();setEditor(false);notice("New price saved. Existing orders keep their original price.")
 })};
 $("purchase").onsubmit=e=>{e.preventDefault();run(async()=>{
  const r=await api(root+"/orders","POST",{quantity:Number($("quantity").value),revision:data.price.revision});
@@ -132,8 +175,10 @@ async function refresh(){
  if(admin&&!owner){
    book=await api(root);
    $("sellerCount").textContent=book.members.filter(m=>m.enabled).length;
-   $("price").value=(book.price.cents/100).toFixed(2);
-   $("directory").hidden=false;$("panel").hidden=true;people();return
+   $("priceLabel").textContent=usd(book.price.cents);setEditor(false);
+   $("directory").hidden=false;$("panel").hidden=true;people();
+   if(book.applications===false)notice("Apply upgrade-reseller-requests.sql to receive customer requests.");
+   return
  }
  data=await api(endpoint());$("directory").hidden=true;$("panel").hidden=false;
  $("back").hidden=$("supervise").hidden=!admin;$("topup").hidden=admin;

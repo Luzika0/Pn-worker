@@ -29,6 +29,20 @@ p,small{color:#45616a}small{font-size:13px}
 @media(max-width:520px){body:not(.guest) #lang svg{display:none}}
 .plan.chosen{outline:3px solid #008092;outline-offset:3px;scroll-margin:85px}
 #notice{position:sticky;top:10px;z-index:3;padding:14px;background:var(--ink);color:white;border-radius:12px;margin-bottom:18px}
+#sellerCard{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:16px;margin-top:20px;padding:17px 20px;border:1px solid #b9dedc;border-radius:18px;background:linear-gradient(110deg,#fff,#e6faf8)}
+#sellerCard>svg{background:#fff0d6;color:#9e4e00;padding:11px;border-radius:14px;width:48px;height:48px}
+#sellerCard h2{font-size:18px;letter-spacing:normal}
+#sellerCard p{font-size:14px}
+#sellerCard[data-state=active]{background:linear-gradient(110deg,#0c323e,#065b5e);color:white;border-color:transparent}
+#sellerCard[data-state=active] p{color:#d3f6f4}
+#sellerCard[data-state=active]>svg{color:#ffc265;background:#ffffff18}
+#sellerCard[data-state=pending]{background:#fffaef;border-color:#ffda9d}
+#sellerCard .btn{font-weight:800;text-align:center}
+@media(max-width:680px){
+ #sellerCard{grid-template-columns:auto 1fr;gap:12px;padding:15px}
+ #sellerCard>svg{width:40px;height:40px;padding:8px}
+ #sellerCard .btn,#sellerCard button{grid-column:1/-1}
+}
 #overview{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:18px;margin:22px 0 35px}
 #overview .pass{min-height:265px;display:flex;flex-direction:column;justify-content:center;gap:16px}
 #overview .pass>div:not(.horizon):not(#usage){max-width:57%}
@@ -95,7 +109,11 @@ export function customerPage(offer:TrialOffer|null=defaultOffer){
 <main><div hidden id="notice" role="status"></div><p id="loading" data-km="កំពុងផ្ទុក…">Loading your account…</p>
 ${signInPanel(offer)}
 <section id="member" hidden><div class="row spread"><h1 id="greeting"></h1><button class="soft" id="refresh" data-km="ផ្ទុកឡើងវិញ">Refresh</button></div>
-<a id="resellerAccess" class="soft" href="/reseller" hidden data-km="ផ្ទាំងអ្នកលក់បន្ត">Reseller dashboard →</a>
+<section id="sellerCard" hidden aria-labelledby="sellerTitle">
+<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10l2-6h14l2 6a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0ZM5 13v7h14v-7M10 20v-5h4v5"/></svg>
+<div aria-live="polite"><h2 id="sellerTitle"></h2><p id="sellerInfo"></p></div>
+<a id="resellerAccess" class="btn" href="/reseller" hidden data-km="បើកផ្ទាំងអ្នកលក់បន្ត →">Open reseller dashboard →</a>
+</section>
 <div id="overview"><div class="pass">${horizon}<div><span id="status" class="pill"></span></div>
 <div><h2 id="currentPlan"></h2><p id="expiry"></p></div><div id="usage" hidden></div></div>
 <div id="task" class="card"></div></div>
@@ -300,9 +318,38 @@ function billing(p){
     $("orders").append(item);
   }
 }
+function renderSeller(p){
+  const card=$("sellerCard"),title=$("sellerTitle"),info=$("sellerInfo");
+  const state=p.reseller?"active":p.resellerProgram?.state;
+  card.hidden=!state;
+  card.querySelector("button")?.remove();
+  $("resellerAccess").hidden=state!=="active";
+  if(!state)return;
+  card.dataset.state=state;
+  if(state==="active"){
+    title.textContent=t("Reseller account","គណនីអ្នកលក់បន្ត");
+    info.textContent=t("Buy IP slots and manage your customers.","ទិញចំនួន IP និងគ្រប់គ្រងអតិថិជនរបស់អ្នក។");
+  }else if(state==="pending"){
+    title.textContent=t("Reseller request pending","កំពុងរង់ចាំការអនុម័ត");
+    info.textContent=t("Your request is with the admin. Refresh here to check the decision.","សំណើរបស់អ្នកបានផ្ញើទៅអ្នកគ្រប់គ្រង។ សូមផ្ទុកឡើងវិញដើម្បីពិនិត្យលទ្ធផល។");
+  }else if(state==="suspended"){
+    title.textContent=t("Reseller access suspended","គណនីអ្នកលក់បន្តត្រូវបានផ្អាក");
+    info.textContent=t("Contact the admin to restore access.","សូមទាក់ទងអ្នកគ្រប់គ្រងដើម្បីបើកគណនីឡើងវិញ។");
+  }else{
+    const declined=state==="declined";
+    title.textContent=declined?t("Reseller request declined","សំណើលក់បន្តត្រូវបានបដិសេធ"):t("Become a reseller","ក្លាយជាអ្នកលក់បន្ត");
+    info.textContent=t("Sell PN-CAM VPN to your customers. ","លក់ VPN របស់ PN-CAM ទៅអតិថិជនរបស់អ្នក។ ")+money(p.resellerProgram.cents)+t(" per IP, plus 1 free for every 10."," ក្នុងមួយ IP ទិញ ១០ ថែម ១។");
+    const apply=button(declined?t("Apply again","ស្នើម្ដងទៀត"):t("Request reseller access","ស្នើសុំសិទ្ធិលក់បន្ត"),async()=>{
+      if(!confirm(t("Send a reseller request to the admin? Applying is free.","ផ្ញើសំណើលក់បន្តទៅអ្នកគ្រប់គ្រង? ការស្នើសុំគឺឥតគិតថ្លៃ។")))return;
+      try{render(await api("/reseller-request","POST",{}))}
+      catch(e){if(e.status!==409)throw e;await refresh()}
+    });
+    apply.id="applySeller";card.append(apply);
+  }
+}
 function render(p){
   clearPrivate();profile=p;
-  $("resellerAccess").hidden=!p.reseller;
+  renderSeller(p);
   document.body.classList.remove("guest");
   $("signin").hidden=true;$("member").hidden=$("logout").hidden=false;
   $("greeting").textContent=t("Hello, ","សួស្តី ")+p.name;

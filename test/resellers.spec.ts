@@ -4,6 +4,7 @@ import {handlePortal,reconcilePortal} from "../src/portal/http";
 import {hex,sha256} from "../src/portal/crypto";
 import {Ledger} from "../src/network/ledger";
 import schema from "../schema.sql?raw";
+import requests from "../upgrade-reseller-requests.sql?raw";
 import upgrade from "../upgrade-resellers.sql?raw";
 
 const db=env.PORTAL_DB,base="https://worker.kh-host.site";
@@ -16,9 +17,9 @@ async function migrate(sql:string){
   const parts=sql.replace(/^--.*$/gm,"").trim().split(/;\s*(?=CREATE\s|DROP VIEW|$)/).filter(Boolean);
   await db.batch(parts.map(x=>db.prepare(x)));
 }
-beforeAll(async()=>{await migrate(schema);await migrate(upgrade);await migrate(upgrade)});
+beforeAll(async()=>{await migrate(schema);await migrate(upgrade);await migrate(upgrade);await migrate(requests);await migrate(requests)});
 beforeEach(async()=>{
-  for(const t of ["vpn_leases","vpn_meter","reseller_customers","reseller_orders","portal_resellers","reseller_pricing","portal_members","portal_sessions","portal_login_limits"])
+  for(const t of ["vpn_leases","vpn_meter","reseller_customers","reseller_orders","reseller_applications","portal_resellers","portal_managed","portal_member_controls","reseller_pricing","portal_members","portal_sessions","portal_login_limits"])
     await db.prepare("DELETE FROM "+t).run();
   for(const [token,subject] of [[user,"42"],[other,"77"],[admin,"admin"]]){
     if(token!==admin)await db.prepare("INSERT INTO portal_members VALUES(?, 'Sample', NULL,NULL,unixepoch())").bind(subject).run();
@@ -136,4 +137,56 @@ it("enforces reseller limits at admission and drains open leases before reusing 
   await ledger.release(lease,{uploadedBytes:3,downloadedBytes:7});
   expect((await ok(route)).allocated).toBe(0);
   await expect(ledger.issue()).rejects.toThrow("unknown_account");
+});
+
+const apply="/reseller-request";
+const application=async()=> (await ok(list,admin)).members.find((m:{owner:string})=>m.owner==="42");
+it("allows a Telegram member without a plan to apply once, preserving admin-only approval",async()=>{
+  await ok(list,admin,{cents:19,revision:0},"PUT");
+  expect((await ok("/me")).resellerProgram).toEqual({state:"eligible",cents:19});
+  expect((await call(apply,"z".repeat(64),{})).status).toBe(401);
+  const responses=await Promise.all([call(apply,user,{owner:"77",enabled:true}),call(apply,user,{})]);
+  expect(responses.map(r=>r.status).sort()).toEqual([202,409]);
+  expect((await ok("/me")).resellerProgram.state).toBe("pending");
+  expect((await ok("/me",other)).resellerProgram.state).toBe("eligible");
+  expect((await call(route)).status).toBe(403);
+  expect((await ok("/admin/members",admin)).resellerRequests).toBe(1);
+  const requestId=(await application()).request_id;
+  const body={owner:"42",requestId,decision:"approve"};
+  expect((await call(list,user,body,"PATCH")).status).toBe(401);
+  expect((await call(list,admin,{...body,owner:"77"},"PATCH")).status).toBe(409);
+  await ok(list,admin,body,"PATCH");
+  expect((await ok("/me")).reseller).toBe(true);
+  expect((await ok(route)).purchased).toBe(0);
+  expect((await ok("/admin/members",admin)).resellerRequests).toBe(0);
+  expect((await call(apply,user,{})).status).toBe(409);
+  await grant("42",false);
+  expect((await ok("/me")).resellerProgram.state).toBe("suspended");
+  expect((await call(apply,user,{})).status).toBe(409);
+  expect((await call(list,admin,body,"PATCH")).status).toBe(409);
+  expect((await call(route)).status).toBe(403);
+});
+
+it("keeps concurrent IP requests and rejects stale or duplicate decisions after reapplying",async()=>{
+  await db.prepare("INSERT INTO portal_managed(telegram_sub,uuid,plan_id,expires_at) VALUES('42',?,'1m',unixepoch()+3600)").bind(crypto.randomUUID()).run();
+  await ok("/ip-request",user,{});
+  await ok(apply,user,{});
+  const first={owner:"42",requestId:(await application()).request_id,decision:"decline"};
+  await ok(list,admin,first,"PATCH");
+  expect((await ok("/me")).resellerProgram.state).toBe("declined");
+  await ok(apply,user,{});
+  const second={...first,requestId:(await application()).request_id,decision:"approve"};
+  expect(second.requestId).not.toBe(first.requestId);
+  expect((await call(list,admin,{...first,decision:"approve"},"PATCH")).status).toBe(409);
+  const results=await Promise.all([call(list,admin,second,"PATCH"),call(list,admin,{...second,decision:"decline"},"PATCH")]);
+  expect(results.map(r=>r.status).sort()).toEqual([200,409]);
+  expect((await ok("/me")).request).toEqual({kind:"ips",declined:false});
+  expect((await ok("/admin/members",admin)).resellerRequests).toBe(0);
+});
+
+it("clears an outstanding application when admin directly enrolls the member",async()=>{
+  await ok(apply,user,{});
+  await grant();
+  expect((await application()).request_id).toBeNull();
+  expect((await ok("/me")).resellerProgram.state).toBe("active");
 });

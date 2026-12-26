@@ -1,4 +1,4 @@
-import {resellerEnabled, directory, resellerRoute} from "./resellers";
+import {sellerProfile, pendingApplications, applyForReseller, directory, resellerRoute} from "./resellers";
 import {resellerPage} from "./reseller-page";
 import {sweepLeases} from "../network/database";
 import { getOffer, publicOffer, saveOffer } from "./trial-offer";
@@ -180,7 +180,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
         UNION ALL SELECT id,plan_id,amount_cents,state,created_at,environment,1,NULL
         FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10`).bind(s.subject,s.subject).all();
     });
-  return {role:"user",reseller:await resellerEnabled(db,s.subject),name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
+  return {role:"user",...await sellerProfile(db,s.subject),name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
     expiresAt:expiry,status,vless:link,orders:orders.results,plans:PLANS,paymentsEnabled:controlsReady&&migrated&&paymentEnabled(env)&&!member.vpn_uuid&&!managed?.blocked,
     request:controls?.request_kind==="ips"?{kind:"ips",declined:!!controls.declined}:null,
     canRequestIps:controlsReady&&liveReady(env)&&!!managed&&managed.plan_id!=="trial"&&status==="Active",
@@ -274,6 +274,14 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     if(path==="/api/portal/me"&&method==="GET"){
       return json(await profile(db,env,requireRole(s,"user")));
     }
+    if(path==="/api/portal/reseller-request"&&method==="POST"){
+      const user=requireRole(s,"user");
+      if(!liveReady(env))throw new HttpError(503,"VPN gateway unavailable");
+      await readBody(request);
+      await rate(db,"reseller-request:"+user.subject,5,600);
+      await applyForReseller(db,user.subject);
+      return json(await profile(db,env,user),202);
+    }
     if((path==="/api/portal/trial"||path==="/api/portal/ip-request")&&method==="POST"){
       const user=requireRole(s,"user");
       if(!liveReady(env))throw new HttpError(503,"VPN gateway unavailable");
@@ -341,7 +349,7 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
           LEFT JOIN portal_member_controls c ON c.telegram_sub=m.telegram_sub AND c.request_kind='ips'
           CROSS JOIN portal_trial_current t
           ORDER BY m.created_at DESC,m.telegram_sub`).all();
-        return json({members:members.results,plans:PLANS,managed:liveReady(env)});
+        return json({members:members.results,plans:PLANS,managed:liveReady(env),resellerRequests:await pendingApplications(db)});
       }
       const accountResponse=await accountRoute(db,path,method,vpnHosts(base,env.VPN_CUSTOM_DOMAINS),()=>readBody(request));
       if(accountResponse)return accountResponse;
@@ -375,6 +383,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     throw new HttpError(404,"Not found");
   }catch(e){
+    if(e instanceof Error&&/no such table: (?:main\.)?reseller_applications/i.test(e.message))
+      return json({error:"Apply upgrade-reseller-requests.sql to the portal database."},503);
     if(e instanceof Error&&/no such table: (?:main\.)?(portal_resellers|reseller_)/i.test(e.message))
       return json({error:"The reseller upgrade is not installed."},503);
     if(loginStage&&!(e instanceof HttpError))console.error("[Telegram Login]",loginStage);

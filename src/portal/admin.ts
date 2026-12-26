@@ -7,6 +7,7 @@ import {adminStyles} from "./admin-style";
 import {adminScript} from "./admin-client";
 
 const paths={
+  shop:"M3 10l2-6h14l2 6a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0ZM5 13v7h14v-7M10 20v-5h4v5",
   gift:"M3 9h18v4H3z M5 13v8h14v-8 M12 9v12 M12 9C11 2 6 1 6 5.7 6 8 9 9 12 9ZM12 9C13 2 18 1 18 5.7 18 8 15 9 12 9Z",
   users:"M16 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M9 3a4 4 0 1 1 0 8 4 4 0 1 1 0-8M16 4a4 4 0 0 1 0 7.5M18 14a5 5 0 0 1 4 5v2",
   plane:"M21 3 2 11l7 3 3 7 9-18ZM9 14l7-6",
@@ -34,7 +35,6 @@ export function adminPage(){
 @font-face{font-family:Manrope;src:url("${manrope}") format("woff2");font-weight:200 800;font-display:swap}
 @font-face{font-family:Khmer;src:url("${khmer}") format("woff2");font-display:swap}
 ${adminStyles}
-.sellerEntry{color:#08605d;font-weight:800;text-decoration:none}
 </style></head><body>
 <div id="notice" role="status" hidden></div>
 <main id="login" hidden><section class="card">${brand}
@@ -50,6 +50,7 @@ ${adminStyles}
 <button aria-controls="accountsView" aria-pressed="true">${icon("users")}<span>Accounts</span></button>
 <button aria-controls="membersView" aria-pressed="false">${icon("plane")}<span>Members</span></button>
 <button aria-controls="requestsView" aria-pressed="false">${icon("inbox")}<span>IP requests</span><b id="badge" hidden></b></button>
+<a href="/admin/resellers" class="sellerEntry">${icon("shop")}<span>Resellers</span><b id="sellerBadge" hidden></b></a>
 <button aria-controls="trialsView" aria-pressed="false">${icon("gift")}<span>Free trial</span></button>
 <button aria-controls="settingsView" aria-pressed="false">${icon("tune")}<span>Settings</span></button>
 </nav>
@@ -58,15 +59,16 @@ ${adminStyles}
 </aside>
 <main class="workspace">
 <header><div><div id="sync"><i></i><span id="syncText">Loading accounts</span></div><h1 id="title">VPN accounts</h1></div>
-<div class="actions"><a href="/admin/resellers" class="sellerEntry">Resellers</a><button id="refresh" aria-label="Refresh dashboard">${icon("refresh")}</button>
+<div class="actions"><button id="refresh" aria-label="Refresh dashboard">${icon("refresh")}</button>
 <button id="new" aria-label="New account" aria-controls="createView" class="primary">${icon("plus")}<span>New account</span></button></div></header>
 <p id="gatewayWarning" hidden>Managed VPN access is off. Enable the gateway before granting trials.</p>
 <section id="directory">
+<a id="reviewSellers" href="/admin/resellers?view=requests" hidden>${icon("shop")}<strong id="sellerSummary"></strong><span>Review ${icon("right")}</span></a>
 <div id="stats">
 <button data-filter="all"><span>${icon("users")}</span>Accounts<strong id="total">—</strong></button>
 <button data-filter="online"><span>${icon("pulse")}</span>Online now<strong id="online">—</strong></button>
 <button data-filter="soon"><span>${icon("clock")}</span>Expires in 7 days<strong id="soon">—</strong></button>
-<button data-filter="requests"><span>${icon("inbox")}</span>Requests<strong id="pending">—</strong></button>
+<button data-filter="requests"><span>${icon("inbox")}</span>IP requests<strong id="pending">—</strong></button>
 </div>
 <div class="card list">
 <div class="tools"><label class="search">${icon("search")}<input type="search" id="search" placeholder="Search name, ID, IP or UUID" aria-label="Search by name, Telegram ID, IP or UUID"></label>

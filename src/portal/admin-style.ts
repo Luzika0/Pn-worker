@@ -34,12 +34,21 @@ input,textarea{font-weight:550}
 aside{background:#0c2e39;display:flex;flex-direction:column;position:sticky;top:0;height:100dvh;color:white;padding:29px 16px 19px;overflow:auto;isolation:isolate}
 aside:before{content:"";position:absolute;bottom:122px;left:0;width:100%;height:min(28vh,220px);background:repeating-radial-gradient(ellipse 145% 88% at 130% 115%,transparent 0 13px,#69cfc627 14px 15px,transparent 16px);mask-image:linear-gradient(transparent,#000 60%,transparent);z-index:-1}
 aside .brand{margin:0 10px 44px}
-aside button{background:none;border:0;justify-content:flex-start;gap:13px;color:#c5dce1;padding:13px 14px}
+aside button,.sellerEntry{background:none;border:0;justify-content:flex-start;gap:13px;color:#c5dce1;padding:13px 14px}
 #views{display:grid;gap:6px}
+.sellerEntry{display:flex;align-items:center;font-weight:800;text-decoration:none;border-radius:10px;min-height:40px}
+#views .sellerEntry{color:#fff;background:#1b4650}
+#views .sellerEntry:hover{background:#2a5962}
+.sellerEntry svg{color:var(--orange)}
+#reviewSellers{display:flex;gap:12px;align-items:center;background:#fff5e6;border:1px solid #ffca82;color:#723b00;padding:13px 16px;border-radius:14px;margin-bottom:16px;text-decoration:none}
+#reviewSellers:hover{background:#ffedcd}
+#reviewSellers svg{flex:none}
+#reviewSellers span{margin-left:auto;display:flex;align-items:center;font-weight:800}
+#reviewSellers span svg{width:16px}
 aside button:hover:not(:disabled){color:white;background:#214650}
 aside [aria-pressed=true]{color:#fff;background:#204752;box-shadow:inset 3px 0 var(--orange)}
 aside [aria-pressed=true] svg{color:var(--orange)}
-#badge{margin-left:auto;background:var(--orange);color:var(--ink);padding:0 6px;min-width:20px;border-radius:20px;font-size:12px}
+#badge,#sellerBadge{margin-left:auto;background:var(--orange);color:var(--ink);padding:0 6px;min-width:20px;border-radius:20px;font-size:12px}
 .who{margin-top:auto;padding:18px 7px 10px;border-top:1px solid #ffffff21;font-size:13px}
 .who small{color:#bbd6de}
 .workspace{min-width:0;width:100%;max-width:1500px;margin:0 auto;padding:clamp(22px,3vw,44px)}
@@ -119,13 +128,15 @@ dialog header{margin-bottom:18px}
  aside{position:static;display:grid;height:auto;padding:12px 20px;grid-template-columns:auto 1fr auto;align-items:center;gap:12px}
  aside .brand{margin:0}.who,aside:before,#logout span{display:none}
  #views{display:flex;justify-content:center}
- aside button{gap:6px;font-size:13px;padding:10px}
+ aside button,.sellerEntry{gap:6px;font-size:13px;padding:10px}
  aside [aria-pressed=true]{box-shadow:inset 0 -3px var(--orange)}
 }
-@media(max-width:790px){
- aside{grid-template-columns:1fr auto;gap:4px;padding:8px 14px}#views{grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
- aside button{justify-content:center;gap:3px;padding:6px}#badge{margin:0}
+@media(max-width:930px){
+ aside{grid-template-columns:1fr auto;gap:4px;padding:8px 14px}#views{grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+ aside button,.sellerEntry{justify-content:center;gap:3px;padding:6px}#badge,#sellerBadge{margin:0}
  #views svg{display:none}
+}
+@media(max-width:790px){
  .workspace{padding:18px 14px 32px}
  .tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:12px}
  .search{grid-column:1/-1}.tools select{font-size:12px;padding-inline:5px;width:100%}
@@ -152,7 +163,7 @@ dialog header{margin-bottom:18px}
  header{margin-bottom:16px;gap:6px}header .actions{gap:6px}header button{padding:9px}
  #new{font-size:12px;gap:4px}#stats button{padding:10px;gap:7px}#stats span{width:27px;height:27px;border-radius:9px}
  #stats svg{width:16px}#stats strong{font-size:19px}
- #views{gap:2px}#views button{font-size:11px}#sync{font-size:10px}
+ #views{gap:2px}#views button,.sellerEntry{font-size:11px}#sync{font-size:10px}
  .workspace{padding:16px 10px}
  h1{font-size:22px}
  footer .actions{width:100%;justify-content:space-between}footer button,footer select{min-height:40px}
@@ -161,8 +172,8 @@ dialog header{margin-bottom:18px}
 @media(max-width:400px){
  #new span,#stats span{display:none}
  #stats button{grid-template-columns:1fr auto;gap:4px;font-size:11px}
- #views button{flex-direction:column;gap:1px;padding:4px 2px}#views button:has(b:not([hidden])){flex-direction:row}
- #badge{font-size:10px;padding:1px 3px;min-width:14px}
+ #views button,.sellerEntry{flex-direction:column;gap:1px;padding:4px 2px}#views button:has(b:not([hidden])){flex-direction:row}
+ #badge,#sellerBadge{font-size:10px;padding:1px 3px;min-width:14px}
  td:nth-child(4){font-size:11px}
 }
 @media(max-width:350px){
@@ -192,9 +203,13 @@ dialog header{margin-bottom:18px}
  .trialSummary{grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr));align-items:start}
 }
 @media(max-width:500px){
+ #reviewSellers{font-size:13px;padding:10px;gap:7px}
  #views{grid-template-columns:repeat(3,minmax(0,1fr))}
- #views button{min-height:36px;font-size:12px;flex-direction:row}
+ #views button,.sellerEntry{min-height:36px;font-size:12px;flex-direction:row}
  .trialGrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
  #trialPreview{padding:16px}
+}
+@media(max-width:360px){
+ #views{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 `;

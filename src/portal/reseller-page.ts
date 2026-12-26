@@ -31,14 +31,39 @@ progress{display:block;appearance:none;width:100%;border:0;background:#37616a;ac
 dialog{width:min(460px,94vw);max-height:90dvh}dialog::backdrop{background:#092e3977}#qr{display:block;width:min(100%,250px);margin:10px auto}#link{font-size:13px;margin-bottom:10px}#error{color:#a33219}
 details summary{cursor:pointer;font-weight:800;font-size:18px}.pager{margin-top:16px}.pager:empty{display:none}
 @media(max-width:730px){.grid{grid-template-columns:1fr;gap:0}.row{grid-template-columns:1fr 1fr;gap:10px}.card,dialog{padding:18px;border-radius:18px}.line input[type=search]{max-width:none}.row .bar{justify-content:flex-end}main{padding-top:22px}.brand{font-size:18px}nav div{font-size:13px}.row button{min-height:42px;padding:8px}.row{font-size:14px}form .bar>*{flex:1}.bar{gap:6px}h2{font-size:19px}}
+#program{padding:16px 20px}
+#program>.line{gap:8px}
+#program .figures{display:flex;gap:clamp(16px,5vw,48px)}
+#program strong{font-size:24px;letter-spacing:-.04em}
+#program small{font-weight:650}
+#editPrice{color:#fff;background:#ffffff12;border:1px solid #ffffff70;padding:8px 12px}
+#priceForm{border-top:1px solid #ffffff38;margin-top:14px;padding-top:14px}
+#priceForm input{color:#102f36}
+#priceForm small{width:100%}
+@media(max-width:440px){#program{padding:14px}#program small{font-size:12px}#program strong{font-size:20px}#editPrice{font-size:13px;padding:6px 10px}}
+@media(max-width:360px){#editPrice{width:100%;min-height:36px}}
+#sellerFilters{display:flex;flex-wrap:wrap;gap:6px;margin-top:18px}
+#sellerFilters button{display:flex;align-items:center;justify-content:center;gap:8px;background:#edf5f5;padding:9px 13px;font-size:14px}
+#sellerFilters button[aria-pressed=true]{background:#103640;color:white}
+#sellerFilters b{background:#ff9000;color:#281901;border-radius:12px;min-width:21px;padding:2px 6px;font-size:12px}
+:focus-visible{outline:3px solid #ff9000;outline-offset:3px}
+@media(max-width:560px){#sellerFilters button{flex:1;padding:8px;font-size:13px}#sellerFilters button:last-child{flex-basis:100%}}
 </style></head><body data-admin="${Number(admin)}"><nav><div><a class="brand" href="${home}">${brandIcon}PN-CAM</a><a href="${home}">← ${admin?"Admin":"My account"}</a></div></nav>
 <main><div class="line"><h1>${admin?"Resellers":"Reseller dashboard"}</h1><button id="refresh">Refresh</button></div>
 <p id="note" role="status">Loading your dashboard…</p>
 <section id="directory" hidden>
-<div class="grid"><div class="card hero"><small>RESELLER PROGRAM</small><div><b class="big" id="sellerCount"></b> active resellers</div>
-<p>Enable a Telegram member to let them buy IP slots. Suspending a reseller pauses access for all their customers.</p></div>
-<form id="priceForm" class="card"><label>Price per IP in USD<input id="price" type="number" required step=".01" min=".01" max="1000"></label><button class="primary">Save price</button><small>One bonus slot per 10 IPs in a purchase. Price changes apply to new orders only.</small></form></div>
-<div class="card"><div class="line"><h2>Telegram members</h2><input id="peopleSearch" type="search" placeholder="Search by name or Telegram ID" aria-label="Find member"></div>
+<div class="card hero" id="program">
+<div class="line"><div class="figures">
+<div><small>Active resellers</small><strong id="sellerCount"></strong></div>
+<div><small>Price per IP</small><strong id="priceLabel"></strong></div>
+</div><button id="editPrice" aria-controls="priceForm" aria-expanded="false">Edit price</button></div>
+<form id="priceForm" hidden><label>Price per IP in USD<input id="price" type="number" required step=".01" min=".01" max="1000"></label><button class="primary">Save price</button><small>One bonus slot per 10 IPs in a purchase. Price changes apply to new orders only.</small></form></div>
+<div class="card"><div class="line"><h2>Manage resellers</h2><input id="peopleSearch" type="search" placeholder="Search by name or Telegram ID" aria-label="Find member"></div>
+<div id="sellerFilters" role="group" aria-label="Show members">
+<button data-list="requests">Requests <b id="requestCount">0</b></button>
+<button data-list="sellers">Resellers</button>
+<button data-list="all">All members</button>
+</div>
 <div id="people"></div><div class="line pager" id="peoplePager"></div></div></section>
 <section id="panel" hidden>
 <div id="back" hidden class="card line"><strong id="sellerName"></strong><button id="all">All resellers</button></div>

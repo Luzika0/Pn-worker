@@ -37,7 +37,7 @@ try{
   const live=accounts.flatMap((a,i)=>i%7<4?Array.from({length:i%4===1?2:1},(_,n)=>({uuid:a.uuid,ip:"192.0."+n+"."+(i+1)})):[]);
   let guest=false;
   let offer={revision:0,days:3,bytes:30e9,cooldownDays:7,headline:"",headlineKm:"",published:true};
-  const profile={name:"Test",plans,orders:[],trial:{...offer,eligible:true,available:true},status:"No subscription"};
+  const profile={name:"Test",resellerProgram:{state:"eligible",cents:15},plans,orders:[],trial:{...offer,eligible:true,available:true},status:"No subscription"};
   await p.route("**/*",async r=>{
     const req=r.request(),url=new URL(req.url());
     assert.equal(url.origin,base);
@@ -71,9 +71,12 @@ try{
         vless:"vless://"+accounts[0].uuid+"@104.18.36.89:443?security=tls&type=ws&path=%2Fws#PN-CAM%20%C2%B7%20Free%20trial",
         usage:{clientIpLimit:1,usedBytes:0,limitBytes:offer.bytes,activeIps:0}});
     }
+    if(path==="reseller-request"){
+      profile.resellerProgram.state="pending";return r.fulfill({status:202,json:profile})
+    }
     if(path==="ip-request")profile.request={kind:"ips",declined:false};
     const json={
-      "admin/me":{ok:true},"admin/accounts":{accounts},"admin/members":{members,plans,managed:true},"admin/live":{live},
+      "admin/me":{ok:true},"admin/accounts":{accounts},"admin/members":{members,plans,managed:true,resellerRequests:2},"admin/live":{live},
       "admin/settings":{address:"104.18.36.89",host:"pn-cam.invalid",hosts:["pn-cam.invalid"]},
       "admin/khpay":{usage:{},payway_link_set:true,aba_available:true,webhookConfigured:true,migrated:true,live:true,callback:base},
       "config-qr":{image:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"},me:profile,trial:profile,"ip-request":profile
@@ -85,6 +88,9 @@ try{
   await p.goto(base+"/admin");
   await p.waitForSelector("#accounts tr");
   await p.evaluate(()=>document.fonts.ready);
+  assert.equal(await p.locator("#sellerBadge").innerText(),"2");
+  assert.equal(await p.locator(".sellerEntry").getAttribute("href"),"/admin/resellers");
+  assert.equal(await p.locator("#reviewSellers").getAttribute("href"),"/admin/resellers?view=requests");
   assert.equal(await p.locator("#total").textContent(),"200");
   assert.equal(await p.locator("#accounts tr").count(),8);
   assert.equal(await p.locator("#page option").count(),25);
@@ -174,6 +180,15 @@ try{
   await p.getByText("ចាប់ផ្ដើមសាកល្បងឥតគិតថ្លៃ",{exact:true}).waitFor();
   await fit("Khmer trial");
   await p.click("#lang");
+  assert.match(await p.innerText("#sellerInfo"),/0.15/);
+  await p.click("#applySeller");
+  await p.getByText("Reseller request pending").waitFor();
+  assert.equal(await p.locator("#resellerAccess").isVisible(),false);
+  profile.resellerProgram.state="declined";
+  await p.click("#refresh");await p.getByText("Apply again").waitFor();
+  profile.resellerProgram.state="active";profile.reseller=true;
+  await p.click("#refresh");await p.locator("#resellerAccess").waitFor();
+  assert.equal(await p.locator("#resellerAccess").getAttribute("href"),"/reseller");
   await p.getByText("Start free trial",{exact:true}).click();
   await p.waitForSelector("#openHapp");
   assert.equal(await p.innerText("#status"),"Active");

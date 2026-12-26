@@ -214,6 +214,17 @@ CREATE TABLE IF NOT EXISTS portal_resellers (
  owner TEXT PRIMARY KEY REFERENCES portal_members(telegram_sub),
  enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reseller_applications (
+ owner TEXT PRIMARY KEY REFERENCES portal_members(telegram_sub) ON DELETE CASCADE,
+ request_id TEXT NOT NULL UNIQUE,
+ requested_at INTEGER NOT NULL,
+ declined_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS reseller_inbox ON reseller_applications(declined_at,requested_at);
+-- Both direct enrollment and application approval resolve the outstanding request.
+CREATE TRIGGER IF NOT EXISTS reseller_enrolled AFTER INSERT ON portal_resellers BEGIN
+ DELETE FROM reseller_applications WHERE owner=NEW.owner;
+END;
 CREATE TABLE IF NOT EXISTS reseller_pricing (
  id INTEGER PRIMARY KEY CHECK(id=1), cents INTEGER NOT NULL CHECK(cents BETWEEN 1 AND 100000),
  revision INTEGER NOT NULL CHECK(revision>0)
