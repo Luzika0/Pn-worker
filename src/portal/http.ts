@@ -1,5 +1,5 @@
 import { getOffer, publicOffer, saveOffer } from "./trial-offer";
-import { memberControls, requestAccess, reviewRequest } from "./member-controls";
+import { activateTrial, memberControls, requestMoreIps, reviewRequest } from "./member-controls";
 import qr from "qrcode-generator";
 import { randomHex, sha256, sameSecret, cookieValue, secureCookie, pkce } from "./crypto";
 import { exchangeTelegram, telegramAuthUrl } from "./telegram";
@@ -113,9 +113,6 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
     if(error instanceof Error&&/no such table: (?:main\.)?portal_member_controls\b/i.test(error.message))return undefined;
     throw error;
   });
-  const pendingTrial=controls?.request_kind==="trial"&&!controls.declined
-    ?await db.prepare("SELECT days,quota_bytes bytes,cooldown_days cooldownDays FROM portal_trial_choice WHERE telegram_sub=?")
-      .bind(s.subject).first():null;
   const controlsReady=controls!==undefined;
   const paidLimit=controls?.paid_ip_limit??PAID_IP_LIMIT;
   let ipLimit=managed?(managed.plan_id==="trial"?1:controlsReady?paidLimit:null):null;
@@ -185,7 +182,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
     });
   return {role:"user",name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
     expiresAt:expiry,status,vless:link,orders:orders.results,plans:PLANS,paymentsEnabled:controlsReady&&migrated&&paymentEnabled(env)&&!member.vpn_uuid&&!managed?.blocked,
-    request:controls?.request_kind?{kind:controls.request_kind,declined:!!controls.declined,...(pendingTrial?{terms:pendingTrial}:{})}:null,
+    request:controls?.request_kind==="ips"?{kind:"ips",declined:!!controls.declined}:null,
     canRequestIps:controlsReady&&liveReady(env)&&!!managed&&managed.plan_id!=="trial"&&status==="Active",
     paidIpLimit:paidLimit,
     paymentProvider:"KHPAY",trial:{...TRIAL,...offer,eligible:eligible.eligible&&!member.vpn_uuid,available:!!offer&&controlsReady&&liveReady(env),retryAt:eligible.retryAt?new Date(eligible.retryAt*1000).toISOString():null},
@@ -267,9 +264,12 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       if(!liveReady(env))throw new HttpError(503,"VPN gateway unavailable");
       const kind=path.endsWith("/trial")?"trial":"ips";
       await rate(db,kind+":"+user.subject,5,600);
-      const revision=kind==="trial"&&request.body?(await readBody(request)).revision:undefined;
-      if(revision!==undefined&&typeof revision!=="number")throw new HttpError(400,"Invalid offer version.");
-      await requestAccess(db,user.subject,kind,revision??null);
+      if(kind==="trial"){
+        const revision=request.body?(await readBody(request)).revision:undefined;
+        await activateTrial(db,user.subject,revision,"customer");
+        return json(await profile(db,env,user));
+      }
+      await requestMoreIps(db,user.subject);
       return json(await profile(db,env,user),202);
     }
     if(path==="/api/portal/orders"&&method==="POST"){
@@ -323,8 +323,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
           (m.vpn_uuid IS NULL AND coalesce(p.blocked,0)=0 AND coalesce(p.expires_at,0)<=unixepoch()
             AND coalesce(p.trial_retry_at,0)<=unixepoch()) trial_eligible
           FROM portal_members m LEFT JOIN portal_managed p ON p.telegram_sub=m.telegram_sub
-          LEFT JOIN portal_member_controls c ON c.telegram_sub=m.telegram_sub
-          JOIN portal_trial_choice t ON t.telegram_sub=m.telegram_sub
+          LEFT JOIN portal_member_controls c ON c.telegram_sub=m.telegram_sub AND c.request_kind='ips'
+          CROSS JOIN portal_trial_current t
           ORDER BY m.created_at DESC,m.telegram_sub`).all();
         return json({members:members.results,plans:PLANS,managed:liveReady(env)});
       }

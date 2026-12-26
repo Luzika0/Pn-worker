@@ -17,7 +17,7 @@ The existing Cloudflare Container Worker (cloudlfare-container/src/index.ts) own
 - Set PORTAL_ORIGIN to your actual HTTPS Worker custom domain. The default is https://worker.kh-host.site. Do not attach this custom domain until you control it and have tested it.
 - Configure PORTAL_ADMIN_USERNAME and PORTAL_ADMIN_PASSWORD as Cloudflare secrets. Use one unique strong password (minimum 12 chars); the only admin is the env-backed identity, all Telegram logins have user role. For local testing use .dev.vars and the example. Never send secrets over chat or commit them.
 - Telegram: in BotFather enable Web Login, register https://worker.kh-host.site and exact redirect URL https://worker.kh-host.site/api/portal/login/telegram/callback; store TELEGRAM_CLIENT_ID and TELEGRAM_CLIENT_SECRET in Cloudflare secrets. The implementation uses PKCE, one-time DB state + browser cookie and RS256 verification against Telegram JWKS.
-- The separate Container admin API is optional for legacy accounts. Use its HTTPS origin for CONTAINER_ORIGIN and store CONTAINER_ADMIN_PASSWORD as a secret. Managed subscribers receive a UUID automatically after admin approval of an eligible trial or a verified paid purchase.
+- The separate Container admin API is optional for legacy accounts. Use its HTTPS origin for CONTAINER_ORIGIN and store CONTAINER_ADMIN_PASSWORD as a secret. Managed subscribers receive a UUID automatically as soon as they start an eligible published trial or complete a verified paid purchase.
 - Leave KHPAY_MODE disabled for staging. Use simulated checkout tests and the read-only admin connection check. Keep KHPAY_API_KEY and KHPAY_WEBHOOK_SECRET server-side. Only enable live payments after confirming the merchant, callback URL and signing secret.
 
 ## Sources

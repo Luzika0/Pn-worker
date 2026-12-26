@@ -25,18 +25,21 @@ export function trialEligibility(row:Managed|null,now:number){
   const retryAt=row?.trial_retry_at??0;
   return {eligible:!row?.blocked&&(!row||row.expires_at<=now)&&retryAt<=now,retryAt:Math.max(retryAt,row?.expires_at??0)};
 }
-// One conditional SQL write, not a read-then-write. Concurrent claims cannot
-// extend validity or reset the trial quota. The Telegram subject is the identity.
-export async function claimTrial(db:D1Database,subject:string,now:number,uuid=crypto.randomUUID(),revision:number|null=null):Promise<Managed|null>{
+// Read the current terms and enforce publication, eligibility and cooldown in
+// the same write. A legacy request must never select an older offer.
+export async function claimTrial(
+  db:D1Database,subject:string,now:number,uuid=crypto.randomUUID(),
+  {revision=null,actor="customer"}:{revision?:number|null;actor?:"customer"|"admin"}={}
+):Promise<Managed|null>{
   const saved=await db.prepare(`INSERT INTO portal_trial_terms
     (telegram_sub,epoch,offer_revision,days,quota_bytes,cooldown_days,started_at,candidate_uuid)
     SELECT m.telegram_sub,coalesce(p.quota_epoch,0)+1,o.revision,o.days,o.quota_bytes,o.cooldown_days,?,?
-    FROM portal_members m JOIN portal_trial_choice o ON o.telegram_sub=m.telegram_sub
+    FROM portal_members m CROSS JOIN portal_trial_current o
     LEFT JOIN portal_managed p ON p.telegram_sub=m.telegram_sub
     WHERE m.telegram_sub=? AND m.vpn_uuid IS NULL AND coalesce(p.blocked,0)=0
       AND coalesce(p.expires_at,0)<=? AND coalesce(p.trial_retry_at,0)<=?
-      AND (? IS NULL OR o.revision=?)
-    RETURNING quota_bytes`).bind(now,uuid,subject,now,now,revision,revision).first<{quota_bytes:number}>();
+      AND (o.published=1 OR ?=1) AND (? IS NULL OR o.revision=?)
+    RETURNING quota_bytes`).bind(now,uuid,subject,now,now,actor==="admin"?1:0,revision,revision).first<{quota_bytes:number}>();
   if(!saved)return null;
   const row=await managedFor(db,subject);
   if(row)row.trial_quota_bytes=saved.quota_bytes;

@@ -320,7 +320,7 @@ function render(p){
     }else usage.append(t("Usage unavailable","មិនមានព័ត៌មានការប្រើប្រាស់"));
     usage.append(element("div",p.usage.activeIps!=null?p.usage.activeIps+" / 1 "+t("public IP in use","IP សាធារណៈកំពុងប្រើ"):t("One public IP at a time","អាសយដ្ឋាន IP សាធារណៈមួយក្នុងពេលតែមួយ")));
     if(p.trial?.available&&p.trial.retryAt&&p.status==="Active"){
-      usage.append(element("small",t("Next trial request from ","អាចស្នើសុំសាកល្បងម្ដងទៀតចាប់ពី ")+date(p.trial.retryAt)));
+      usage.append(element("small",t("Next trial available from ","អាចសាកល្បងម្ដងទៀតចាប់ពី ")+date(p.trial.retryAt)));
     }
   }
   if(!trial&&p.vless&&p.usage?.clientIpLimit!=null){
@@ -339,26 +339,28 @@ function render(p){
   }
   const task=$("task");
   if(p.vless)setup(task,p.vless);
-  else if(p.trial?.eligible&&(p.trial.available||(p.request?.kind==="trial"&&!p.request.declined))){
-    const terms=p.request?.terms||p.trial,days=terms.days,gb=terms.bytes/1e9,wait=terms.cooldownDays;
-    const summary=gb+" GB · "+days+t(days===1?" day":" days"," ថ្ងៃ")+t(" · 1 public IP"," · IP សាធារណៈ ១");
-    const again=wait?t("Request another trial "+wait+(wait===1?" day":" days")+" after expiry.","អាចស្នើសុំម្ដងទៀត "+wait+" ថ្ងៃក្រោយពេលផុតកំណត់។"):t("Request another trial as soon as this one expires.","អាចស្នើសុំម្ដងទៀតនៅពេលផុតកំណត់។");
-    if(p.request?.kind==="trial"&&!p.request.declined){
-      task.append(element("h2",t("Trial requested","បានស្នើសុំសាកល្បង")),
-        element("p",summary),element("p",again),
-        element("p",t("Waiting for admin approval. Refresh to see your VPN link after approval.","កំពុងរង់ចាំការអនុម័ត។ ផ្ទុកឡើងវិញដើម្បីមើលតំណ VPN បន្ទាប់ពីបានអនុម័ត។")));
-    }else{
-      task.append(element("h2",t(p.trial.headline||"Try PN-CAM for free",p.trial.headlineKm||p.trial.headline||"សាកល្បង PN-CAM ឥតគិតថ្លៃ")));
-      if(p.request?.kind==="trial")task.append(element("p",t("Your last request was declined.","សំណើចុងក្រោយរបស់អ្នកត្រូវបានបដិសេធ។")));
-      task.append(element("p",summary),element("p",t("Your trial starts when the admin approves it.","ការសាកល្បងចាប់ផ្តើមនៅពេលអ្នកគ្រប់គ្រងអនុម័ត។")+" "+again),
-        button(t("Request free trial","ស្នើសុំសាកល្បង"),async()=>render(await api("/trial","POST",{revision:p.trial.revision}))));
-    }
+  else if(p.trial?.eligible&&p.trial.available){
+    const {days,bytes,cooldownDays:wait,headline,headlineKm,revision}=p.trial;
+    const summary=bytes/1e9+" GB · "+days+t(days===1?" day":" days"," ថ្ងៃ")+t(" · 1 public IP"," · IP សាធារណៈ ១");
+    const again=wait?t("You can start another trial "+wait+(wait===1?" day":" days")+" after expiry.","អ្នកអាចសាកល្បងម្ដងទៀត "+wait+" ថ្ងៃក្រោយពេលផុតកំណត់។"):t("You can start another trial as soon as this one expires.","អ្នកអាចសាកល្បងម្ដងទៀតនៅពេលផុតកំណត់។");
+    task.append(element("h2",t(headline||"Try PN-CAM for free",headlineKm||headline||"សាកល្បង PN-CAM ឥតគិតថ្លៃ")),
+      element("strong",summary),
+      element("p",t("Start now to get your VPN link instantly.","ចាប់ផ្ដើមឥឡូវនេះ ដើម្បីទទួលបានតំណ VPN ភ្លាមៗ។")+" "+again),
+      button(t("Start free trial","ចាប់ផ្ដើមសាកល្បងឥតគិតថ្លៃ"),async()=>{
+        try{
+          render(await api("/trial","POST",{revision}));
+        }catch(error){
+          if(error.status!==409)throw error;
+          await refresh();
+          if(!profile?.vless)notice(t("Your account or the offer changed. Check the updated details.","គណនី ឬការផ្ដល់ជូនបានផ្លាស់ប្ដូរ។ សូមពិនិត្យព័ត៌មានថ្មី។"));
+        }
+      }));
   }else{
     const retry=["Provisioning","VPN backend unavailable","Account unavailable"].includes(p.status);
     task.append(element("h2",retry?t("Check again shortly","សូមពិនិត្យម្ដងទៀតបន្តិចទៀត"):t("VPN access","ការប្រើប្រាស់ VPN")),
       element("p",retry?t("Refresh to check if your VPN link is ready.","ផ្ទុកឡើងវិញដើម្បីពិនិត្យតំណ VPN។"):
         p.status==="Disabled"?t("Contact support about your account.","សូមទាក់ទងផ្នែកជំនួយ។"):
-        p.trial?.available&&p.trial.retryAt&&Date.parse(p.trial.retryAt)>Date.now()?t("Request another trial from ","អាចសាកល្បងម្ដងទៀតនៅ ")+date(p.trial.retryAt):
+        p.trial?.available&&p.trial.retryAt&&Date.parse(p.trial.retryAt)>Date.now()?t("Start another trial from ","អាចសាកល្បងម្ដងទៀតនៅ ")+date(p.trial.retryAt):
         t("Choose a plan below to get started.","ជ្រើសរើសគម្រោងខាងក្រោមដើម្បីចាប់ផ្ដើម។")));
   }
   billing(p);

@@ -4,7 +4,7 @@ The VPN gateway defaults to disabled. Set `GATEWAY_MODE` to `managed` after appl
 
 ## Public homepage
 
-Opening `/` in a browser takes visitors to `/#plan` to compare the trial and paid plans in English or Khmer before signing in. The browser replaces the current history entry without another HTTP request. Existing links to `/#plans` and `/#plann` also land on `/#plan`. Use `/#home` for the VPN overview, `/#setup` for instructions and `/#faq` for questions. The page uses the Worker’s own plan definitions and bundled artwork. The language preference is shared with the customer portal on the same origin. A paid plan selection is remembered in the current tab for up to ten minutes during Telegram login. Customers request trial approval or confirm a payment in `/portal`.
+Opening `/` in a browser takes visitors to `/#plan` to compare the trial and paid plans in English or Khmer before signing in. The browser replaces the current history entry without another HTTP request. Existing links to `/#plans` and `/#plann` also land on `/#plan`. Use `/#home` for the VPN overview, `/#setup` for instructions and `/#faq` for questions. The page uses the Worker’s own plan definitions and bundled artwork. The language preference is shared with the customer portal on the same origin. A paid plan selection is remembered in the current tab for up to ten minutes during Telegram login. Customers start a free trial or confirm a payment in `/portal`.
 
 A single azure background covers the public page. The home section has a static shield. The live network illustration is anchored beside the plan heading, so scrolling does not move it between sections or resize its canvas. The sign-in screen and account overview use the same shield and circuit paths. The animation is decorative. It uses no live connection data. The browser stops the animation when the scene is offscreen or the tab is hidden, honors reduced motion and saves the pause preference in local storage. The shared colors are azure `#F0FFFF` and orange `#FF9000`.
 
@@ -76,7 +76,7 @@ Set these as plain-text Worker variables in the Cloudflare dashboard under **Wor
 A setting outside its allowed range falls back to the default. Resource maxima are also subject to your Cloudflare account limits. After you change variables and deploy the Worker, the relay adopts the new values on its next UDP request. Changing instance resources restarts the relay container and closes UDP sessions currently using it.
 
 ## Plans
-A free trial starts on administrator approval. By default it lasts 3 days, includes 30 GB of combined traffic and allows one active public IP. The default wait before a new request is 7 days after expiry. Payment activates the purchased plan immediately after verification. Each paid plan includes unlimited data and three active public IPs by default. Prices are $0.89 for 14 days, $1.49 for 30 days and $3.99 for 90 days.
+Eligible customers tap **Start free trial** in their Telegram-linked account and get the VPN link immediately. By default it lasts 3 days, includes 30 GB of combined traffic and allows one active public IP. The default wait before another trial is 7 days after expiry. Payment activates the purchased plan immediately after verification. Each paid plan includes unlimited data and three active public IPs by default. Prices are $0.89 for 14 days, $1.49 for 30 days and $3.99 for 90 days.
 VLESS client address 104.18.36.89, port 443, TLS SNI and WS Host worker.kh-host.site, path /ws. This address is a client-facing Cloudflare IP, not an outbound TCP target. Reachability must be tested on the deployed hostname.
 
 ## Enable KHPAY for ABA QR
@@ -105,7 +105,7 @@ Customers open the hosted checkout in Safari or Chrome, then scan the QR in ABA 
 
 ## Admin upgrade
 
-Use `schema.sql` for a new database. If the member dashboard is already installed, apply only `upgrade-trials.sql` before deploying. On an older installation, first apply any missing `upgrade-accounts.sql`, `upgrade-khpay.sql` and `upgrade-members.sql` in that order. Run `upgrade-trials.sql` last because it updates `vpn_access` to enforce custom data limits. Existing UUIDs, expiry dates, traffic totals, pending requests and paid IP limits are preserved.
+Use `schema.sql` for a new database. If you already installed the trial editor, deploy this update without a new D1 migration. For installations with the member dashboard but no trial editor, apply `upgrade-trials.sql` before deploying. On an older installation, first apply any missing `upgrade-accounts.sql`, `upgrade-khpay.sql` and `upgrade-members.sql` in that order. Run `upgrade-trials.sql` last because it updates `vpn_access` to enforce custom data limits. Existing UUIDs, expiry dates, traffic totals, paid IP limits and extra IP requests are preserved.
 
 ```sh
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-trials.sql
@@ -117,15 +117,15 @@ The SNI selector defaults to the portal host. Optionally configure `VPN_CUSTOM_D
 
 ### Publish a free trial
 
-1. Open `/admin` and choose **Free trial**. Edit **Duration (days)**, **Data limit (GB)** and **Days to wait after expiry**. Set the wait to 0 for immediate eligibility at expiry. Another trial still requires approval.
-2. Optionally add an English or Khmer promotion headline. Preview the terms in either language. Check **Show trial on the website and customer portal** and click **Save and publish**. Refresh `/#plan` to verify. Future edits need no deployment.
-3. To stop new public requests, clear the checkbox and click **Save as hidden**. You can still grant the saved offer to an eligible member. Pending requests and active trials retain their original terms.
+1. Open `/admin` and choose **Free trial**. Edit **Duration (days)**, **Data limit (GB)** and **Days to wait after expiry**. Set the wait to 0 for immediate eligibility at expiry. Customers choose when to start their next trial.
+2. Optionally add an English or Khmer promotion headline. Preview the terms in either language. Check **Publish on the website and let customers start the trial** and click **Save and publish**. Refresh `/#plan` to verify. Future edits need no deployment.
+3. To stop new customer activations, clear the checkbox and click **Save as hidden**. You can still grant the saved offer to an eligible member. Active trials keep their original terms. Customers who had a pending trial request can start the current published offer from their portal.
 
 ### Manage customers
 
 - In **Accounts** or **Members**, search by name, Telegram ID, UUID or active IP. Filter by plan or status, sort the results, change page size or jump to a specific page. **Manage** opens the details without losing your place.
-- In **Members**, choose an eligible Telegram member and select **Manage → Grant trial**. You can also approve or decline incoming requests under **Requests → Review**. The trial starts on approval. A manual link, active plan, suspension or cooldown prevents a new trial.
-- Paid customers can select **Ask admin for more IPs** in their portal. Under **Requests**, review the request and enter a higher limit, or decline it. To edit a paid limit directly, select **Accounts → Manage → Public IP limit → Save IP limit**. Use 1–65535. Overrides survive renewals. The trial limit is always one.
+- In **Members**, choose an eligible Telegram member and select **Manage → Grant trial**. This is optional. Customers can start a published trial themselves. A manual link, active plan, suspension or cooldown prevents a new trial.
+- Paid customers can select **Ask admin for more IPs** in their portal. Under **IP requests**, review the request and enter a higher limit, or decline it. To edit a paid limit directly, select **Accounts → Manage → Public IP limit → Save IP limit**. Use 1–65535. Overrides survive renewals. The trial limit is always one.
 - An IP slot represents one active public address. Phones sharing Wi-Fi usually share a slot. A single phone on two different networks may occupy two slots. This feature does not identify physical devices.
 
 The dashboard refreshes active IPs every five seconds while visible and reloads account details and requests every 30 seconds. A public IP counts once per account until its last session closes. Disconnect and Reset IPs invalidate renewals. Existing sessions can remain active for their current lease (up to 30 seconds), and clients may reconnect. Disable the account to prevent reconnection. Deleted UUIDs remain reserved to prevent reuse. Manual validity begins at first admission. For manual accounts only, a zero IP limit, validity or quota means unlimited for that field.

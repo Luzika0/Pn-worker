@@ -1,6 +1,6 @@
 # Automatic subscriptions and trial lifecycle
 
-Telegram's verified subject identifies a customer. The first approved trial or verified paid purchase creates a random UUID automatically. The customer keeps the same UUID on renewal.
+Telegram's verified subject identifies a customer. The first trial activation or verified paid purchase creates a random UUID automatically. The customer keeps the same UUID on renewal.
 
 | Plan | Price (USD) | Duration | Traffic | Client IP |
 |---|---:|---:|---:|---:|
@@ -9,7 +9,7 @@ Telegram's verified subject identifies a customer. The first approved trial or v
 | 1 month | 1.49 | 30 days | Unlimited | 3 active public IPs by default |
 | 3 months | 3.99 | 90 days | Unlimited | 3 active public IPs by default |
 
-Eligible customers request a trial in the portal. The administrator can approve a request or grant a trial directly to an eligible member. Trial time begins at approval. The wait for a new request runs from expiry, even if the customer exhausted their data earlier. The default is seven full days. Active accounts, suspensions and manual links prevent a trial. A paid purchase during a trial activates the paid plan immediately. Renewal adds time from the later of payment time and the current paid expiry.
+Eligible customers sign in with Telegram and tap **Start free trial** in the portal. Their trial starts immediately and the response includes their VPN link. Signing in alone does not use any trial time. The wait for another trial runs from expiry, even if the customer exhausted their data earlier. The default is seven full days. Active accounts, suspensions and manual links prevent a trial. A paid purchase during a trial activates the paid plan immediately. Renewal adds time from the later of payment time and the current paid expiry.
 
 The dashboard counts distinct public addresses with unexpired, unsettled leases. The gateway uses the same rule for TCP and UDP. Devices sharing one address use one slot. The 64-stream safety limit is independent of this count. An administrator can change the paid IP allowance. This override persists through renewal and is ignored during a trial.
 
@@ -17,9 +17,9 @@ The dashboard counts distinct public addresses with unexpired, unsettled leases.
 
 In **Admin → Free trial**, set the duration (1–3650 whole days), combined upload and download limit (0.1–1,000,000 decimal GB in 0.1 GB increments) and wait after expiry (0–3650 whole days). A day is 24 hours. The one-public-IP limit stays fixed. No trial renews automatically.
 
-The optional English and Khmer headlines appear with the offer on the plans page. Saving an unpublished offer removes it from the website and closes new customer requests. Direct admin grants use the saved terms even when hidden. Publication does not change existing grants or pending requests. A stale browser must refresh before requesting or saving a changed offer.
+The optional English and Khmer headlines appear with the offer on the plans page. Unpublishing stops new customer activations. Direct admin grants use the saved terms even when hidden. Active trials keep their original quota, expiry and next eligible date.
 
-D1 records the terms when a request arrives. Approval copies them to the new quota period, calculates expiry and sets the next eligible time in the same write. A grant with no pending request uses the latest settings. Legacy trials and pending requests retain the original 3 days, 30 GB and 7-day wait.
+`POST /api/portal/trial` uses the signed-in customer's Telegram identity. D1 checks the current offer's visibility and revision, the account state and the cooldown in the same write that records the terms for the new quota period. A changed offer or a duplicate activation returns HTTP 409 and the portal refreshes the account. Old pending and declined trial requests are ignored. Customers can start the currently published offer and the grant clears the legacy request. Extra IPs still require admin review.
 
 ## Database
 

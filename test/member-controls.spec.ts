@@ -38,19 +38,23 @@ const access=()=>db.prepare("SELECT * FROM vpn_access WHERE uuid=?").bind(uuid).
 const ledger=(n:number)=>new Ledger(db,uuid,"192.0.2."+n,crypto.randomUUID());
 const usage={uploadedBytes:5,downloadedBytes:10};
 
-it("queues one request without granting a trial until the admin approves",async()=>{
-  for(let i=0;i<2;i++){
-    const response=await call("/trial","POST",{approved:true,telegram_sub:"43"});
-    expect(response.status).toBe(202);
-    expect(await response.json()).toMatchObject({request:{kind:"trial",declined:false},vless:null});
-  }
-  expect(await db.prepare("SELECT count(*) n FROM portal_managed").first("n")).toBe(0);
+it("starts a published trial immediately for the signed-in customer and prevents duplicate activations",async()=>{
   expect((await call("/admin/members/42/trial","POST")).status).toBe(401);
-  const data=await (await manage("members","GET")).json<{members:{telegram_sub:string;request_kind:string}[]}>();
-  expect(data.members.filter(m=>m.request_kind)).toMatchObject([{telegram_sub:"42",request_kind:"trial"}]);
-  const responses=await Promise.all([manage("members/42/trial"),manage("members/42/trial")]);
-  expect(responses.map(x=>x.status).sort()).toEqual([200,409]);
-  expect(await (await call("/me")).json()).toMatchObject({request:null,plan:"Free trial",usage:{clientIpLimit:1,limitBytes:30000000000},vless:expect.stringMatching(/^vless:/)});
+  expect(await (await call("/me")).json()).toMatchObject({request:null,vless:null,trial:{eligible:true,available:true}});
+  expect(await db.prepare("SELECT COUNT(*) AS n FROM portal_managed").first("n")).toBe(0);
+  const start=()=>call("/trial","POST",{revision:0,telegram_sub:"43",quota:999999999999,days:100});
+  const responses=await Promise.all([start(),start()]);
+  expect(responses.map(r=>r.status).sort()).toEqual([200,409]);
+  const activated=await responses.find(r=>r.status===200)!.json<{vless:string}>();
+  expect(activated).toMatchObject({request:null,status:"Active",plan:"Free trial",
+    usage:{clientIpLimit:1,limitBytes:30e9},vless:expect.stringMatching(/^vless:/)});
+  expect(await (await call("/me")).json()).toMatchObject({vless:activated.vless,trial:{eligible:false}});
+  expect((await call("/config-qr")).status).toBe(200);
+  expect(await db.prepare("SELECT telegram_sub,quota_epoch FROM portal_managed").first()).toMatchObject({telegram_sub:"42",quota_epoch:1});
+  expect(await db.prepare("SELECT COUNT(*) AS n FROM portal_trial_terms").first("n")).toBe(1);
+  expect(await db.prepare("SELECT COUNT(*) AS n FROM portal_member_controls WHERE request_kind='trial'").first("n")).toBe(0);
+  const data=await (await manage("members","GET")).json<{members:{request_kind:string|null}[]}>();
+  expect(data.members.filter(m=>m.request_kind)).toHaveLength(0);
   const row=await db.prepare("SELECT uuid,expires_at-unixepoch() seconds FROM portal_managed").first<{uuid:string;seconds:number}>();
   expect(row!.seconds).toBeGreaterThan(259190);
   expect((await manage("accounts/"+row!.uuid,"PATCH",{clientIpLimit:2})).status).toBe(409);
@@ -58,16 +62,16 @@ it("queues one request without granting a trial until the admin approves",async(
   expect((await manage("members/42/trial")).status).toBe(409);
   expect((await call("/trial","POST")).status).toBe(409);
 });
-it("supports direct grants and decline, and protects manual links and paid plans",async()=>{
-  await call("/trial","POST");
-  const requestedAt=await db.prepare("SELECT requested_at FROM portal_member_controls").first("requested_at");
-  expect((await manage("members/42/decline","POST",{kind:"trial",requestedAt})).status).toBe(200);
-  expect(await (await call("/me")).json()).toMatchObject({request:{kind:"trial",declined:true},vless:null});
+it("keeps direct grants and protects manual links, suspensions and paid plans",async()=>{
   expect((await manage("members/43/trial")).status).toBe(200);
   await db.prepare("UPDATE portal_members SET vpn_uuid=? WHERE telegram_sub='42'").bind(uuid).run();
   expect((await manage("members/42/trial")).status).toBe(409);
+  expect((await call("/trial","POST")).status).toBe(409);
   await db.prepare("UPDATE portal_members SET vpn_uuid=NULL WHERE telegram_sub='42'").run();
-  await call("/trial","POST");await paid();
+  await paid();
+  expect((await call("/trial","POST")).status).toBe(409);
+  await db.prepare("UPDATE portal_managed SET blocked=1,expires_at=unixepoch()-1 WHERE telegram_sub='42'").run();
+  expect((await call("/trial","POST")).status).toBe(409);
   expect((await manage("members/42/trial")).status).toBe(409);
   expect(await (await call("/me")).json()).toMatchObject({request:null,usage:{clientIpLimit:3}});
 });
@@ -131,6 +135,8 @@ it("validates trial edits, rejects stale versions and safely advertises the publ
   const page=await landingPage(origin,false,saved).text();
   expect(page).toContain("12.5 GB free for 5 days");
   expect(page).toContain("2 days after expiry");
+  expect(page).toContain("Start free trial");
+  expect(page).not.toMatch(/admin approval|request free trial|អនុម័ត/i);
   expect(page).toContain("Holiday &lt;gift&gt;");
   expect(page).not.toContain("<gift>");
   const login=await (await handlePortal(new Request(origin+"/portal?plan=trial"),config)).text();
@@ -139,14 +145,12 @@ it("validates trial edits, rejects stale versions and safely advertises the publ
   expect((await call("/trial","POST",{revision:0})).status).toBe(409);
   expect((await manage("members/42/trial","POST",{revision:0})).status).toBe(409);
 });
-it("preserves requested terms through edits, approval, quota enforcement and subsequent grants",async()=>{
+it("enforces the published quota across offer edits and renews only after the original cooldown",async()=>{
   expect((await save()).status).toBe(200);
-  expect((await call("/trial","POST",{revision:1,days:88,dataGb:100})).status).toBe(202);
-  expect((await save({revision:1,days:1,dataGb:3,cooldownDays:0,published:false})).status).toBe(200);
-  expect(await (await call("/me")).json()).toMatchObject({request:{terms:{days:5,bytes:12.5e9,cooldownDays:2}}});
-  const data=await (await manage("members","GET")).json<{members:{telegram_sub:string}[]}>();
-  expect(data.members.find(m=>m.telegram_sub==="42")).toMatchObject({trial_days:5,trial_bytes:12.5e9,trial_cooldown:2,offer_revision:1});
-  expect((await manage("members/42/trial","POST",{revision:1})).status).toBe(200);
+  const start=await call("/trial","POST",{revision:1,days:88,dataGb:100});
+  expect(start.status).toBe(200);
+  expect(await start.json()).toMatchObject({request:null,usage:{limitBytes:12.5e9,clientIpLimit:1}});
+  expect((await save({revision:1,days:1,dataGb:3,cooldownDays:0,published:true})).status).toBe(200);
   expect((await manage("members/43/trial","POST",{revision:2})).status).toBe(200);
   await sql(trials);
   const row=await db.prepare(`SELECT uuid,expires_at-unixepoch() seconds,trial_retry_at-expires_at wait
@@ -163,14 +167,14 @@ it("preserves requested terms through edits, approval, quota enforcement and sub
   await l.release(last,usage);
   await expect(l.issue()).rejects.toThrow("quota_exhausted");
   await db.prepare("UPDATE portal_managed SET expires_at=unixepoch()-1 WHERE telegram_sub='42'").run();
-  expect((await manage("members/42/trial")).status).toBe(409);
+  expect((await call("/trial","POST",{revision:2})).status).toBe(409);
   await db.prepare("UPDATE portal_managed SET trial_retry_at=unixepoch() WHERE telegram_sub='42'").run();
-  expect((await manage("members/42/trial")).status).toBe(200);
+  expect((await call("/trial","POST",{revision:2})).status).toBe(200);
   expect(await db.prepare("SELECT quota_epoch,quota_bytes,ip_limit FROM vpn_access WHERE uuid=?").bind(row!.uuid).first())
     .toMatchObject({quota_epoch:2,quota_bytes:3e9,ip_limit:1});
   expect(await (await call("/me")).json()).toMatchObject({usage:{usedBytes:0,limitBytes:3e9}});
 });
-it("hides promotions from customers, closes requests and permits direct admin grants",async()=>{
+it("blocks customer activation of a hidden offer but preserves direct admin grants",async()=>{
   expect((await save({published:false})).status).toBe(200);
   expect(await (await call("/plans")).json()).toMatchObject({trial:null});
   const page=await landingPage(origin,false,null).text();
@@ -178,21 +182,34 @@ it("hides promotions from customers, closes requests and permits direct admin gr
   expect(page).toContain("?plan=1m");
   expect(await (await call("/me")).json()).toMatchObject({trial:{available:false}});
   expect((await call("/trial","POST")).status).toBe(409);
+  expect((await call("/trial","POST",{revision:1,published:true,actor:"admin"})).status).toBe(409);
   expect((await manage("members/42/trial")).status).toBe(200);
   expect(await (await call("/me")).json()).toMatchObject({usage:{limitBytes:12.5e9}});
 });
 
-it("takes fresh terms after a decline without overwriting a pending request on retry",async()=>{
-  expect((await call("/trial","POST",{revision:0})).status).toBe(202);
-  expect((await save()).status).toBe(200);
-  const repeated=await call("/trial","POST",{revision:1});
-  expect(await repeated.json()).toMatchObject({request:{terms:{days:3,bytes:30e9,cooldownDays:7}}});
-  const requestedAt=await db.prepare("SELECT requested_at FROM portal_member_controls").first("requested_at");
-  expect((await manage("members/42/decline","POST",{kind:"trial",requestedAt})).status).toBe(200);
+it("lets a waiting customer start the current offer and clears their legacy request",async()=>{
+  await db.prepare("INSERT INTO portal_member_controls(telegram_sub,request_kind,requested_at) VALUES ('42','trial',unixepoch())").run();
+  expect(await db.prepare("SELECT days FROM portal_trial_terms WHERE epoch=0").first("days")).toBe(3);
+  expect((await save({published:false})).status).toBe(200);
+  expect((await call("/trial","POST")).status).toBe(409);
+  expect((await save({revision:1,days:9})).status).toBe(200);
+  expect(await (await call("/me")).json()).toMatchObject({request:null,trial:{available:true,eligible:true,days:9}});
+  const data=await (await manage("members","GET")).json<{members:{telegram_sub:string}[]}>();
+  expect(data.members.find(m=>m.telegram_sub==="42")).toMatchObject({request_kind:null,trial_days:9,trial_bytes:12.5e9,trial_cooldown:2,offer_revision:2});
+  expect((await call("/trial","POST",{revision:0})).status).toBe(409);
+  const fresh=await call("/trial","POST",{revision:2});
+  expect(fresh.status).toBe(200);
+  expect(await fresh.json()).toMatchObject({request:null,status:"Active",usage:{limitBytes:12.5e9}});
+  expect(await db.prepare("SELECT request_kind FROM portal_member_controls WHERE telegram_sub='42'").first("request_kind")).toBeNull();
   expect(await db.prepare("SELECT COUNT(*) AS n FROM portal_trial_terms WHERE epoch=0").first("n")).toBe(0);
-  expect((await save({revision:1,published:false})).status).toBe(200);
-  expect((await call("/trial","POST",{revision:2})).status).toBe(409);
-  expect((await save({revision:2,days:9})).status).toBe(200);
-  const fresh=await call("/trial","POST",{revision:3});
-  expect(await fresh.json()).toMatchObject({request:{terms:{days:9,bytes:12.5e9,cooldownDays:2}}});
+  expect(await db.prepare("SELECT days FROM portal_trial_terms WHERE epoch=1").first("days")).toBe(9);
+});
+
+it("keeps administrator review only for paid extra IP requests",async()=>{
+  await paid();
+  expect((await call("/ip-request","POST")).status).toBe(202);
+  const requestedAt=await db.prepare("SELECT requested_at FROM portal_member_controls").first("requested_at");
+  expect((await manage("members/42/decline","POST",{kind:"trial",requestedAt})).status).toBe(400);
+  expect((await manage("members/42/decline","POST",{kind:"ips",requestedAt})).status).toBe(200);
+  expect(await (await call("/me")).json()).toMatchObject({request:{kind:"ips",declined:true}});
 });

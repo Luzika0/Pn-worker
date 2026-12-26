@@ -9,12 +9,11 @@ function el(tag,text,cls){
 }
 let accounts=[],members=[],plans=[],ips=new Map(),view="accounts",page=1,active=false,ready=false;
 let liveVersion=0,loadVersion=0,timer,selected,configId,loading=false,polling=false;
-const titles={trials:"Free trial",accounts:"VPN accounts",members:"Telegram members",requests:"Access requests",settings:"Settings",create:"New account"};
+const titles={trials:"Free trial",accounts:"VPN accounts",members:"Telegram members",requests:"IP requests",settings:"Settings",create:"New account"};
 const now=()=>Math.floor(Date.now()/1000);
 const date=(t,full=false)=>new Date(t*1000).toLocaleString("en-GB",{timeZone:"Asia/Phnom_Penh",day:"numeric",month:"short",year:"numeric",...(full?{hour:"2-digit",minute:"2-digit"}:{})});
 const planName=id=>id==="trial"?"Free trial":plans.find(p=>p.id===id)?.label||"Manual";
-const pending=m=>!!m?.request_kind&&!m.declined;
-const requestName=m=>m.request_kind==="trial"?"Free trial":"More IPs";
+const pending=m=>m?.request_kind==="ips"&&!m.declined;
 const activeIps=a=>ips.get(a?.uuid)||[];
 const expires=a=>!!a?.expires_at&&a.expires_at<=now();
 const soon=a=>a?.expires_at>now()&&a.expires_at<=now()+604800&&!a.blocked;
@@ -80,7 +79,7 @@ function rowFor(item){
   const row=el("tr"),count=activeIps(a).length;
   const cell=node=>{const c=el("td");c.append(node);row.append(c)};
   cell(identity(name,m?"ID "+m.telegram_sub:"Manual · "+a.uuid.slice(0,8)));
-  cell(req?requestName(m):a?planName(a.plan_id||m?.plan_id):"No plan");
+  cell(req?"More IPs":a?planName(a.plan_id||m?.plan_id):"No plan");
   if(a){
     const ip=el("span",count,count?"ip":"ip off");
     ip.append(el("span"," / "+(a.ip_limit||"∞")));
@@ -129,7 +128,7 @@ function render(){
   if(focused)Array.from($(view).querySelectorAll("button")).find(b=>b.dataset.key===focused)?.focus({preventScroll:true});
   $("empty").hidden=!!filtered.length;
   $("emptyText").textContent=!$("clear").hidden?"No matches":view==="requests"?"All caught up":"No "+view+" yet";
-  $("emptyHint").textContent=!$("clear").hidden?"Try another search or clear your filters.":view==="requests"?"Trial and extra IP requests will appear here.":"New entries will appear here.";
+  $("emptyHint").textContent=!$("clear").hidden?"Try another search or clear your filters.":view==="requests"?"Requests for extra public IPs will appear here.":"New entries will appear here.";
   for(const card of $("stats").children)card.classList.toggle("selected",
     view==="requests"?card.dataset.filter==="requests":view==="accounts"&&card.dataset.filter===(filter||"all"));
 }
@@ -231,12 +230,12 @@ function openMember(item){
   $("error").hidden=true;
   $("detail").replaceChildren(identity(name,m?"Telegram ID "+m.telegram_sub:"Manual account"));
   if(m&&(pending(m)||m.trial_eligible)){
-    const box=section(pending(m)?requestName(m)+" requested":"Grant a trial",pending(m)?"request":"");
+    const box=section(pending(m)?"More IPs requested":"Grant a trial",pending(m)?"request":"");
     if(pending(m))box.append(el("small",date(m.requested_at,true)+" GMT+7"));
-    if(m.trial_eligible&&(!pending(m)||m.request_kind!=="ips")){
+    if(m.trial_eligible&&!pending(m)){
       const days=m.trial_days??3,gb=(m.trial_bytes??30000000000)/1e9,wait=m.trial_cooldown??7;
       const terms=days+(days===1?" day":" days")+" · "+gb+" GB · 1 public IP";
-      box.append(el("p",terms),el("small","Starts on approval. "+waitText(wait,false)));
+      box.append(el("p",terms),el("small","Starts immediately. "+waitText(wait,false)));
       const grant=btn("Grant trial",async()=>{
         if(confirm("Grant "+name+" a trial now? "+terms))
           await update(memberPath(m)+"/trial","POST",{revision:m.offer_revision},"Trial granted for "+days+(days===1?" day.":" days."));
@@ -333,8 +332,8 @@ for(const id of ["copyUuid","copyConfig"])$(id).onclick=action(async()=>{
 });
 let savedOffer=null,previewKhmer=false;
 function waitText(n,km){
-  if(!n)return km?"អាចស្នើសុំម្ដងទៀតភ្លាមៗបន្ទាប់ពីផុតកំណត់។":"Request again as soon as the trial expires.";
-  return km?"អាចស្នើសុំម្ដងទៀត "+n+" ថ្ងៃក្រោយផុតកំណត់។":"Request again "+n+(n===1?" day":" days")+" after expiry.";
+  if(!n)return km?"អាចសាកល្បងម្ដងទៀតភ្លាមៗបន្ទាប់ពីផុតកំណត់។":"Start another trial as soon as the trial expires.";
+  return km?"អាចសាកល្បងម្ដងទៀត "+n+" ថ្ងៃក្រោយផុតកំណត់។":"Start another trial "+n+(n===1?" day":" days")+" after expiry.";
 }
 function draft(){
   return {
@@ -348,9 +347,9 @@ function previewTrial(){
   $("previewLang").textContent=km?"English":"ខ្មែរ";
   $("previewTitle").textContent=km?t.headlineKm||t.headline||"សាកល្បងឥតគិតថ្លៃ":t.headline||"Free trial";
   $("previewQuota").textContent=(t.dataGb||"—")+" GB · "+(t.days||"—")+(km?" ថ្ងៃ":t.days===1?" day":" days");
-  $("previewTerms").textContent=km?"IP សាធារណៈមួយ · ចាប់ផ្ដើមបន្ទាប់ពីបានអនុម័ត":"One public IP · Starts on approval";
+  $("previewTerms").textContent=km?"IP សាធារណៈមួយ · ចាប់ផ្ដើមភ្លាមៗ":"One public IP · Starts instantly";
   $("previewRetry").textContent=Number.isFinite(t.cooldownDays)?waitText(t.cooldownDays,km):"";
-  $("trialHint").textContent=t.published?"Customers can request this offer after you save it.":"After saving, only you can grant new trials. Existing requests remain available for review.";
+  $("trialHint").textContent=t.published?"Once published, eligible customers can start immediately and get their VPN link.":"When hidden, only you can grant new trials. Active trials keep their original terms.";
   $("saveTrial").textContent=t.published?"Save and publish":"Save as hidden";
 }
 function populateTrial(offer){
@@ -381,7 +380,7 @@ $("trialEditor").onsubmit=action(async()=>{
   try{
     const saved=await api("admin/trial-offer","PUT",body);
     populateTrial(saved);
-    $("trialFeedback").textContent=saved.published?"Trial published. Refresh the plans page to see it.":"Trial hidden. New public requests are closed.";
+    $("trialFeedback").textContent=saved.published?"Trial published. Refresh the plans page to see it.":"Trial hidden. Existing trials stay active.";
     await load();
   }catch(e){$("trialFeedback").textContent=e.message;throw e}
   finally{$("trialFields").disabled=!active}

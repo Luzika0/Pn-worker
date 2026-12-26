@@ -50,7 +50,7 @@ function pricing(portal:string,offer:TrialOffer|null) {
       <ul><li>${icon("check")}${time}</li><li>${icon("check")}${data}</li>
       <li>${icon("check")}${trial?label("1 IP at a time","IP មួយក្នុងពេលតែមួយ"):label("3 IPs at a time","IP បីក្នុងពេលតែមួយ")}</li></ul>
       <a href="${portal}?plan=${plan.id}" class="button ${best?"primary":"secondary"}" aria-labelledby="action-${plan.id} title-${plan.id}">
-        <span id="action-${plan.id}">${trial?label("Request free trial","ស្នើសុំសាកល្បង"):label("Choose plan","ជ្រើសគម្រោង")}</span>${icon("arrow")}
+        <span id="action-${plan.id}">${trial?label("Start free trial","ចាប់ផ្ដើមសាកល្បងឥតគិតថ្លៃ"):label("Choose plan","ជ្រើសគម្រោង")}</span>${icon("arrow")}
       </a>
     </article>`;
   }).join("");
@@ -60,8 +60,8 @@ const setup = (visible:boolean) => [
     "Use your Telegram account to open your personal PN-CAM dashboard.",
     "ប្រើគណនី Telegram របស់អ្នកដើម្បីបើកផ្ទាំងគ្រប់គ្រងផ្ទាល់ខ្លួននៅ PN-CAM។"],
   ["bolt","Activate a plan","បើកដំណើរការគម្រោង",
-    visible?"Request a free trial or buy a plan. Your VPN link appears after admin approval or payment.":"Choose a plan. Your VPN link appears after payment.",
-    visible?"ស្នើសុំសាកល្បង ឬទិញគម្រោង។ តំណ VPN របស់អ្នកនឹងបង្ហាញបន្ទាប់ពីបានអនុម័ត ឬបង់ប្រាក់។":"ជ្រើសរើសគម្រោង។ តំណ VPN របស់អ្នកនឹងបង្ហាញបន្ទាប់ពីបង់ប្រាក់។"],
+    visible?"Start your free trial or buy a plan. Your VPN link appears in your account right away.":"Choose a plan. Your VPN link appears after payment.",
+    visible?"ចាប់ផ្ដើមសាកល្បងឥតគិតថ្លៃ ឬទិញគម្រោង។ តំណ VPN នឹងបង្ហាញភ្លាមៗក្នុងគណនីរបស់អ្នក។":"ជ្រើសរើសគម្រោង។ តំណ VPN របស់អ្នកនឹងបង្ហាញបន្ទាប់ពីបង់ប្រាក់។"],
   ["profile","Import and connect","នាំចូល និងភ្ជាប់",
     "Copy your link or scan the QR code in a VLESS app. Select PN-CAM and tap Connect.",
     "ចម្លងតំណ ឬស្កេនកូដ QR ក្នុងកម្មវិធី VLESS។ ជ្រើស PN-CAM រួចចុចភ្ជាប់។"]
@@ -77,8 +77,8 @@ const questions = (offer:TrialOffer|null) => [
     "Paid plans include three public IPs at once. Devices sharing a public IP count as one. To request more, select Ask admin for more IPs in your account.",
     "គម្រោងបង់ប្រាក់អនុញ្ញាតឱ្យប្រើ IP សាធារណៈបីក្នុងពេលតែមួយ។ ឧបករណ៍ដែលមាន IP ដូចគ្នារាប់តែមួយ។ អ្នកអាចស្នើសុំបន្ថែម IP ពីគណនីរបស់អ្នក។"],
   ...(offer?[["How does the free trial work?","តើគម្រោងសាកល្បងដំណើរការយ៉ាងដូចម្តេច?",
-    `Trials start after admin approval. Get ${offer.bytes/1e9} GB for ${daysText(offer.days)} with one public IP at a time. ${offer.cooldownDays?"Request another trial "+daysText(offer.cooldownDays)+" after expiry.":"You can request another trial immediately after expiry."}`,
-    `ការសាកល្បងចាប់ផ្តើមបន្ទាប់ពីបានអនុម័ត។ ទទួលបាន ${offer.bytes/1e9} GB សម្រាប់ ${offer.days} ថ្ងៃ ដោយប្រើ IP សាធារណៈមួយក្នុងពេលតែមួយ។ ${offer.cooldownDays?"ស្នើសុំម្ដងទៀត "+offer.cooldownDays+" ថ្ងៃក្រោយផុតកំណត់។":"ស្នើសុំម្ដងទៀតភ្លាមៗក្រោយផុតកំណត់។"}`]]:[]),
+    `Sign in with Telegram and tap Start free trial to get your VPN link instantly. Get ${offer.bytes/1e9} GB for ${daysText(offer.days)} with one public IP at a time. ${offer.cooldownDays?"Start another trial "+daysText(offer.cooldownDays)+" after expiry.":"You can start another trial immediately after expiry."}`,
+    `ចូលតាម Telegram រួចចុច ចាប់ផ្ដើមសាកល្បងឥតគិតថ្លៃ ដើម្បីទទួលបានតំណ VPN ភ្លាមៗ។ ទទួលបាន ${offer.bytes/1e9} GB សម្រាប់ ${offer.days} ថ្ងៃ ដោយប្រើ IP សាធារណៈមួយក្នុងពេលតែមួយ។ ${offer.cooldownDays?"អាចសាកល្បងម្ដងទៀត "+offer.cooldownDays+" ថ្ងៃក្រោយផុតកំណត់។":"អាចសាកល្បងម្ដងទៀតភ្លាមៗក្រោយផុតកំណត់។"}`]]:[]),
   ["When will I be charged?","តើខ្ញុំត្រូវបង់ប្រាក់នៅពេលណា?",
     "Viewing plans and signing in are free. A paid plan requires a separate checkout with KHPAY (ABA KHQR) when available. You can check payment status in your dashboard.",
     "ការមើលគម្រោង និងការចូលគណនីមិនគិតថ្លៃទេ។ គម្រោងបង់ប្រាក់ត្រូវការការទូទាត់តាម KHPAY (ABA KHQR) នៅពេលអាចប្រើបាន។ អ្នកអាចពិនិត្យស្ថានភាពទូទាត់ក្នុងផ្ទាំងគណនី។"],
@@ -125,7 +125,7 @@ export function landingPage(origin?: string, head=false,offer:TrialOffer|null=de
     <a class="built" href="#provider"><svg viewBox="0 0 40 22" aria-hidden="true"><path fill="#f6821f" d="M1 20q-1-6 5-7a5 5 0 0 1 7-5 10 10 0 0 1 19 4l-3 7H1"/><path fill="#ffaf46" d="M30 20l3-8q7 0 7 8Z"/><path d="M8 16h18q4 0 6-4" fill="none" stroke="white" stroke-width="1.2"/></svg>${label("Built on Cloudflare","ដំណើរការលើ Cloudflare")}</a>
     <h1>${label("Your everyday","សេវា VPN")}<br><em>${label("VPN, simplified.","ងាយស្រួលប្រើ")}</em></h1>
     <p>${intro} ${offer?label(`Try ${offer.bytes/1e9} GB free for ${daysText(offer.days)}.`,`សាកល្បងឥតគិតថ្លៃ ${offer.bytes/1e9} GB រយៈពេល ${offer.days} ថ្ងៃ។`):""}</p>
-    <div class="actions">${offer?`<a class="button primary" href="${portal}?plan=trial">${label("Request free trial","ស្នើសុំសាកល្បង")}${icon("arrow")}</a>`:""}
+    <div class="actions">${offer?`<a class="button primary" href="${portal}?plan=trial">${label("Start free trial","ចាប់ផ្ដើមសាកល្បងឥតគិតថ្លៃ")}${icon("arrow")}</a>`:""}
     <a class="button secondary" href="#plan">${label("View plans","មើលគម្រោង")}${icon("down")}</a></div>
     <div class="note">${icon("check")}${label("No credit card required","មិនតម្រូវឱ្យមានកាតឥណទាន")}</div>
   </div>
@@ -137,7 +137,7 @@ export function landingPage(origin?: string, head=false,offer:TrialOffer|null=de
     <h2 id="plans-heading">${label("Choose your VPN plan","ជ្រើសរើសគម្រោង VPN")}</h2>
   <p>${label("Pay once, with no auto-renewal.","បង់ប្រាក់តែម្ដង ដោយគ្មានការបន្តស្វ័យប្រវត្តិ។")}</p>
   </div>
-  ${offer&&promotion?`<a class="promo" href="${portal}?plan=trial">${icon("gift")}<div><strong>${promotion}</strong><small>${offer.bytes/1e9} GB · ${label(daysText(offer.days),offer.days+" ថ្ងៃ")} · ${label("Free with admin approval","ឥតគិតថ្លៃ បន្ទាប់ពីបានអនុម័ត")}</small></div>${icon("arrow")}</a>`:""}
+  ${offer&&promotion?`<a class="promo" href="${portal}?plan=trial">${icon("gift")}<div><strong>${promotion}</strong><small>${offer.bytes/1e9} GB · ${label(daysText(offer.days),offer.days+" ថ្ងៃ")} · ${label("Start instantly","ចាប់ផ្ដើមភ្លាមៗ")}</small></div>${icon("arrow")}</a>`:""}
   <div class="tiers${offer?"":" paid-only"}">${pricing(portal,offer)}</div>
   <a class="guide-link" href="#setup">${label("How to get connected","របៀបភ្ជាប់ VPN")}${icon("down")}</a>
   </div>

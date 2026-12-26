@@ -48,7 +48,7 @@ ${adminStyles}
 <nav id="views" aria-label="Administration">
 <button aria-controls="accountsView" aria-pressed="true">${icon("users")}<span>Accounts</span></button>
 <button aria-controls="membersView" aria-pressed="false">${icon("plane")}<span>Members</span></button>
-<button aria-controls="requestsView" aria-pressed="false">${icon("inbox")}<span>Requests</span><b id="badge" hidden></b></button>
+<button aria-controls="requestsView" aria-pressed="false">${icon("inbox")}<span>IP requests</span><b id="badge" hidden></b></button>
 <button aria-controls="trialsView" aria-pressed="false">${icon("gift")}<span>Free trial</span></button>
 <button aria-controls="settingsView" aria-pressed="false">${icon("tune")}<span>Settings</span></button>
 </nav>
@@ -94,17 +94,17 @@ ${list("requests",["Telegram member","Request","Public IPs","Requested","Status"
 <section id="trialsView" hidden>
 <form class="card formCard" id="trialEditor">
   <div class="trialHeading"><h2>Trial settings</h2><span id="trialState" class="tag">Loading</span></div>
-  <p>Changes apply to new requests. Pending requests and active trials keep their original terms.</p>
+  <p>Eligible customers can start the published trial instantly. Changes apply only to new trials.</p>
   <fieldset id="trialFields" disabled>
     <div class="trialGrid">
       <label>Duration (days)<input id="trialDays" type="number" required min="1" max="3650"></label>
       <label>Data limit (GB)<input id="trialGb" type="number" required min="0.1" step="0.1" max="1000000"></label>
     </div>
     <label>Days to wait after expiry<input id="trialWait" type="number" required min="0" max="3650"></label>
-    <small>Use 0 to allow another request immediately after expiry. Each request needs your approval.</small>
+    <small>Set this to 0 to let customers start another trial as soon as the previous one expires.</small>
     <label>Promotion headline (optional)<input id="trialHeadline" maxlength="80" placeholder="New Year free trial"></label>
     <label>Khmer headline (optional)<input id="trialHeadlineKm" lang="km" maxlength="80" placeholder="សាកល្បងឥតគិតថ្លៃសម្រាប់ឆ្នាំថ្មី"></label>
-    <label class="publish"><input type="checkbox" id="trialPublished">Show trial on the website and customer portal</label>
+    <label class="publish"><input type="checkbox" id="trialPublished">Publish on the website and let customers start the trial</label>
     <div class="actions"><button class="primary" id="saveTrial">Save changes</button><button id="reloadTrial" type="button">Reload</button></div>
   </fieldset>
   <p id="trialFeedback" role="status"></p>

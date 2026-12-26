@@ -33,7 +33,7 @@ try{
   }));
   const members=accounts.map((a,i)=>({telegram_sub:a.telegram_sub,vpn_uuid:a.uuid,display_name:a.name,revision:1,plan_id:a.plan_id,
     request_kind:i===4?"ips":null,requested_at:1798086600}));
-  members.unshift({display_name:"New member",telegram_sub:"999",request_kind:"trial",requested_at:1798086500,trial_eligible:1});
+  members.unshift({display_name:"New member",telegram_sub:"999",request_kind:null,trial_eligible:1,offer_revision:0});
   const live=accounts.flatMap((a,i)=>i%7<4?Array.from({length:i%4===1?2:1},(_,n)=>({uuid:a.uuid,ip:"192.0."+n+"."+(i+1)})):[]);
   let guest=false;
   let offer={revision:0,days:3,bytes:30e9,cooldownDays:7,headline:"",headlineKm:"",published:true};
@@ -64,8 +64,13 @@ try{
       }
       return r.fulfill({json:offer});
     }
-    if(path==="admin/members/999/trial")members[0].request_kind=null;
-    if(path==="trial")profile.request={kind:"trial",declined:false};
+    if(path==="admin/members/999/trial")members[0].trial_eligible=0;
+    if(path==="trial"){
+      profile.trial.eligible=false;
+      Object.assign(profile,{status:"Active",plan:"Free trial",request:null,
+        vless:"vless://"+accounts[0].uuid+"@104.18.36.89:443?security=tls&type=ws&path=%2Fws#PN-CAM%20%C2%B7%20Free%20trial",
+        usage:{clientIpLimit:1,usedBytes:0,limitBytes:offer.bytes,activeIps:0}});
+    }
     if(path==="ip-request")profile.request={kind:"ips",declined:false};
     const json={
       "admin/me":{ok:true},"admin/accounts":{accounts},"admin/members":{members,plans,managed:true},"admin/live":{live},
@@ -97,7 +102,11 @@ try{
   await p.locator("#drawer").waitFor({state:"hidden"});
   assert.deepEqual(calls.at(-1),["admin/accounts/"+accounts[0].uuid,{clientIpLimit:5}]);
   await p.click('[aria-controls="requestsView"]');
-  await p.locator("#requests button").first().click();
+  assert.equal(await p.locator("#requests tr").count(),1);
+  assert.match(await p.innerText("#requests"),/More IPs/);
+  await p.click('[aria-controls="membersView"]');
+  await p.fill("#search","New member");
+  await p.getByRole("button",{name:"Manage New member"}).click();
   await p.getByText("Grant trial",{exact:true}).click();
   await p.locator("#drawer").waitFor({state:"hidden"});
   assert.equal(calls.at(-1)[0],"admin/members/999/trial");
@@ -161,8 +170,17 @@ try{
   await p.getByText(/12.5 GB · 5 days · 1 public IP/).waitFor();
   assert.equal(await p.locator("#openHapp").count(),0);
   assert.equal(mediaRequests,0);
-  await p.getByText("Request free trial",{exact:true}).click();
-  await p.getByText("Trial requested",{exact:true}).waitFor();
+  await p.click("#lang");
+  await p.getByText("ចាប់ផ្ដើមសាកល្បងឥតគិតថ្លៃ",{exact:true}).waitFor();
+  await fit("Khmer trial");
+  await p.click("#lang");
+  await p.getByText("Start free trial",{exact:true}).click();
+  await p.waitForSelector("#openHapp");
+  assert.equal(await p.innerText("#status"),"Active");
+  assert.equal(await p.innerText("#currentPlan"),"Free trial");
+  assert.match(await p.innerText("#usage"),/12.5 GB/);
+  assert.equal(await p.locator("#actions button").count(),2);
+  assert.equal(await p.locator("#task").innerText().then(s=>/approv|request/i.test(s)),false);
   assert.deepEqual(calls.at(-1),["trial",{revision:2}]);
   Object.assign(profile,{status:"Active",plan:"1 month",vless:"vless://"+accounts[0].uuid+"@104.18.36.89:443?security=tls&type=ws&path=%2Fws#PN-CAM%20%C2%B7%201%20month",canRequestIps:true,usage:{clientIpLimit:3},request:null});
   await p.click("#refresh");
@@ -200,5 +218,5 @@ try{
     await p.setViewportSize({width,height:844});await fit("Khmer connect "+width);
   }
   assert.deepEqual(errors,[]);
-  console.log("Passed 200-account navigation, search, trial publication, trial approval, IP editing, KHPAY, Happ handoff and video, customer requests and responsive layout.");
+  console.log("Passed 200-account navigation, search, trial publication, instant activation, manual grant, IP editing, KHPAY, Happ handoff and video, customer requests and responsive layout.");
 }finally{await browser.close()}
