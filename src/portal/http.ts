@@ -1,3 +1,4 @@
+import {manageOffers,memberOffers,applyOffer,offersReady} from "./offers";
 import {businessReport,setCosts} from "./business";
 import {notify,preferences,receiveTelegram,type NotificationEnv} from "./notifications";
 import {checkTraffic, trafficReport, type TrafficOptions} from "../network/traffic";
@@ -168,12 +169,13 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
     }catch{status="VPN backend unavailable";}
   }
   let migrated=true;
+  const offers=await offersReady(db);
   const orders=await db.prepare(`SELECT c.id,c.plan_id,c.amount_cents,
     CASE WHEN c.state<>'pending' OR k.order_id IS NULL THEN c.state
          WHEN k.closed IS NOT NULL THEN k.closed
          WHEN k.expires_at<=unixepoch() THEN 'expired' ELSE 'pending' END AS state,
     c.created_at,c.environment,(k.order_id IS NULL) AS legacy,k.expires_at
-    FROM portal_checkouts c LEFT JOIN portal_khpay k ON k.order_id=c.id WHERE c.telegram_sub=?
+    FROM ${offers?"portal_priced":"portal_checkouts"} c LEFT JOIN portal_khpay k ON k.order_id=c.id WHERE c.telegram_sub=?
     UNION ALL SELECT id,plan_id,amount_cents,state,created_at,environment,1,NULL
     FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10`).bind(s.subject,s.subject).all().catch(error=>{
       // A Worker rollout can precede the additive migration. Preserve access
@@ -185,7 +187,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
         UNION ALL SELECT id,plan_id,amount_cents,state,created_at,environment,1,NULL
         FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10`).bind(s.subject,s.subject).all();
     });
-  return {role:"user",...await sellerProfile(db,s.subject),name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
+  return {role:"user",offers:offers?await memberOffers(db,s.subject):null,...await sellerProfile(db,s.subject),name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
     expiresAt:expiry,status,vless:link,orders:orders.results,plans:PLANS,paymentsEnabled:controlsReady&&migrated&&paymentEnabled(env)&&!member.vpn_uuid&&!managed?.blocked,
     request:controls?.request_kind==="ips"?{kind:"ips",declined:!!controls.declined}:null,
     canRequestIps:controlsReady&&liveReady(env)&&!!managed&&managed.plan_id!=="trial"&&status==="Active",
@@ -313,13 +315,18 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       await requestMoreIps(db,user.subject);
       return json(await profile(db,env,user),202);
     }
+    if(path==="/api/portal/offers"&&method==="POST"){
+      const user=requireRole(s,"user");
+      await rate(db,"offers:"+user.subject,15,600);
+      return json(await applyOffer(db,user.subject,await readBody(request)));
+    }
     if(path==="/api/portal/orders"&&method==="POST"){
       const user=requireRole(s,"user");
       if(!paymentEnabled(env))throw new HttpError(503,"Checkout is not enabled");
       await rate(db,"order:"+user.subject,5,600);
       const b=await readBody(request),plan=getPlan(b.planId);
       if(!plan)throw new HttpError(400,"Invalid plan");
-      return json(await createOrder(db,env,user.subject,plan,base),201);
+      return json(await createOrder(db,env,user.subject,plan,base,b.coupon),201);
     }
     const orderPath=path.match(/^\/api\/portal\/orders\/([a-f0-9]{20})\/(check|expire)$/);
     if((orderPath||path==="/api/portal/khpay/return")&&method==="POST"){
@@ -331,6 +338,11 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     if(adminPath){
       requireRole(s,"admin");
+      if(path==="/api/portal/admin/offers"){
+        if(method==="GET")return json(await manageOffers(db));
+        if(method==="POST")return json(await manageOffers(db,await readBody(request)));
+        throw new HttpError(405,"Method not allowed");
+      }
       if(path==="/api/portal/admin/business"){
         if(method==="GET")return json(await businessReport(db,url.searchParams.get("month")));
         if(method==="PUT")return json(await setCosts(db,await readBody(request)));

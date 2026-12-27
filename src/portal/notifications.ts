@@ -1,3 +1,4 @@
+import {offersReady} from "./offers";
 import { HttpError } from "./accounts";
 import { randomHex, sha256, sameSecret } from "./crypto";
 
@@ -65,17 +66,17 @@ export async function preferences(db:D1Database,env:NotificationEnv,owner:string
 
 // Recompute eligibility on each tick, including retries. A renewal, suspension
 // or resolved request removes the old candidate without a cancellation job.
-const candidates=`
+const candidates=(sales:"portal_net_sales"|"business_sales")=>`
  WITH activity(owner,event,at,message,path) AS MATERIALIZED (
    SELECT owner,'receipt:'||kind||':'||id,paid_at,
      CASE kind WHEN 'plan' THEN 'VPN payment verified · '||item ELSE slots||' IP slots credited' END
        ||printf(' · $%.2f',cents/100.0),
      CASE kind WHEN 'plan' THEN '/portal' ELSE '/reseller' END
-     FROM business_sales WHERE paid_at BETWEEN ?1-86400 AND ?1
+     FROM ${sales} WHERE paid_at BETWEEN ?1-86400 AND ?1
    UNION ALL SELECT 'admin','sale:'||kind||':'||id,paid_at,
      CASE kind WHEN 'plan' THEN 'VPN subscription' ELSE 'Reseller IP purchase' END
        ||printf(' · $%.2f verified',cents/100.0),'/admin'
-     FROM business_sales WHERE paid_at BETWEEN ?1-86400 AND ?1
+     FROM ${sales} WHERE paid_at BETWEEN ?1-86400 AND ?1
    UNION ALL SELECT 'admin','signup:'||telegram_sub,created_at,'A new Telegram member joined.','/admin'
      FROM portal_members WHERE created_at BETWEEN ?1-86400 AND ?1
    UNION ALL SELECT 'admin','request:'||request_id,requested_at,'New reseller application.','/admin/resellers?view=requests'
@@ -126,7 +127,8 @@ export async function notify(db:D1Database,env:NotificationEnv,now:number,reques
   await db.prepare("DELETE FROM telegram_pairing WHERE expires<=?").bind(now).run();
   if(now%86400<3600)await db.prepare("DELETE FROM telegram_delivery WHERE created_at<?").bind(now-14*86400).run();
   if(!await db.prepare("SELECT 1 FROM telegram_links LIMIT 1").first())return;
-  const {results}=await db.prepare(candidates).bind(now).all<Candidate>();
+  const query=candidates(await offersReady(db)?"portal_net_sales":"business_sales");
+  const {results}=await db.prepare(query).bind(now).all<Candidate>();
   for(const [chat,events] of Map.groupBy(results,row=>row.chat)){
     // Claim one digest atomically so overlapping scheduled runs cannot send
     // the same event twice. Recheck consent at claim time.

@@ -1,3 +1,4 @@
+import {offersReady} from "./offers";
 import { HttpError } from "./accounts";
 
 const offset = 7 * 3600;
@@ -41,7 +42,7 @@ export async function businessReport(db:D1Database,value:unknown,now=Math.floor(
     db.prepare(`SELECT date(paid_at,'unixepoch','+7 hours') AS day,
       sum(CASE WHEN kind='plan' THEN cents ELSE 0 END) AS plans,
       sum(CASE WHEN kind='slots' THEN cents ELSE 0 END) AS slots,count(*) AS sales
-      FROM business_sales WHERE paid_at>=? AND paid_at<? GROUP BY day ORDER BY day DESC`).bind(start,end),
+      FROM ${await offersReady(db)?"portal_net_sales":"business_sales"} WHERE paid_at>=? AND paid_at<? GROUP BY day ORDER BY day DESC`).bind(start,end),
     db.prepare(`WITH usage AS (SELECT owner,sum(bytes) AS bytes FROM business_reseller_daily
       WHERE day>=? AND day<? GROUP BY owner),
       purchases AS (SELECT owner,sum(quantity*unit_cents) AS cents FROM reseller_orders

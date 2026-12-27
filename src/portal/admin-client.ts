@@ -28,7 +28,7 @@ function notice(message){
   clearTimeout(timer);timer=setTimeout(()=>n.hidden=true,5500);
 }
 function signOut(){
-  clearReport();clearAlerts();
+  clearReport();clearAlerts();clearOffers();
   savedOffer=null;$("trialEditor").reset();$("trialFields").disabled=true;
   trafficVersion++;$("trafficBody").hidden=$("trafficAlert").hidden=true;
   active=false;loadVersion++;liveVersion++;accounts=[];members=[];ips.clear();
@@ -145,7 +145,7 @@ function showView(id,filter=""){
   $("title").textContent=titles[id];$("directory").hidden=["settings","create","trials","business"].includes(id);
   $("filter").querySelector('[value="eligible"]').hidden=id==="accounts";
   $("sort").options[0].text=id==="requests"?"Oldest first":"Newest first";
-  if(id==="business"){void loadReport();void loadAlerts()}
+  if(id==="business"){void loadReport();void loadAlerts();void loadOffers()}
   if(id==="settings")void loadTraffic();
   if(id==="trials"&&!savedOffer)loadTrial().catch(error);
   render();window.scrollTo(0,0);

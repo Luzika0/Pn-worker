@@ -43,6 +43,22 @@ The checks exercise English and Khmer layouts, portrait and landscape rotation, 
 
 Open **Admin → Business** for verified sales, monthly expenses, estimated profit and reseller traffic. Members and resellers can opt in to Telegram receipts and expiry reminders in their customer portal. See [D1 upgrade and Telegram setup](docs/business.md) before deploying.
 
+## Reseller renewals, discounts and referrals
+
+For an existing portal, finish the [Business upgrade](docs/business.md) first. Apply both additive scripts before deploying the new Worker. A fresh install includes them in `schema.sql`.
+
+```bash
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-reseller-tools.sql
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-offers.sql
+npx cf deploy --secrets-file .dev.vars.deploy
+```
+
+- **Reseller dashboard** lets you filter and sort customers, renew up to 50 selected accounts together and review the latest 50 changes since migration. Active subscriptions extend from expiry. Expired accounts restart from today and need available IP slots. If a record changed, capacity is insufficient or a previous session is still draining on an expired account, refresh and try again. The batch preserves data usage.
+- **Admin → Business → Discount codes** lets you publish a fixed USD discount on one plan or all paid plans, with a usage cap and final valid date in Cambodia. Each member can use a code once. A pending QR reserves a use until payment or closure. Pausing a code stops new checkouts. The discounted total must be positive. Check the minimum accepted by your merchant account. Verified sales, payment history and receipts use the discounted amount.
+- **Admin → Business → Refer a friend** starts off. Set both rewards independently (1–90 days, initially 3 each) and enable new referrals. Active paying members can share a link from the customer portal. A friend opens it, signs in through Telegram in the same tab, and accepts before their first verified live VPN plan payment. The link is remembered in that tab for one hour. The first verified payment, including a discounted one, credits both members once. Trials and reseller slot purchases do not qualify. Earned days for expired inviters wait for their next paid plan. Pausing or changing the program preserves accepted invitations and their terms.
+
+Keep the Worker version that understands discounted orders running until outstanding QRs are settled. An older checkout verifier expects the full list price.
+
 ## Gateway diagnostics
 
 For the managed gateway use VLESS v0 over TLS WebSocket at `/ws`, with ordinary TCP, native VLESS UDP or single-session XUDP. Keep general Mux disabled. [Xray](https://github.com/XTLS/Xray-core/blob/main/proxy/vless/outbound/outbound.go) can use XUDP automatically on call ports even when a DNS request on port 53 uses native UDP. Standard domain, IPv4 and IPv6 destinations are supported. Public IPv6 still requires upstream IPv6 connectivity. The Worker checks both transports before reserving a slot, resolves names to validated addresses and uses AAAA only if A is empty. Private, local, reserved, ambiguous and port 25 destinations remain blocked.

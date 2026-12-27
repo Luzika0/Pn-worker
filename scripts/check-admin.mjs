@@ -37,6 +37,7 @@ try{
   const live=accounts.flatMap((a,i)=>i%7<4?Array.from({length:i%4===1?2:1},(_,n)=>({uuid:a.uuid,ip:"192.0."+n+"."+(i+1)})):[]);
   let guest=false,costs=null;
   const paired=new Set();
+  const campaigns={program:{inviter_days:3,friend_days:3,enabled:0,revision:0},coupons:[],stats:{accepted:0,paid:0}};
   let offer={revision:0,days:3,bytes:30e9,cooldownDays:7,headline:"",headlineKm:"",published:true};
   const profile={name:"Test",resellerProgram:{state:"eligible",cents:15},plans,orders:[],trial:{...offer,eligible:true,available:true},status:"No subscription"};
   await p.route("**/*",async r=>{
@@ -57,6 +58,21 @@ try{
     const path=url.pathname.slice("/api/portal/".length);
     if(path==="me"&&guest)return r.fulfill({status:401,json:{error:"Sign in first"}});
     if(req.method()!=="GET")calls.push([path,req.postDataJSON()]);
+    if(path==="admin/offers"){
+      if(req.method()==="POST"){
+        const b=req.postDataJSON();
+        if(b.action==="create")campaigns.coupons.push({...b,expires_at:b.expiresAt,enabled:1,reserved:0,paid:0,max_uses:b.limit});
+        if(b.action==="settings")campaigns.program={inviter_days:b.inviterDays,friend_days:b.friendDays,enabled:Number(b.enabled),revision:b.revision+1};
+      }
+      return r.fulfill({json:campaigns});
+    }
+    if(path==="offers"){
+      const b=req.postDataJSON();
+      if(b.action==="quote")return r.fulfill({json:{code:"SAVE20",plan:"14d",cents:20}});
+      if(b.action==="accept")profile.offers.promised=2;
+      if(b.action==="invite")profile.offers.invite="f".repeat(24);
+      return r.fulfill({json:profile.offers});
+    }
     if(path==="admin/business"){
       if(req.method()==="PUT"){costs=req.postDataJSON().cents;return r.fulfill({json:{ok:true}})}
       return r.fulfill({json:{month:url.searchParams.get("month")||"2026-12",revenue:299,slots:150,plans:149,sales:2,costs,profit:costs===null?null:299-costs,
@@ -183,6 +199,17 @@ try{
     await p.setViewportSize({width,height:850});await fit("business "+width);
     if(process.env.SCREEN_DIR)await p.screenshot({path:process.env.SCREEN_DIR+"/business-"+width+".png"});
   }
+  await p.fill("#couponName","SAVE20");await p.selectOption("#couponPlan","14d");
+  await p.fill("#couponCents","0.20");await p.fill("#couponUntil","2030-01-01");
+  await p.click("#createCoupon button");await p.getByText("SAVE20 · $0.20 off").waitFor();
+  assert.equal(calls.at(-1)[1].cents,20);
+  await p.check("#referralOn");await p.fill("#inviterDays","5");await p.fill("#friendDays","2");
+  await p.click("#referralForm button");await p.getByText("Referral settings saved.").waitFor();
+  assert.deepEqual(calls.at(-1),["admin/offers",{action:"settings",revision:0,enabled:true,inviterDays:5,friendDays:2}]);
+  for(const width of [280,320,375,820,1440]){
+    await p.setViewportSize({width,height:850});await fit("offers "+width);
+    if(process.env.SCREEN_DIR)await p.locator("#offerAdmin").screenshot({path:process.env.SCREEN_DIR+"/offers-"+width+".png"});
+  }
   await p.fill("#pairCode","1234567812345678");await p.click("#enableAlerts");await p.waitForSelector("#stopAlerts");
   assert.ok(paired.has("admin/alerts"));
   await p.setViewportSize({width:375,height:812});
@@ -271,6 +298,28 @@ try{
   assert.equal(await p.textContent("#openHapp"),"បើកក្នុង Happ");
   for(const width of [280,320,375,768,1024]){
     await p.setViewportSize({width,height:844});await fit("Khmer connect "+width);
+  }
+  await p.click("#lang");
+  profile.paymentsEnabled=true;
+  profile.offers={program:campaigns.program,active:0,paid:0,coupons:1,banked:0,earned:0,friends:0};
+  await p.click("#refresh");await p.waitForSelector("#dealCode");
+  await p.goto(base+"/portal#invite="+"b".repeat(24));
+  await p.getByText("Accept invitation",{exact:true}).waitFor();
+  await p.reload();
+  await p.getByText("Accept invitation",{exact:true}).click();
+  await p.getByText(/Invitation accepted/).waitFor();
+  assert.deepEqual(calls.at(-1),["offers",{action:"accept",code:"b".repeat(24),revision:1}]);
+  await p.fill("#dealCode","SAVE20");await p.click("#applyCode");
+  await p.getByRole("button",{name:"Pay with KHPAY $0.69"}).waitFor();
+  await p.getByRole("button",{name:"Pay with KHPAY $1.49"}).click();
+  await p.getByText(/This code is for a different plan/).waitFor();
+  await p.click("#dropCode");await p.getByRole("button",{name:"Pay with KHPAY $0.89"}).waitFor();
+  Object.assign(profile.offers,{active:1,paid:1,promised:null});
+  await p.click("#refresh");await p.getByText("Create invitation link").click();
+  await p.getByText("Copy invitation").waitFor();
+  assert.equal(await p.locator("#inviteCard input").inputValue(),base+"/portal#invite="+"f".repeat(24));
+  for(const width of [280,320,375,768,1024]){
+    await p.setViewportSize({width,height:844});await fit("invitation "+width);
   }
   assert.deepEqual(errors,[]);
   console.log("Passed 200-account navigation, search, trial publication, instant activation, manual grant, IP editing, KHPAY, Happ handoff and video, customer requests and responsive layout.");

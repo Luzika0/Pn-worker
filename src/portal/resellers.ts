@@ -117,22 +117,64 @@ export async function directory(db:D1Database,method:string,b:Body){
   }
   throw new HttpError(405,"Method unavailable");
 }
+async function activity(db:D1Database,owner:string){
+  try{
+    const rows=await db.prepare(`SELECT a.action,a.occurred_at,a.ip_limit,a.quota_bytes,a.expires_at,
+      CASE WHEN c.deleted_at IS NULL THEN c.name ELSE NULL END AS name
+      FROM reseller_activity a LEFT JOIN reseller_customers c ON c.handle=a.handle AND c.owner=a.owner
+      WHERE a.owner=? ORDER BY a.id DESC LIMIT 50`).bind(owner).all();
+    return rows.results;
+  }catch(e){
+    if(/no such table: (main\.)?reseller_activity/i.test(String(e)))return null;
+    throw e;
+  }
+}
+
+async function renewCustomers(db:D1Database,owner:string,b:Body){
+  const days=integer(b.days,1,365);
+  if(!Array.isArray(b.customers)||!b.customers.length||b.customers.length>50)
+    throw new HttpError(400,"Select 1 to 50 customers.");
+  const selected=b.customers.map((c:Body)=>{
+    if(!c||typeof c.handle!=="string"||!UUID.test(c.handle))throw new HttpError(400,"Invalid customer.");
+    return {handle:c.handle,revision:integer(c.revision,1,Number.MAX_SAFE_INTEGER)};
+  });
+  if(new Set(selected.map(c=>c.handle)).size!==selected.length)throw new HttpError(400,"Duplicate customer.");
+  // Freeze the entire selection and available capacity before the first row changes.
+  // Expired accounts must reacquire their slots after live leases drain.
+  const changed=await db.prepare(`WITH targets AS MATERIALIZED (
+    SELECT c.handle,c.ip_limit,c.expires_at FROM json_each(?1) j JOIN reseller_customers c
+      ON c.handle=json_extract(j.value,'$.handle') AND c.revision=json_extract(j.value,'$.revision')
+    WHERE c.owner=?2 AND c.deleted_at IS NULL AND c.blocked=0 AND c.expires_at IS NOT NULL
+      AND max(unixepoch(),c.expires_at)+?3<=253402300799
+      AND (c.expires_at>unixepoch() OR NOT EXISTS(
+        SELECT 1 FROM vpn_leases WHERE uuid=c.uuid AND spent IS NULL AND deadline>unixepoch()))
+  ), approved AS MATERIALIZED (
+    SELECT handle FROM targets WHERE (SELECT count(*) FROM targets)=?4 AND EXISTS(
+      SELECT 1 FROM reseller_balance WHERE owner=?2 AND enabled=1 AND purchased-allocated>=
+        (SELECT coalesce(sum(ip_limit),0) FROM targets WHERE expires_at<=unixepoch()))
+  ) UPDATE reseller_customers SET expires_at=max(expires_at,unixepoch())+?3,revision=revision+1
+    WHERE owner=?2 AND handle IN (SELECT handle FROM approved) RETURNING handle`)
+    .bind(JSON.stringify(selected),owner,days*86400,selected.length).all();
+  if(!changed.results.length)throw new HttpError(409,"No renewals made. Refresh and check expiry dates, available IPs and pending connections.");
+  return {renewed:changed.results.length};
+}
+
 type Scope={db:D1Database;owner:string;admin:boolean;hosts:string[];base:string;key?:string;rate:()=>Promise<void>};
 export async function resellerRoute(scope:Scope,path:string,method:string,b:Body){
   const {db,owner,admin,hosts,base,key}=scope;
   const balance=await db.prepare("SELECT * FROM reseller_balance WHERE owner=?").bind(owner).first<Balance>();
   if(!balance||(!admin&&!balance.enabled))throw new HttpError(403,"Reseller access is disabled");
   if(!path&&method==="GET"){
-    const [customers,orders,pricing,usage]=await Promise.all([
+    const [customers,orders,pricing,usage,history]=await Promise.all([
       db.prepare(`SELECT c.handle,c.name,c.ip_limit,c.quota_bytes,c.expires_at,c.revision,c.blocked,
         coalesce(q.used,0) AS used,
         (SELECT count(DISTINCT ip) FROM vpn_leases WHERE uuid=c.uuid AND spent IS NULL AND deadline>unixepoch()) AS live
         FROM reseller_customers c LEFT JOIN vpn_meter q ON q.uuid=c.uuid AND q.epoch=1
         WHERE c.owner=? AND c.deleted_at IS NULL ORDER BY c.created_at DESC,c.uuid`).bind(owner).all(),
       db.prepare(`SELECT id,quantity,unit_cents,created_at,paid_at,expires_at,closed,transaction_id
-        FROM reseller_orders WHERE owner=? ORDER BY created_at DESC,id LIMIT 25`).bind(owner).all(),price(db),resellerUsage(db,owner)
+        FROM reseller_orders WHERE owner=? ORDER BY created_at DESC,id LIMIT 25`).bind(owner).all(),price(db),resellerUsage(db,owner),activity(db,owner)
     ]);
-    return {...balance,usage,price:pricing,checkout:!admin&&!!key,customers:customers.results,orders:orders.results};
+    return {...balance,usage,history,price:pricing,checkout:!admin&&!!key,customers:customers.results,orders:orders.results};
   }
   if(!admin&&method==="POST"&&path.startsWith("/orders")){
     if(!key)throw new HttpError(503,"Purchases are currently disabled");
@@ -140,6 +182,10 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
     if(path==="/orders")return buy(db,key,base,owner,b);
     const match=path.match(/^\/orders\/(rs_[a-f0-9]{20})\/check$/);
     if(match)return checkPurchase(db,key,match[1],owner,b.transaction_id);
+  }
+  if(path==="/customers/renew"&&method==="POST"){
+    await scope.rate();
+    return renewCustomers(db,owner,b);
   }
   if(path==="/customers"&&method==="POST"){
     const a=fields(b),uuid=crypto.randomUUID();

@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
+import offersUpgrade from "../upgrade-offers.sql?raw";
 import schema from "../schema.sql?raw";
 import migration from "../upgrade-khpay.sql?raw";
 import { handlePortal, reconcilePortal } from "../src/portal/http";
@@ -21,12 +22,12 @@ async function sql(source:string){
   await db.batch(statements.map(s=>db.prepare(s)));
 }
 beforeAll(async()=>{
-  await sql(schema);
+  await sql(schema);await sql(offersUpgrade);await sql(offersUpgrade);
   await sql(migration);
   await sql(migration);
 });
 beforeEach(async()=>{
-  for(const table of ["portal_khpay","portal_checkouts","portal_managed","portal_sessions","portal_members","portal_login_limits"])
+  for(const table of ["portal_day_rewards","portal_referrals","portal_invitations","portal_referral_settings","portal_coupon_orders","portal_coupons","portal_khpay","portal_checkouts","portal_managed","portal_sessions","portal_members","portal_login_limits"])
     await db.prepare("DELETE FROM "+table).run();
   for(const [token,subject] of [[user,"42"],[another,"99"],[admin,"admin"]]){
     await db.prepare("INSERT INTO portal_sessions VALUES (?,?,?,unixepoch()+600)")
@@ -193,4 +194,110 @@ it.each([["1m",1.49,30],["3m",3.99,90]] as const)("renews %s at the catalog pric
     cancel_url:origin+"/portal?khpay=cancel&order="+id});
   expect((await notify(id,"nested",{amount})).status).toBe(200);
   expect(await managed()).toMatchObject({uuid,revision:2,expires_at:expires+days*86400});
+});
+
+const adminOffer=(body:object)=>request("/admin/offers",body,admin);
+const coupon={action:"create",code:"SAVE20",cents:20,plan:"14d",limit:1,expiresAt:Math.floor(Date.now()/1000)+3600};
+const deal={planId:"14d",coupon:"save20",amount:0.01};
+it("charges fixed USD discounts, checks the actual provider amount and reports net revenue",async()=>{
+  expect((await request("/admin/offers",coupon)).status).toBe(401);
+  for(const b of [{cents:89},{cents:1.5},{limit:0},{expiresAt:1},{plan:"trial"}])
+    expect((await adminOffer({...coupon,...b})).status).toBe(400);
+  expect((await adminOffer(coupon)).status).toBe(200);
+  expect((await adminOffer(coupon)).status).toBe(409);
+  expect(await (await request("/offers",{action:"quote",code:"save20"})).json()).toMatchObject({cents:20,plan:"14d"});
+  expect((await request("/orders",{...deal,planId:"1m"})).status).toBe(409);
+  generated.amount="0.69";
+  const first=await request("/orders",deal);
+  expect(first.status).toBe(201);
+  const {id}=await first.json<{id:string}>();
+  expect(payload.amount).toBe(0.69);
+  expect((await request("/orders",{planId:"14d"})).status).toBe(409);
+  expect((await request("/orders",deal,another)).status).toBe(409);
+  await adminOffer({action:"toggle",code:coupon.code,enabled:false});
+  expect((await notify(id)).status).toBe(409);
+  expect((await notify(id,"flat",{amount:0.69})).status).toBe(502);
+  expect(await managed()).toBeNull();
+  status={...statuses,amount:"0.69"};
+  expect((await notify(id,"flat",{amount:0.69})).status).toBe(200);
+  expect(await (await request("/me")).json()).toMatchObject({orders:[{amount_cents:69,state:"paid"}]});
+  expect(await (await request("/admin/business",undefined,admin)).json()).toMatchObject({plans:69,revenue:69});
+  expect(await (await request("/admin/offers",undefined,admin)).json()).toMatchObject({coupons:[{reserved:1,paid:1}]});
+});
+it("releases failed coupon reservations and arbitrates concurrent use of the last code",async()=>{
+  await adminOffer(coupon);
+  generated.amount="0.01";
+  expect((await request("/orders",deal)).status).toBe(502);
+  generated.amount="0.69";
+  const results=await Promise.all([request("/orders",deal),request("/orders",deal,another)]);
+  expect(results.map(r=>r.status).sort()).toEqual([201,409]);
+});
+const program={action:"settings",enabled:true,inviterDays:5,friendDays:2,revision:0};
+async function prepareReferral(){
+  expect((await request("/offers",{action:"invite"})).status).toBe(409);
+  await db.prepare(`INSERT INTO portal_checkouts(id,telegram_sub,plan_id,amount_cents,created_at,callback_hash,candidate_uuid,environment)
+    VALUES('previous','99','1m',149,unixepoch(),'khpay',?,'live')`).bind(crypto.randomUUID()).run();
+  await db.prepare("UPDATE portal_checkouts SET state='paid',paid_at=unixepoch() WHERE id='previous'").run();
+  expect((await adminOffer(program)).status).toBe(200);
+  expect((await adminOffer(program)).status).toBe(409);
+  const {invite}=await (await request("/offers",{action:"invite"},another)).json<{invite:string}>();
+  expect(invite).toMatch(/^[a-f0-9]{24}$/);
+  const accept={action:"accept",code:invite,revision:1};
+  expect((await request("/offers",accept,another)).status).toBe(409);
+  expect((await request("/offers",accept)).status).toBe(200);
+  expect((await request("/offers",accept)).status).toBe(409);
+  const change=await adminOffer({...program,inviterDays:8,friendDays:9,revision:1});
+  expect(change.status).toBe(200);
+}
+const inviterExpiry=()=>db.prepare("SELECT expires_at FROM portal_managed WHERE telegram_sub='99'").first<number>("expires_at");
+it("credits the accepted terms to both people only once on first verified payment",async()=>{
+  await prepareReferral();
+  const expires=(await inviterExpiry())!;
+  const {id}=await start();
+  status={...statuses,paid:false,action:"scanned",status:"pending"};
+  await notify(id);
+  expect(await inviterExpiry()).toBe(expires);
+  status={...statuses};
+  const results=await Promise.all([notify(id),request("/orders/"+id+"/check",{})]);
+  expect(results.map(r=>r.status)).toEqual([200,200]);
+  await notify(id);
+  const paid=await db.prepare("SELECT paid_at FROM portal_checkouts WHERE id=?").bind(id).first<number>("paid_at");
+  expect((await managed())?.expires_at).toBe(paid!+16*86400);
+  expect(await inviterExpiry()).toBe(expires+5*86400);
+  expect(await (await request("/me",undefined,another)).json()).toMatchObject({offers:{earned:5,friends:1,banked:0}});
+  expect(await (await request("/me")).json()).toMatchObject({offers:{earned:2}});
+});
+it("banks rewards while an inviter is expired and applies them at their own verified renewal",async()=>{
+  await prepareReferral();
+  await db.prepare("UPDATE portal_managed SET expires_at=1 WHERE telegram_sub='99'").run();
+  const {id}=await start();await notify(id);
+  expect(await inviterExpiry()).toBe(1);
+  expect(await (await request("/me",undefined,another)).json()).toMatchObject({offers:{banked:5}});
+  await db.prepare("UPDATE portal_khpay SET transaction_id='txn_previous' WHERE order_id=?").bind(id).run();
+  const renewal=await (await request("/orders",{planId:"14d"},another)).json<{id:string}>();
+  await notify(renewal.id);
+  const paid=await db.prepare("SELECT paid_at FROM portal_checkouts WHERE id=?").bind(renewal.id).first<number>("paid_at");
+  expect(await inviterExpiry()).toBe(paid!+19*86400);
+});
+it("honors an accepted referral after pausing, even on a discounted QR, without rewarding renewals",async()=>{
+  await prepareReferral();
+  expect((await adminOffer({...program,enabled:false,revision:2})).status).toBe(200);
+  const before=(await inviterExpiry())!;
+  await adminOffer(coupon);
+  generated.amount="0.69";
+  const order=await request("/orders",deal);
+  expect(order.status).toBe(201);
+  const {id}=await order.json<{id:string}>();
+  status={...statuses,amount:"0.69"};
+  expect((await notify(id,"flat",{amount:0.69})).status).toBe(200);
+  const first=(await managed())!;
+  const paid=await db.prepare("SELECT paid_at FROM portal_checkouts WHERE id=?").bind(id).first<number>("paid_at");
+  expect(first.expires_at).toBe(paid!+16*86400);
+  expect(await inviterExpiry()).toBe(before+5*86400);
+  await db.prepare("UPDATE portal_khpay SET transaction_id='txn_discounted' WHERE order_id=?").bind(id).run();
+  generated.amount="0.89";status={...statuses};
+  const renewal=await start();
+  expect((await notify(renewal.id)).status).toBe(200);
+  expect((await managed())?.expires_at).toBe(first.expires_at+14*86400);
+  expect(await inviterExpiry()).toBe(before+5*86400);
 });

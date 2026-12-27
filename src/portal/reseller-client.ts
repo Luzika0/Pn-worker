@@ -88,7 +88,7 @@ function people(){
      await api(root,"POST",{owner:m.owner,enabled:!m.enabled});await refresh()
    },m.enabled?"danger":"")];
    if(enrolled)actions.unshift(btn("Manage",async()=>{
-     owner=m.owner;recipient=m.name;page=0;$("search").value="";
+     owner=m.owner;recipient=m.name;page=0;$("customerSort").value=$("customerFilter").value=$("search").value="";
      try{await refresh()}catch(e){owner="";throw e}
    },"primary"));
    row("people",person,tag(m.enabled?"Active":enrolled?"Suspended":m.declined_at?"Declined":"Member",!m.enabled),
@@ -100,17 +100,71 @@ function quote(){
  const n=Number($("quantity").value),bonus=Math.floor(n/10);
  $("quote").textContent=Number.isInteger(n)&&n>0&&n<=10000?n+" + "+bonus+" bonus = "+(n+bonus)+" slots · "+usd(n*data.price.cents):"Choose 1 to 10,000 IPs"
 }
+const selection=new Map();
+const renewable=c=>!!data.enabled&&!c.blocked&&!!c.expires_at;
+function bulkState(){
+ $("bulkForm").hidden=!selection.size;
+ $("renewSelected").textContent="Renew selected ("+selection.size+")"
+}
 function customers(){
- const q=$("search").value.trim().toLowerCase();
- const list=data.customers.filter(c=>(c.name).toLowerCase().includes(q));
+ const q=$("search").value.trim().toLowerCase(),filter=$("customerFilter").value;
+ const list=data.customers.filter(c=>{
+  if(!c.name.toLowerCase().includes(q))return false;
+  const expired=!!c.expires_at&&c.expires_at<=now(),quota=!!c.quota_bytes&&c.used>=c.quota_bytes;
+  const active=data.enabled&&!c.blocked&&!expired&&!quota;
+  return !filter||{online:c.live>0,active,soon:!c.blocked&&!expired&&!!c.expires_at&&c.expires_at<=now()+604800,
+    expired,paused:!!c.blocked,quota}[filter]
+ });
+ const order=$("customerSort").value;
+ if(order==="name")list.sort((a,b)=>a.name.localeCompare(b.name));
+ if(order==="usage")list.sort((a,b)=>b.used-a.used);
+ if(order==="expiry")list.sort((a,b)=>(a.expires_at??Infinity)-(b.expires_at??Infinity));
  $("customers").replaceChildren();$("customerCount").textContent="Customers ("+data.customers.length+")";
  page=Math.min(page,Math.max(0,Math.ceil(list.length/10)-1));
- for(const c of paginate(list,page,"customerPager",i=>{page=i;customers()})){
+ const visible=paginate(list,page,"customerPager",i=>{page=i;customers()});
+ $("selectPage").disabled=!visible.some(renewable);
+ $("selectPage").onclick=()=>{
+  for(const c of visible)if(renewable(c)&&selection.size<50)selection.set(c.handle,c);
+  customers()
+ };
+ bulkState();
+ for(const c of visible){
   const state=!data.enabled?"Seller paused":c.blocked?"Paused":c.expires_at&&c.expires_at<=now()?"Expired":c.quota_bytes&&c.used>=c.quota_bytes?"Quota reached":"Active";
-  row("customers",pair(c.name,stamp(c.expires_at)),pair(c.live+" / "+c.ip_limit+" IPs",(c.used/1e9).toFixed(2)+" / "+(c.quota_bytes?c.quota_bytes/1e9:"∞")+" GB"),
+  const label=node("label",undefined,"choose"),pick=node("input");
+  pick.type="checkbox";pick.disabled=!renewable(c);pick.checked=selection.has(c.handle);
+  pick.setAttribute("aria-label","Select "+c.name);
+  pick.onchange=()=>{
+   if(!pick.checked)selection.delete(c.handle);
+   else if(selection.size>=50){pick.checked=false;notice("Select up to 50 at once.")}
+   else selection.set(c.handle,c);
+   bulkState()
+  };
+  label.append(pick,pair(c.name,stamp(c.expires_at)));
+  row("customers",label,pair(c.live+" / "+c.ip_limit+" IPs",(c.used/1e9).toFixed(2)+" / "+(c.quota_bytes?c.quota_bytes/1e9:"∞")+" GB"),
    tag(state,state!=="Active"),btn("Link & QR",()=>showLink(c.handle)),btn("Edit",()=>edit(c)))
  }
- if(!list.length)$("customers").append(node("p",q?"No matching customers.":"Add a customer to generate a VLESS link.","empty"))
+ if(!list.length)$("customers").append(node("p",q||filter?"No matching customers.":"Add a customer to generate a VLESS link.","empty"))
+}
+$("clearSelected").onclick=()=>{selection.clear();customers()};
+$("bulkForm").onsubmit=e=>{
+ e.preventDefault();
+ run(async()=>{
+  const days=Number($("extendDays").value),list=[...selection.values()];
+  if(!list.length||!confirm("Extend "+list.length+" customer(s) by "+days+" days?\n"+list.map(c=>c.name).join(", ")))return;
+  const result=await api(endpoint()+"/customers/renew","POST",{days,customers:list.map(c=>({handle:c.handle,revision:c.revision}))});
+  await refresh();notice("Renewed "+result.renewed+" customer(s).")
+ })
+};
+function activity(){
+ const box=$("activityRows");box.replaceChildren();$("activity").hidden=!Array.isArray(data.history);
+ if(!data.history)return;
+ for(const h of data.history){
+  const line=node("div",undefined,"line");
+  line.append(pair(h.action+" · "+(h.name||"Deleted customer"),stamp(h.occurred_at)),
+   pair(h.ip_limit+" IPs · "+(h.quota_bytes?h.quota_bytes/1e9+" GB":"Unlimited"),stamp(h.expires_at)));
+  box.append(line)
+ }
+ if(!data.history.length)box.append(node("p","No customer changes recorded yet."))
 }
 // Some mobile browsers resize only the visual viewport for the keyboard.
 const viewport=window.visualViewport;
@@ -216,11 +270,11 @@ async function refresh(){
  $("unit").textContent=usd(data.price.cents)+" per IP · 1 bonus for every 10 in this order";
  $("pay").disabled=!data.checkout;
  if(!data.checkout)$("unit").textContent+=" · Checkout unavailable";
- quote();customers();historyRows()
+ selection.clear();quote();customers();activity();historyRows()
 }
 $("refresh").onclick=()=>run(refresh);
 $("all").onclick=()=>run(async()=>{owner="";await refresh()});
-$("peopleSearch").oninput=()=>{peoplePage=0;people()};$("search").oninput=()=>{page=0;customers()};$("quantity").oninput=quote;
+$("peopleSearch").oninput=()=>{peoplePage=0;people()};for(const id of ["search","customerFilter","customerSort"])$(id).oninput=()=>{page=0;selection.clear();customers()};$("quantity").oninput=quote;
 run(async()=>{
  await refresh();
  if(admin)return;

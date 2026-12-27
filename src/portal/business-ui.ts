@@ -1,3 +1,4 @@
+import {offerAdminPanel,offerAdminStyle,offerAdminClient} from "./offer-admin";
 import {alertsCard} from "./alerts-ui";
 
 export const businessPanel=`<section id="businessView" hidden aria-label="Business reports">
@@ -27,10 +28,11 @@ export const businessPanel=`<section id="businessView" hidden aria-label="Busine
 <div class="bizHeading"><button id="bizPrev">Previous</button><span id="bizRange"></span><button id="bizNext">Next</button></div>
 </section>
 </div>
+${offerAdminPanel}
 ${alertsCard(true)}
 </section>`;
 
-export const businessStyle=`
+export const businessStyle=`${offerAdminStyle}
 #businessView,#reportBody,.bizSplit,.bizGrid{display:grid;gap:16px;min-width:0;grid-template-columns:minmax(0,1fr)}
 #businessView h2,#businessView p{margin:0}
 #businessView p:empty{display:none}
@@ -57,7 +59,7 @@ export const businessStyle=`
 @media(max-width:500px){.bizGrid{font-size:13px}.bizHeading input,.bizHeading label{max-width:100%}.bizGrid .card{padding:11px}.bizGrid strong{font-size:19px}}
 `;
 
-export const businessClient=String.raw`
+export const businessClient=String.raw`${offerAdminClient}
 let reportVersion=0,report=null,bizPage=0;
 const dollars=n=>new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(n/100);
 function clearReport(){

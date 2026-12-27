@@ -139,6 +139,15 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
  .share{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
  #qr{width:min(100%,clamp(150px,calc(100dvh - 128px),240px))}
 }
+#tools{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin:16px 0}
+#tools label{flex:1 1 144px}
+#customers .choose{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px}
+#customers .choose input{min-height:20px;width:20px;margin:0;accent-color:#06746c}
+#bulkForm{background:#effafa;padding:14px;border-radius:14px;display:flex;gap:12px;align-items:end;flex-wrap:wrap}
+#bulkForm label{flex:1 1 135px}#bulkForm button{flex:1 1 125px}
+#activityRows{max-height:380px;overflow:auto}
+#activityRows .line{border-top:1px solid #d6e7e7;padding:12px 0;overflow-wrap:anywhere}
+@media(max-width:480px){#tools>*{flex-basis:100%}#customers .row{grid-template-columns:minmax(0,1fr) minmax(0,auto)}}
 </style></head><body data-admin="${Number(admin)}"><nav><div><a class="brand" href="${home}">${brandIcon}PN-CAM</a><a href="${home}">← ${admin?"Admin":"My account"}</a></div></nav>
 <main><div class="line"><h1>${admin?"Resellers":"Reseller dashboard"}</h1><button id="refresh">Refresh</button></div>
 <p id="note" role="status">Loading your dashboard…</p>
@@ -169,7 +178,15 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
 <section id="supervise" class="card" hidden><h2>Seller activity</h2><p id="sales"></p><p>Customer payments are handled by the reseller. Only IP purchases go through KHPAY.</p></section></div>
 <section class="card"><div class="line" id="customersHeading"><h2 id="customerCount">Customers</h2><input type="search" id="search" placeholder="Search by name" aria-label="Find customer"><button class="primary" id="new">+ Add customer</button></div>
 <small>Expired or deleted accounts return their slots when any open connections finish. Paused accounts keep theirs.</small>
+<div id="tools">
+<label>Show customers<select id="customerFilter"><option value="">All customers</option><option value="online">Online</option><option value="active">Active</option><option value="soon">Expires in 7 days</option><option value="expired">Expired</option><option value="paused">Paused</option><option value="quota">Quota reached</option></select></label>
+<label>Sort by<select id="customerSort"><option value="">Newest</option><option value="expiry">Earliest expiry</option><option value="name">Name</option><option value="usage">Highest usage</option></select></label>
+<button id="selectPage">Select this page</button></div>
+<form id="bulkForm" hidden><label>Extend by days<input type="number" required min="1" max="365" step="1" id="extendDays" value="30"></label>
+<button class="primary" id="renewSelected">Renew selected</button><button id="clearSelected" type="button">Clear selection</button>
+<small>Expired accounts restart today and need available slots. Active accounts extend from expiry. Usage stays the same.</small></form>
 <div id="customers"></div><div class="line pager" id="customerPager"></div></section>
+<details class="card" id="activity" hidden><summary>Customer activity</summary><small>Latest 50 changes · current names</small><div id="activityRows"></div></details>
 <details class="card" id="history"><summary>IP purchases</summary><div id="orders"></div></details></section>
 <dialog id="edit" aria-labelledby="editTitle"><form id="customer"><div class="dialogHead"><h2 id="editTitle"></h2><button type="button" id="close">Close</button></div>
 <div class="dialogBody fields">

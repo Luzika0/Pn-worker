@@ -198,3 +198,29 @@ it("restricts the aggregate network report to the admin",async()=>{
   expect(report.budget).toBe(500e9);
   expect(report.routes[0]).toEqual({route:"tcp",label:"Worker TCP",uploaded:0,downloaded:0});
 });
+
+it("renews a selection atomically, leaves quota intact and prevents stale cross-seller changes",async()=>{
+  await buy(3);await notify();await grant("77");
+  const t=Math.floor(Date.now()/1000);
+  const create=(name:string,ipLimit:number)=>ok(route+"/customers",user,{name,ipLimit,gb:5,expiresAt:t+1000});
+  const a=await create("Active",1),b=await create("Expiring",2);
+  await ok(route+"/customers/"+b.handle,user,{revision:1,expiresAt:t-10},"PATCH");
+  const c=await create("Other",1);
+  const body={days:14,customers:[{handle:a.handle,revision:1},{handle:b.handle,revision:2}]};
+  const path=route+"/customers/renew";
+  expect((await call(path,other,body)).status).toBe(409);
+  expect((await call(path,user,body)).status).toBe(409);
+  expect((await call(path,user,{...body,customers:[body.customers[0],body.customers[0]]})).status).toBe(400);
+  expect((await ok(route)).customers.find((x:any)=>x.handle===a.handle).revision).toBe(1);
+  await ok(route+"/customers/"+c.handle,user,{revision:1},"DELETE");
+  expect((await ok(path,user,body)).renewed).toBe(2);
+  expect((await call(path,user,body)).status).toBe(409);
+  const profile=await ok(route);
+  expect(profile.allocated).toBe(3);
+  expect(profile.customers.find((x:any)=>x.handle===a.handle)).toMatchObject({expires_at:t+1000+14*86400,quota_bytes:5000000000,revision:2});
+  expect(profile.customers.find((x:any)=>x.handle===b.handle).expires_at).toBeGreaterThanOrEqual(t+14*86400);
+  expect(profile.history.slice(0,2).map((h:any)=>h.action)).toEqual(["Renewed","Renewed"]);
+  expect(profile.history[2]).toMatchObject({action:"Deleted",name:null});
+  expect(profile.history[0]).not.toHaveProperty("uuid");
+  expect((await ok(route,other)).history).toEqual([]);
+});

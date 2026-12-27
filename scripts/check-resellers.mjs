@@ -21,7 +21,7 @@ try{
     directory.members[99].name+="A".repeat(64);
     directory.members.push({name:"Applicant",owner:"240",enabled:null,request_id:"request-1",requested_at:1798086600});
     directory.members.push({name:"Another member",owner:"241",enabled:null,request_id:"request-2",requested_at:1798086700});
-    const data={...directory,usage:{month:"2026-12",bytes:2.9e9},enabled:1,purchased:11,allocated:3,checkout:true,orders:[],customers:[{name:"Sok Dara",handle:"11111111-1111-4111-8111-111111111111",blocked:0,ip_limit:3,quota_bytes:5000000000,used:0,live:2,revision:1}]};
+    const data={...directory,usage:{month:"2026-12",bytes:2.9e9},enabled:1,purchased:11,allocated:3,checkout:true,orders:[],history:[{action:"Created",name:"Sok Dara",ip_limit:3,occurred_at:1798086600}],customers:[{expires_at:Math.floor(Date.now()/1000)+3600,name:"Sok Dara",handle:"11111111-1111-4111-8111-111111111111",blocked:0,ip_limit:3,quota_bytes:5000000000,used:0,live:2,revision:1}]};
     await p.route("**/*",async route=>{
       const r=route.request(),path=new URL(r.url()).pathname;
       if(r.url()===checkout)return route.fulfill({contentType:"text/html",body:"Mock QR checkout"});
@@ -32,6 +32,11 @@ try{
       if(path==="/admin/resellers"||path==="/reseller"){
         const response=resellerPage(path.startsWith("/admin"));
         return route.fulfill({body:await response.text(),headers:Object.fromEntries(response.headers)});
+      }
+      if(path.endsWith("/customers/renew")){
+        assert.deepEqual(r.postDataJSON(),{days:30,customers:[{handle:data.customers[0].handle,revision:1}]});
+        data.customers[0].expires_at+=30*86400;
+        return route.fulfill({json:{renewed:1}})
       }
       if(path.endsWith("/customers")){
         const b=r.postDataJSON();
@@ -102,6 +107,13 @@ try{
     assert.match(await p.locator("#quote").textContent(),/11 slots .*1.50/);
     await p.locator("#quantity").fill("20");
     assert.match(await p.locator("#quote").textContent(),/22 slots .*3.00/);
+    await p.selectOption("#customerFilter","expired");
+    await p.getByText("No matching customers.").waitFor();
+    await p.selectOption("#customerFilter","soon");
+    await p.click("#selectPage");await p.waitForSelector("#bulkForm");await fits();
+    await p.click("#renewSelected");await p.getByText("Renewed 1 customer(s).").waitFor();
+    await p.selectOption("#customerFilter","");
+    await p.click("#activity summary");await p.getByText("Created · Sok Dara").waitFor();await fits();
     await p.locator("#new").click();await checkDialog("close","name","save");
     await p.locator("#name").fill("New member");
     await p.locator("#limit").fill("2");await p.locator("#save").click();

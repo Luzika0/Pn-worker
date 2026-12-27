@@ -1,3 +1,4 @@
+import {offerCards,offerStyles,offerClient} from "./offer-client";
 import {alertsCard,alertsClient,alertsStyle} from "./alerts-ui";
 import { defaultOffer, type TrialOffer } from "./trial-offer";
 import { brandIcon, favicon } from "./brand";
@@ -104,7 +105,7 @@ export function customerPage(offer:TrialOffer|null=defaultOffer){
   const nonce=randomHex(24);
   const html=`<!doctype html><html lang="en"><head><meta charset="utf-8">${favicon}
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}${alertsStyle}${horizonStyles}${signInStyles}</style></head><body class="guest">
+<title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}${offerStyles}${alertsStyle}${horizonStyles}${signInStyles}</style></head><body class="guest">
 <header><nav><a href="/" class="brand">${brandIcon}PN-CAM</a>
 <button id="lang"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg><span>ភាសាខ្មែរ</span></button><a id="viewPlans" href="/#plan" data-km="មើលគម្រោង">View plans</a><button hidden id="logout" data-km="ចាកចេញ">Sign out</button></nav></header>
 <main><div hidden id="notice" role="status"></div><p id="loading" data-km="កំពុងផ្ទុក…">Loading your account…</p>
@@ -125,7 +126,7 @@ ${signInPanel(offer)}
 <small data-km="iPhone · ៤៤ វិនាទី · ខ្មែរ និងអង់គ្លេស">iPhone · 44 seconds · English and Khmer</small></span></button>
 <a id="getHapp" href="https://apps.apple.com/app/id6504287215" target="_blank" rel="noopener noreferrer" data-km="ទាញយក Happ ពី App Store">Get Happ on the App Store</a>
 </section>
-<h2 id="plansTitle"></h2><p id="payment"></p><div id="plans"></div>
+<h2 id="plansTitle"></h2><p id="payment"></p>${offerCards}<div id="plans"></div>
 ${alertsCard(false)}
 <section class="card"><h2 data-km="ការទូទាត់ថ្មីៗ">Recent payments</h2><div id="orders"></div></section></section>
 </main><dialog id="qr" aria-labelledby="scan"><h2 id="scan" data-km="ស្កេនដោយកម្មវិធី VPN">Scan with your VPN app</h2>
@@ -150,6 +151,7 @@ const $=id=>document.getElementById(id);
 let km=false, profile=null, busy=false;
 try{km=localStorage.getItem("pn-lang")==="km"}catch{}
 const t=(en,kh)=>km?kh:en;
+${offerClient}
 // Remember the price card for this tab through Telegram. Checkout still needs a click.
 const options=${JSON.stringify(PLANS)};
 const requested=new URLSearchParams(location.search).get("plan");
@@ -169,7 +171,9 @@ function money(v){return "$"+(v/100).toFixed(2)}
 function element(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(cls)e.className=cls;return e}
 async function api(path,method="GET",data){const r=await fetch("/api/portal"+path,{method,headers:method==="GET"?{}:{"Content-Type":"application/json"},...(data===undefined?{}:{body:JSON.stringify(data)}),credentials:"same-origin",cache:"no-store"});const d=await r.json();if(!r.ok)throw Object.assign(Error(d.error||"Request failed"),{status:r.status});return d}
 async function checkout(planId){
-  const result=await api("/orders","POST",{planId});
+  if(deal&&!applies(planId))throw Object.assign(Error(t("This code is for a different plan. Remove it to pay full price.","កូដនេះសម្រាប់គម្រោងផ្សេង។ សូមដកវាចេញដើម្បីទូទាត់តម្លៃពេញ។")),{status:400});
+  if(!deal&&$("dealCode").value.trim()&&!$("dealBox").hidden)throw Object.assign(Error(t("Apply your code or clear it first.","សូមប្រើកូដ ឬសម្អាតវាជាមុន។")),{status:400});
+  const result=await api("/orders","POST",{planId,...(applies(planId)?{coupon:deal.code}:{})});
   if(!/^txn_[a-zA-Z0-9_-]{1,120}$/.test(result.transaction_id) ||
     result.payment_url!=="https://khpay.site/pay/"+result.transaction_id)throw Error("Invalid checkout destination");
   location.assign(result.payment_url);
@@ -214,7 +218,7 @@ function clearPrivate(){
   $("task").replaceChildren();
 }
 function signedOut(){
-  clearAlerts();
+  clearAlerts();clearDeals();
   $("happPlayer").close();
   clearPrivate();profile=null;
   document.body.classList.add("guest");
@@ -276,6 +280,7 @@ function planName(plan){
   return km?({"14d":"១៤ ថ្ងៃ","1m":"១ ខែ","3m":"៣ ខែ"}[plan.id]||plan.label):plan.label;
 }
 function billing(p){
+  showBenefits(p);
 
   $("plansTitle").textContent=p.vless?t("Renew or upgrade","បន្ត ឬដំឡើងគម្រោង"):t("Choose a plan","ជ្រើសរើសគម្រោង");
   $("payment").textContent=!p.paymentsEnabled?t("Online payments are currently unavailable.","ការទូទាត់តាមអ៊ីនធឺណិតមិនទាន់អាចប្រើបានទេ។"):
@@ -290,11 +295,14 @@ function billing(p){
       card.classList.add("chosen");
       title.append(element("span",t("Selected","បានជ្រើស"),"pill good"));
     }else if(best)title.append(element("span",t("Best value","ចំណេញបំផុត"),"pill"));
-    card.append(title,element("div",money(plan.cents),"price"),element("small",plan.days+t(" days · Unlimited data"," ថ្ងៃ · ទិន្នន័យគ្មានកំណត់")),
+    const discounted=applies(plan.id),total=plan.cents-(discounted?deal.cents:0);
+    card.append(title,element("div",money(total),"price"));
+    if(discounted){const label=element("div",undefined,"was");label.append(element("del",money(plan.cents)),deal.code);card.append(label)}
+    card.append(element("small",plan.days+t(" days · Unlimited data"," ថ្ងៃ · ទិន្នន័យគ្មានកំណត់")),
       element("p",(p.paidIpLimit??3)+t(" public IPs at a time"," IP សាធារណៈក្នុងពេលតែមួយ")));
     if(p.paymentsEnabled){
       const buy=button(t("Pay with KHPAY","ទូទាត់តាម KHPAY"),()=>checkout(plan.id),best?"":"soft");
-      buy.setAttribute("aria-label",buy.textContent+" "+money(plan.cents));
+      buy.setAttribute("aria-label",buy.textContent+" "+money(total));
       card.append(buy);
     }
     $("plans").append(card);
@@ -425,7 +433,7 @@ function render(p){
 }
 async function refresh(){render(await api("/me"))}
 $("refresh").onclick=()=>run($("refresh"),refresh);
-$("logout").onclick=()=>run($("logout"),async()=>{await api("/logout","POST",{});signedOut();location.replace("/")});
+$("logout").onclick=()=>run($("logout"),async()=>{await api("/logout","POST",{});forgetInvite();signedOut();location.replace("/")});
 const player=$("happPlayer"),video=$("happVideo");
 $("watchHapp").onclick=()=>{
   if(!profile)return;
