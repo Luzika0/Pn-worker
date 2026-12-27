@@ -17,4 +17,16 @@ jobs:
       - run: node --test scripts/subscriptions-sqlite.mjs
       - run: node --experimental-transform-types scripts/gateway-sqlite.mjs
       - run: npm run build
-
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: node --test node/test.mjs
+      - run: bash -n node/install.sh && bash -n node/update.sh
+      - run: bash scripts/check-node.sh
