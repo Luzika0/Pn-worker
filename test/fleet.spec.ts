@@ -1,4 +1,5 @@
-import {env} from "cloudflare:workers";
+import {env,exports} from "cloudflare:workers";
+import {notify} from "../src/portal/notifications";
 import {it,expect,beforeAll,beforeEach,afterEach,vi} from "vite-plus/test";
 import {defaults,GB,mac,nodeKey,release,snapshot,unavailable,time,type RelayNode,type Snapshot} from "../src/fleet/model";
 import {manage,newNode,nodeEndpoint,overview} from "../src/fleet/control";
@@ -199,4 +200,35 @@ it("tracks pressure and capacity with no provisioning by default",async()=>{
   vi.stubGlobal("fetch",async()=>new Response(null,{status:500}));
   await monitor(db,config);await monitor(db,config);
   expect(await db.prepare("SELECT count(*) AS n FROM pn_events WHERE kind='availability'").first("n")).toBe(1)
+});
+
+it("batches simultaneous requests via a real AccountShard and keeps IP limits on handoff",async()=>{
+  const shard=exports.AccountShard.getByName("fixture");
+  const ids=Array.from({length:65},()=>crypto.randomUUID());
+  const results=await Promise.all(ids.map(id=>shard.reserve(uuid,"8.8.8.8",id)));
+  expect(results.filter(Boolean)).toHaveLength(65);
+  expect(await shard.reserve(uuid,"8.8.4.4","second")).toBeNull();
+  await Promise.all(ids.map(id=>shard.settle(uuid,{id,route:"udp",up:100,down:100})));
+  expect(await db.prepare("SELECT * FROM vpn_meter").first()).toMatchObject({used:13000,ip:""});
+  expect(await shard.reserve(uuid,"8.8.4.4","second")).toBeTruthy()
+});
+it("only sends fleet alerts to a paired admin and deduplicates retries",async()=>{
+  await db.prepare("INSERT INTO telegram_links VALUES('admin','321',?),('42','123',?)").bind(now-60,now-60).run();
+  await db.prepare("INSERT INTO pn_events VALUES ('a','pool','capacity',?,'Check capacity')").bind(now).run();
+  const bot={...config,TELEGRAM_BOT_USERNAME:"fixture_bot",TELEGRAM_BOT_TOKEN:"100:"+"x".repeat(32),TELEGRAM_WEBHOOK_SECRET:"z".repeat(32)};
+  const send=vi.fn(async(_url:RequestInfo|URL,_init?:RequestInit)=>Response.json({ok:true}));
+  await notify(db,bot,now,send);
+  await notify(db,bot,now+300,send);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toMatchObject({chat_id:"321",text:expect.stringContaining("Check capacity")})
+});
+it("creates a single DNS-only record for an observed public address when explicitly enabled",async()=>{
+  const e={...config,FLEET_DNS_TOKEN:"fixture",FLEET_DNS_ZONE:"0".repeat(32),FLEET_DNS_SUFFIX:"nodes.example.org"};
+  const {id,token}=await newNode(db,{...fields,auto_dns:true},e);
+  const r=request("/join",{token});r.headers.set("CF-Connecting-IP","8.8.4.4");
+  const send=vi.fn(async(_url:RequestInfo|URL,_init?:RequestInit)=>Response.json({success:true}));
+  vi.stubGlobal("fetch",send);
+  await nodeEndpoint(db,e,id,"join",r,JSON.stringify({token}));
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toMatchObject({type:"A",name:id+".nodes.example.org",content:"8.8.4.4",proxied:false})
 });

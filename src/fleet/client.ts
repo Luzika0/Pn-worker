@@ -95,7 +95,7 @@ function confirmAction(title,hint,input){
 function editor(node,policy=false){
   dialog(policy?"Routing settings":node?"Edit "+node.name:"Add a VPS");
   const form=el("form",null,"stack"),fields=el("div",null,"fields");
-  const obj=policy?data.policy:node||{region:"SIN",weight:10,billing_day:1,max_sessions:512};
+  const obj=policy?data.policy:node?{...node,allowance:node.allowance/1e9}:{region:"SIN",weight:10,billing_day:1,max_sessions:512};
   let section=fields;
   const inputs={};
   function field(key,title,min,max,scale=1){
@@ -151,7 +151,7 @@ function editor(node,policy=false){
       dns.disabled=!data.dns;dns.onchange=()=>{host.disabled=dns.checked;host.required=!dns.checked}
     }
     field("cost","Monthly cost (USD)",0,10000,100);
-    field("allowance","Outbound transfer (GB)",1,1000000,1e9);
+    field("allowance","Outbound transfer (GB)",1,1000000);
     field("mbps","Network speed (Mbps)",1,100000);
     field("billing_day","Reset day (UTC)",1,31).disabled=!!node?.joined;
     field("weight","Routing weight",1,100);

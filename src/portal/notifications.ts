@@ -139,14 +139,14 @@ const candidates=(sales:"portal_net_sales"|"business_sales",monthly:boolean,flee
      WHERE s.enabled=1 AND c.deleted_at IS NULL AND c.blocked=0 AND c.expires_at>?1 AND c.expires_at<=?1+86400
      GROUP BY c.owner
    ${monthly?resellerAlerts:""}
-   ${fleet?`UNION ALL SELECT 'admin','fleet:'||event,at,'Infrastructure · '||message,'/admin/infrastructure'
-     FROM pn_events WHERE kind!='sample' AND at BETWEEN ?1-86400 AND ?1`:""}
    UNION ALL SELECT 'admin','traffic:'||period||':'||kind,raised,
        'Estimated container usage · '||CASE kind WHEN 'spike' THEN 'hourly spike' WHEN 'budget' THEN 'budget reached' ELSE 'budget warning' END||
        '. Check Network usage in Settings.','/admin'
      FROM vpn_traffic_alerts WHERE raised BETWEEN ?1-86400 AND ?1
  ), events AS (
    SELECT * FROM activity UNION ALL SELECT * FROM decisions UNION ALL SELECT * FROM reminders
+   ${fleet?`UNION ALL SELECT 'admin','fleet:'||event,at,'Infrastructure · '||message,'/admin/infrastructure'
+     FROM pn_events WHERE kind!='sample' AND at BETWEEN ?1-86400 AND ?1`:""}
  )
  SELECT e.owner,e.event,message,path,l.chat FROM events e
  JOIN telegram_links l ON l.owner=e.owner AND e.at>=l.linked_at
