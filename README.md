@@ -39,6 +39,10 @@ The checks exercise English and Khmer layouts, portrait and landscape rotation, 
 - Manual accounts and Telegram subscriptions share the Worker’s D1 ledger. Manual accounts support a UUID, active public IP limit, first-use validity, quota, suspension and deletion. Telegram subscriptions retain their own plan and payment rules. Previously linked external accounts are not imported automatically.
 - KHPAY hosted ABA QR checkout with fixed USD prices, signed webhooks, independent payment checks and automatic D1 activation. The administrator can check KHPAY connectivity before enabling payments.
 
+## Business dashboard and Telegram alerts
+
+Open **Admin → Business** for verified sales, monthly expenses, estimated profit and reseller traffic. Members and resellers can opt in to Telegram receipts and expiry reminders in their customer portal. See [D1 upgrade and Telegram setup](docs/business.md) before deploying.
+
 ## Gateway diagnostics
 
 For the managed gateway use VLESS v0 over TLS WebSocket at `/ws`, with ordinary TCP, native VLESS UDP or single-session XUDP. Keep general Mux disabled. [Xray](https://github.com/XTLS/Xray-core/blob/main/proxy/vless/outbound/outbound.go) can use XUDP automatically on call ports even when a DNS request on port 53 uses native UDP. Standard domain, IPv4 and IPv6 destinations are supported. Public IPv6 still requires upstream IPv6 connectivity. The Worker checks both transports before reserving a slot, resolves names to validated addresses and uses AAAA only if A is empty. Private, local, reserved, ambiguous and port 25 destinations remain blocked.

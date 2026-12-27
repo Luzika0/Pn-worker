@@ -21,7 +21,7 @@ try{
     directory.members[99].name+="A".repeat(64);
     directory.members.push({name:"Applicant",owner:"240",enabled:null,request_id:"request-1",requested_at:1798086600});
     directory.members.push({name:"Another member",owner:"241",enabled:null,request_id:"request-2",requested_at:1798086700});
-    const data={...directory,enabled:1,purchased:11,allocated:3,checkout:true,orders:[],customers:[{name:"Sok Dara",handle:"11111111-1111-4111-8111-111111111111",blocked:0,ip_limit:3,quota_bytes:5000000000,used:0,live:2,revision:1}]};
+    const data={...directory,usage:{month:"2026-12",bytes:2.9e9},enabled:1,purchased:11,allocated:3,checkout:true,orders:[],customers:[{name:"Sok Dara",handle:"11111111-1111-4111-8111-111111111111",blocked:0,ip_limit:3,quota_bytes:5000000000,used:0,live:2,revision:1}]};
     await p.route("**/*",async route=>{
       const r=route.request(),path=new URL(r.url()).pathname;
       if(r.url()===checkout)return route.fulfill({contentType:"text/html",body:"Mock QR checkout"});
@@ -86,6 +86,7 @@ try{
     await p.goto("https://test.invalid/reseller");
     await p.locator("#remaining").waitFor();await fits();
     assert.equal(await p.locator("#remaining").textContent(),"8");
+    assert.match(await p.innerText("#monthlyData"),/2.90 GB in 2026-12/);
     await p.evaluate(()=>document.fonts.ready);
     const pay=p.getByRole("button",{name:"Pay with QR code",exact:true});
     const inputBox=await p.locator("#quantity").boundingBox(),payBox=await pay.boundingBox();

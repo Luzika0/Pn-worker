@@ -1,3 +1,5 @@
+import {businessClient,businessPanel,businessStyle} from "./business-ui";
+import {alertsClient,alertsStyle} from "./alerts-ui";
 import {brandIcon,favicon} from "./brand";
 import manrope from "./fonts/manrope.woff2?inline";
 import khmer from "./fonts/khmer.woff2?inline";
@@ -34,7 +36,7 @@ export function adminPage(){
 <style nonce="${nonce}">
 @font-face{font-family:Manrope;src:url("${manrope}") format("woff2");font-weight:200 800;font-display:swap}
 @font-face{font-family:Khmer;src:url("${khmer}") format("woff2");font-display:swap}
-${adminStyles}
+${adminStyles}${businessStyle}${alertsStyle}
 </style></head><body>
 <div id="notice" role="status" hidden></div>
 <main id="login" hidden><section class="card">${brand}
@@ -52,6 +54,7 @@ ${adminStyles}
 <button aria-controls="requestsView" aria-pressed="false">${icon("inbox")}<span>IP requests</span><b id="badge" hidden></b></button>
 <a href="/admin/resellers" class="sellerEntry">${icon("shop")}<span>Resellers</span><b id="sellerBadge" hidden></b></a>
 <button aria-controls="trialsView" aria-pressed="false">${icon("gift")}<span>Free trial</span></button>
+<button aria-controls="businessView" aria-pressed="false">${icon("pulse")}<span>Business</span></button>
 <button aria-controls="settingsView" aria-pressed="false">${icon("tune")}<span>Settings</span></button>
 </nav>
 <div class="who"><span class="avatar">A</span><div><strong>Administrator</strong><small>PN-CAM VPN</small></div></div>
@@ -130,6 +133,7 @@ ${list("requests",["Telegram member","Request","Public IPs","Requested","Status"
   </section>
 </div>
 </section>
+${businessPanel}
 <section id="settingsView" hidden>
 <section id="traffic" class="card formCard" aria-labelledby="trafficTitle">
 <div class="actions"><h2 id="trafficTitle">Network usage</h2><button id="reloadTraffic">Refresh</button></div>
@@ -157,7 +161,7 @@ ${list("requests",["Telegram member","Request","Public IPs","Requested","Status"
 <p id="configName"></p><img id="code" alt="VLESS QR code"><textarea id="link" aria-label="Private VLESS link" rows="4" readonly></textarea>
 <div class="actions"><button id="copyConfig" class="primary">Copy VLESS link</button><button id="copyUuid">Copy UUID</button></div>
 <p>Keep this link private. Suspended accounts cannot connect.</p><p id="configError" role="status"></p></dialog>
-<script nonce="${nonce}">${adminScript}</script></body></html>`,{headers:{
+<script nonce="${nonce}">${adminScript}\n${alertsClient}\n${businessClient}</script></body></html>`,{headers:{
     "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
     "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
     "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; img-src data:; font-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"

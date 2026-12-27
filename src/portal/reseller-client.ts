@@ -210,6 +210,8 @@ async function refresh(){
  const left=data.purchased-data.allocated;
  $("remaining").textContent=left;$("progress").max=data.purchased||1;$("progress").value=data.allocated;
  $("usage").textContent=data.allocated+" allocated out of "+data.purchased+" purchased and bonus slots";
+ $("monthlyData").hidden=!data.usage;
+ $("monthlyData").textContent=data.usage?"Customer traffic · "+(data.usage.bytes/1e9).toFixed(2)+" GB in "+data.usage.month+" (settled since tracking began)":"";
  $("new").disabled=!data.enabled||left<1;
  $("unit").textContent=usd(data.price.cents)+" per IP · 1 bonus for every 10 in this order";
  $("pay").disabled=!data.checkout;

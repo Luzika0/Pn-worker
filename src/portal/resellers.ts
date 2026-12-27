@@ -1,3 +1,4 @@
+import {resellerUsage} from "./business";
 import qr from "qrcode-generator";
 import {HttpError,settings} from "./accounts";
 import {UUID,vlessLink} from "./plans";
@@ -122,16 +123,16 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
   const balance=await db.prepare("SELECT * FROM reseller_balance WHERE owner=?").bind(owner).first<Balance>();
   if(!balance||(!admin&&!balance.enabled))throw new HttpError(403,"Reseller access is disabled");
   if(!path&&method==="GET"){
-    const [customers,orders,pricing]=await Promise.all([
+    const [customers,orders,pricing,usage]=await Promise.all([
       db.prepare(`SELECT c.handle,c.name,c.ip_limit,c.quota_bytes,c.expires_at,c.revision,c.blocked,
         coalesce(q.used,0) AS used,
         (SELECT count(DISTINCT ip) FROM vpn_leases WHERE uuid=c.uuid AND spent IS NULL AND deadline>unixepoch()) AS live
         FROM reseller_customers c LEFT JOIN vpn_meter q ON q.uuid=c.uuid AND q.epoch=1
         WHERE c.owner=? AND c.deleted_at IS NULL ORDER BY c.created_at DESC,c.uuid`).bind(owner).all(),
       db.prepare(`SELECT id,quantity,unit_cents,created_at,paid_at,expires_at,closed,transaction_id
-        FROM reseller_orders WHERE owner=? ORDER BY created_at DESC,id LIMIT 25`).bind(owner).all(),price(db)
+        FROM reseller_orders WHERE owner=? ORDER BY created_at DESC,id LIMIT 25`).bind(owner).all(),price(db),resellerUsage(db,owner)
     ]);
-    return {...balance,price:pricing,checkout:!admin&&!!key,customers:customers.results,orders:orders.results};
+    return {...balance,usage,price:pricing,checkout:!admin&&!!key,customers:customers.results,orders:orders.results};
   }
   if(!admin&&method==="POST"&&path.startsWith("/orders")){
     if(!key)throw new HttpError(503,"Purchases are currently disabled");

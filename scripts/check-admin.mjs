@@ -35,7 +35,8 @@ try{
     request_kind:i===4?"ips":null,requested_at:1798086600}));
   members.unshift({display_name:"New member",telegram_sub:"999",request_kind:null,trial_eligible:1,offer_revision:0});
   const live=accounts.flatMap((a,i)=>i%7<4?Array.from({length:i%4===1?2:1},(_,n)=>({uuid:a.uuid,ip:"192.0."+n+"."+(i+1)})):[]);
-  let guest=false;
+  let guest=false,costs=null;
+  const paired=new Set();
   let offer={revision:0,days:3,bytes:30e9,cooldownDays:7,headline:"",headlineKm:"",published:true};
   const profile={name:"Test",resellerProgram:{state:"eligible",cents:15},plans,orders:[],trial:{...offer,eligible:true,available:true},status:"No subscription"};
   await p.route("**/*",async r=>{
@@ -56,6 +57,16 @@ try{
     const path=url.pathname.slice("/api/portal/".length);
     if(path==="me"&&guest)return r.fulfill({status:401,json:{error:"Sign in first"}});
     if(req.method()!=="GET")calls.push([path,req.postDataJSON()]);
+    if(path==="admin/business"){
+      if(req.method()==="PUT"){costs=req.postDataJSON().cents;return r.fulfill({json:{ok:true}})}
+      return r.fulfill({json:{month:url.searchParams.get("month")||"2026-12",revenue:299,slots:150,plans:149,sales:2,costs,profit:costs===null?null:299-costs,
+        daily:[{day:"2026-12-25",plans:149,slots:150}],sellers:members.slice(0,17).map((m,i)=>({owner:m.telegram_sub,
+          name:i?m.display_name:"VeryLongName".repeat(7),enabled:1,allocated:8,purchased:11,cents:150,bytes:12e9}))}});
+    }
+    if(path==="admin/alerts"||path==="alerts"){
+      if(req.method()==="POST")req.postDataJSON().action==="enable"?paired.add(path):paired.delete(path);
+      return r.fulfill({json:{available:true,enabled:paired.has(path),bot:"test_bot"}});
+    }
     if(path==="admin/trial-offer"){
       if(req.method()==="PUT"){
         const {dataGb,...body}=req.postDataJSON();
@@ -159,6 +170,21 @@ try{
     if(process.env.SCREEN_DIR)await p.locator("#traffic").screenshot({path:process.env.SCREEN_DIR+"/traffic-"+width+".png"});
   }
   await p.click("#checkKhpay");await p.getByText(/Live checkout enabled/).waitFor();
+  await p.click('[aria-controls="businessView"]');
+  await p.waitForSelector("#bizSellers .bizSeller");
+  assert.equal(await p.innerText("#bizProfit"),"—");
+  await p.fill("#monthlyCost","4.00");await p.click("#costForm button");
+  await p.getByText("-$1.01",{exact:true}).waitFor();
+  assert.deepEqual(calls.at(-1),["admin/business",{month:"2026-12",cents:400}]);
+  await p.click("#bizNext");assert.match(await p.innerText("#bizRange"),/9–16/);
+  await p.fill("#bizSearch","VeryLongName");assert.equal(await p.locator(".bizSeller").count(),1);
+  assert.equal(await p.getAttribute("#openBot","href"),"https://t.me/test_bot?start=alerts");
+  for(const width of [320,375,768,950,1440]){
+    await p.setViewportSize({width,height:850});await fit("business "+width);
+    if(process.env.SCREEN_DIR)await p.screenshot({path:process.env.SCREEN_DIR+"/business-"+width+".png"});
+  }
+  await p.fill("#pairCode","1234567812345678");await p.click("#enableAlerts");await p.waitForSelector("#stopAlerts");
+  assert.ok(paired.has("admin/alerts"));
   await p.setViewportSize({width:375,height:812});
   guest=true;
   await p.goto(base+"/#plan");
@@ -185,6 +211,9 @@ try{
   await p.goto(base+"/portal");
   await p.getByText("New Year special",{exact:true}).last().waitFor();
   await p.getByText(/12.5 GB · 5 days · 1 public IP/).waitFor();
+  await p.waitForSelector("#pairBot");await p.fill("#pairCode","1234567812345678");await p.click("#enableAlerts");
+  await p.waitForSelector("#stopAlerts");await p.click("#stopAlerts");await p.waitForSelector("#pairBot");
+  assert.ok(!paired.has("alerts")&&paired.has("admin/alerts"));
   assert.equal(await p.locator("#openHapp").count(),0);
   assert.equal(mediaRequests,0);
   await p.click("#lang");

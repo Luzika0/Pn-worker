@@ -159,7 +159,7 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
 <section id="panel" hidden>
 <div id="back" hidden class="card line"><strong id="sellerName"></strong><button id="all">All resellers</button></div>
 <div class="grid"><div class="card hero"><small>IP CAPACITY</small><div><b id="remaining" class="big"></b> available</div>
-<progress id="progress" aria-label="Allocated IPs"></progress><p id="usage"></p><small>Reusable slots never expire.</small></div>
+<progress id="progress" aria-label="Allocated IPs"></progress><p id="usage"></p><p id="monthlyData" hidden></p><small>Reusable slots never expire.</small></div>
 <section id="topup" class="card"><h2>Buy IP slots</h2><p id="unit"></p>
 <form id="purchase">
 <label for="quantity">Quantity</label>

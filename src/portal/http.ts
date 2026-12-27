@@ -1,3 +1,5 @@
+import {businessReport,setCosts} from "./business";
+import {notify,preferences,receiveTelegram,type NotificationEnv} from "./notifications";
 import {checkTraffic, trafficReport, type TrafficOptions} from "../network/traffic";
 import {sellerProfile, pendingApplications, applyForReseller, directory, resellerRoute} from "./resellers";
 import {resellerPage} from "./reseller-page";
@@ -17,7 +19,7 @@ import { customerPage } from "./ui";
 import { hybridGatewayReady } from "../vless/hybrid";
 import { PAID_IP_LIMIT, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
-export interface PortalEnv extends ProvisionEnv, CheckoutEnv, TrafficOptions {
+export interface PortalEnv extends ProvisionEnv, CheckoutEnv, TrafficOptions, NotificationEnv {
   GATEWAY_MODE?:string;
   VPN_CUSTOM_DOMAINS?:string;
   PORTAL_DB?:D1Database;
@@ -97,6 +99,7 @@ export async function reconcilePortal(env:PortalEnv):Promise<void>{
   else await reconcileManaged(db,env,t);
   await reconcilePayments(db,env);
   if(liveReady(env))await checkTraffic(db,env,t).catch(()=>console.warn("[VPN Egress] monitor_unavailable"));
+  await notify(db,env,t).catch(()=>console.warn("[Telegram alerts] monitor_unavailable"));
 }
 async function profile(db:D1Database,env:PortalEnv,s:Session){
   const member=await db.prepare("SELECT * FROM portal_members WHERE telegram_sub=?").bind(s.subject).first<Member>();
@@ -203,6 +206,9 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     if(!db)throw new HttpError(503,"Portal database is not configured");
     const base=origin(env);
     if(url.origin!==base)throw new HttpError(403,"Use the configured portal domain");
+    if(path==="/api/portal/telegram/webhook"&&method==="POST"){
+      return json(await receiveTelegram(db,env,request.headers.get("X-Telegram-Bot-Api-Secret-Token"),()=>readBody(request)));
+    }
     if(path===webhookPath && method==="POST"){
       await webhook(db,env,request.headers,await rawBody(request));
       return json({ok:true});
@@ -249,6 +255,16 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       const token=cookieValue(request,cookie);
       if(/^[a-f0-9]{64}$/.test(token))await db.prepare("DELETE FROM portal_sessions WHERE token_hash=?").bind(await sha256(token)).run();
       return json({ok:true},200,{"Set-Cookie":secureCookie(cookie,"",0)});
+    }
+    if(path==="/api/portal/alerts"||path==="/api/portal/admin/alerts"){
+      const actor=requireRole(s,adminPath?"admin":"user");
+      const owner=adminPath?"admin":actor.subject;
+      if(method==="GET")return json(await preferences(db,env,owner));
+      if(method==="POST"){
+        await rate(db,"alerts:"+owner,10,600);
+        return json(await preferences(db,env,owner,await readBody(request)));
+      }
+      throw new HttpError(405,"Method not allowed");
     }
     const sellers=path.match(/^\/api\/portal\/admin\/resellers(?:\/(\d{1,32})(\/.*)?)?$/);
     const seller=path.match(/^\/api\/portal\/reseller(\/.*)?$/);
@@ -315,6 +331,11 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     if(adminPath){
       requireRole(s,"admin");
+      if(path==="/api/portal/admin/business"){
+        if(method==="GET")return json(await businessReport(db,url.searchParams.get("month")));
+        if(method==="PUT")return json(await setCosts(db,await readBody(request)));
+        throw new HttpError(405,"Method not allowed");
+      }
       if(path==="/api/portal/admin/traffic"&&method==="GET")return json(await trafficReport(db,env));
       if(path==="/api/portal/admin/trial-offer"){
         if(method==="GET")return json(await getOffer(db));
@@ -390,6 +411,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       return json({error:"Apply upgrade-reseller-requests.sql to the portal database."},503);
     if(e instanceof Error&&/no such table: (?:main\.)?(portal_resellers|reseller_)/i.test(e.message))
       return json({error:"The reseller upgrade is not installed."},503);
+    if(e instanceof Error&&/no such table: (?:main\.)?(business_|telegram_)/i.test(e.message))
+      return json({error:"Apply upgrade-business.sql to the portal database."},503);
     if(loginStage&&!(e instanceof HttpError))console.error("[Telegram Login]",loginStage);
     if(e instanceof HttpError)return json({error:e.message},e.status);
     if(e instanceof Error&&/no such table: (?:main\.)?portal_trial_/i.test(e.message))

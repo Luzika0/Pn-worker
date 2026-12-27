@@ -1,3 +1,4 @@
+import {alertsCard,alertsClient,alertsStyle} from "./alerts-ui";
 import { defaultOffer, type TrialOffer } from "./trial-offer";
 import { brandIcon, favicon } from "./brand";
 import { PLANS } from "./plans";
@@ -103,7 +104,7 @@ export function customerPage(offer:TrialOffer|null=defaultOffer){
   const nonce=randomHex(24);
   const html=`<!doctype html><html lang="en"><head><meta charset="utf-8">${favicon}
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}${horizonStyles}${signInStyles}</style></head><body class="guest">
+<title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}${alertsStyle}${horizonStyles}${signInStyles}</style></head><body class="guest">
 <header><nav><a href="/" class="brand">${brandIcon}PN-CAM</a>
 <button id="lang"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg><span>ភាសាខ្មែរ</span></button><a id="viewPlans" href="/#plan" data-km="មើលគម្រោង">View plans</a><button hidden id="logout" data-km="ចាកចេញ">Sign out</button></nav></header>
 <main><div hidden id="notice" role="status"></div><p id="loading" data-km="កំពុងផ្ទុក…">Loading your account…</p>
@@ -125,6 +126,7 @@ ${signInPanel(offer)}
 <a id="getHapp" href="https://apps.apple.com/app/id6504287215" target="_blank" rel="noopener noreferrer" data-km="ទាញយក Happ ពី App Store">Get Happ on the App Store</a>
 </section>
 <h2 id="plansTitle"></h2><p id="payment"></p><div id="plans"></div>
+${alertsCard(false)}
 <section class="card"><h2 data-km="ការទូទាត់ថ្មីៗ">Recent payments</h2><div id="orders"></div></section></section>
 </main><dialog id="qr" aria-labelledby="scan"><h2 id="scan" data-km="ស្កេនដោយកម្មវិធី VPN">Scan with your VPN app</h2>
 <img id="code" alt="VLESS QR"><p data-km="រក្សាកូដនេះជាសម្ងាត់។ អ្នកដែលមានកូដនេះអាចប្រើ VPN របស់អ្នក។">Keep this code private. Anyone who scans it can use your VPN.</p>
@@ -136,7 +138,7 @@ ${signInPanel(offer)}
 <p id="videoError" hidden><span data-km="មិនអាចចាក់វីដេអូបានទេ។">Video unavailable.</span>
 <a href="/tutorial/pn-cam-happ-v1.mp4" download data-km="ទាញយកវីដេអូ">Download the video</a></p>
 </dialog>
-<script nonce="${nonce}">${script}\n${horizonScript}</script></body></html>`;
+<script nonce="${nonce}">${script}\n${alertsClient}\n${horizonScript}</script></body></html>`;
   return new Response(html,{headers:{
     "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
     "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; img-src data:; media-src 'self'; font-src data:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
@@ -212,6 +214,7 @@ function clearPrivate(){
   $("task").replaceChildren();
 }
 function signedOut(){
+  clearAlerts();
   $("happPlayer").close();
   clearPrivate();profile=null;
   document.body.classList.add("guest");
@@ -350,6 +353,7 @@ function renderSeller(p){
 function render(p){
   clearPrivate();profile=p;
   renderSeller(p);
+  void loadAlerts();
   document.body.classList.remove("guest");
   $("signin").hidden=true;$("member").hidden=$("logout").hidden=false;
   $("greeting").textContent=t("Hello, ","សួស្តី ")+p.name;

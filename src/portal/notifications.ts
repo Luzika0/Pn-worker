@@ -1,0 +1,163 @@
+import { HttpError } from "./accounts";
+import { randomHex, sha256, sameSecret } from "./crypto";
+
+export interface NotificationEnv {
+  TELEGRAM_BOT_TOKEN?:string;
+  TELEGRAM_BOT_USERNAME?:string;
+  TELEGRAM_WEBHOOK_SECRET?:string;
+  PORTAL_ORIGIN?:string;
+}
+function bot(env:NotificationEnv){
+  const name=env.TELEGRAM_BOT_USERNAME?.trim().replace(/^@/,"");
+  const token=env.TELEGRAM_BOT_TOKEN?.trim(), secret=env.TELEGRAM_WEBHOOK_SECRET?.trim();
+  if(!name||!/^[a-z0-9_]{2,29}bot$/i.test(name)||!token||!/^\d+:[\w-]{20,}$/.test(token)
+    ||!secret||!/^[\w-]{32,256}$/.test(secret))return null;
+  return {token,secret,name};
+}
+
+// Telegram can reply to /start directly from the webhook response. A code
+// proves control of this private chat independently of the OIDC subject.
+export async function receiveTelegram(db:D1Database,env:NotificationEnv,header:string|null,read:()=>Promise<Record<string,unknown>>){
+  const cfg=bot(env);
+  if(!cfg||!header||header.length>256||!await sameSecret(header,cfg.secret))throw new HttpError(403,"Invalid webhook");
+  const m=(await read()).message as {date?:number;chat?:{type:string;id:number};from?:{id:number;is_bot:boolean};text?:string}|undefined;
+  const chat=m?.chat;
+  if(!m||chat?.type!=="private"||m.from?.is_bot||m.from?.id!==chat.id||!Number.isSafeInteger(chat.id)||chat.id<=0)return {ok:true};
+  const id=String(chat.id);
+  const reply=(text:string)=>({method:"sendMessage",chat_id:id,text,protect_content:true});
+  if(m.text==="/stop"){
+    await db.batch([db.prepare("DELETE FROM telegram_links WHERE chat=?").bind(id),
+      db.prepare("DELETE FROM telegram_pairing WHERE chat=?").bind(id)]);
+    return reply("PN-CAM alerts stopped for this chat.");
+  }
+  if(m.text!=="/start alerts"&&m.text!=="/start")return {ok:true};
+  if(typeof m.date!=="number"||Math.abs(Date.now()/1000-m.date)>300)return {ok:true};
+  const code=randomHex(8);
+  await db.prepare(`INSERT INTO telegram_pairing(chat,code_hash,expires) VALUES(?,?,unixepoch()+600)
+    ON CONFLICT(chat) DO UPDATE SET code_hash=excluded.code_hash,expires=excluded.expires`)
+    .bind(id,await sha256(code)).run();
+  return reply("PN-CAM · Enter this code only in your signed-in PN-CAM dashboard within 10 minutes. Never share it.\n\n"+code+"\n\nSend /stop to unsubscribe.");
+}
+
+export async function preferences(db:D1Database,env:NotificationEnv,owner:string,body?:Record<string,unknown>){
+  const cfg=bot(env);
+  if(body?.action==="disable"){
+    await db.prepare("DELETE FROM telegram_links WHERE owner=?").bind(owner).run();
+    return {available:!!cfg,enabled:false,bot:cfg?.name};
+  }
+  if(body){
+    if(!cfg)throw new HttpError(503,"Telegram alerts are not configured.");
+    const code=typeof body.code==="string"?body.code.trim().toLowerCase():"";
+    if(body.action!=="enable"||!/^[a-f0-9]{16}$/.test(code))throw new HttpError(400,"Enter the 16-character code from Telegram.");
+    const hash=await sha256(code);
+    const [saved]=await db.batch([
+      db.prepare(`INSERT INTO telegram_links(owner,chat,linked_at)
+        SELECT ?,chat,unixepoch() FROM telegram_pairing WHERE code_hash=? AND expires>unixepoch()
+        ON CONFLICT DO NOTHING RETURNING owner`).bind(owner,hash),
+      db.prepare("DELETE FROM telegram_pairing WHERE code_hash=?").bind(hash)
+    ]);
+    if(!saved.results.length)throw new HttpError(409,"Code expired, already used or chat already linked.");
+    return {available:true,enabled:true,bot:cfg.name};
+  }
+  const enabled=!!await db.prepare("SELECT 1 FROM telegram_links WHERE owner=?").bind(owner).first();
+  return {available:!!cfg,enabled,bot:cfg?.name};
+}
+
+// Recompute eligibility on each tick, including retries. A renewal, suspension
+// or resolved request removes the old candidate without a cancellation job.
+const candidates=`
+ WITH activity(owner,event,at,message,path) AS MATERIALIZED (
+   SELECT owner,'receipt:'||kind||':'||id,paid_at,
+     CASE kind WHEN 'plan' THEN 'VPN payment verified · '||item ELSE slots||' IP slots credited' END
+       ||printf(' · $%.2f',cents/100.0),
+     CASE kind WHEN 'plan' THEN '/portal' ELSE '/reseller' END
+     FROM business_sales WHERE paid_at BETWEEN ?1-86400 AND ?1
+   UNION ALL SELECT 'admin','sale:'||kind||':'||id,paid_at,
+     CASE kind WHEN 'plan' THEN 'VPN subscription' ELSE 'Reseller IP purchase' END
+       ||printf(' · $%.2f verified',cents/100.0),'/admin'
+     FROM business_sales WHERE paid_at BETWEEN ?1-86400 AND ?1
+   UNION ALL SELECT 'admin','signup:'||telegram_sub,created_at,'A new Telegram member joined.','/admin'
+     FROM portal_members WHERE created_at BETWEEN ?1-86400 AND ?1
+   UNION ALL SELECT 'admin','request:'||request_id,requested_at,'New reseller application.','/admin/resellers?view=requests'
+     FROM reseller_applications WHERE declined_at IS NULL AND requested_at BETWEEN ?1-86400 AND ?1
+ ), decisions(owner,event,at,message,path) AS MATERIALIZED (
+   SELECT 'admin','ips:'||telegram_sub||':'||requested_at,requested_at,'A member requested more public IPs.','/admin'
+     FROM portal_member_controls WHERE request_kind='ips' AND declined=0 AND requested_at BETWEEN ?1-86400 AND ?1
+   UNION ALL SELECT owner,'decline:'||request_id,declined_at,'Your reseller request was declined.','/portal'
+     FROM reseller_applications WHERE declined_at BETWEEN ?1-86400 AND ?1
+   UNION ALL SELECT owner,'approved:'||created_at,created_at,'Your reseller dashboard is ready.','/reseller'
+     FROM portal_resellers WHERE enabled=1 AND created_at BETWEEN ?1-86400 AND ?1
+   UNION ALL SELECT t.telegram_sub,'trial:'||t.epoch,t.started_at,'Your free trial is active.','/portal'
+     FROM portal_trial_terms t JOIN portal_managed p USING(telegram_sub)
+     WHERE t.epoch>0 AND t.started_at BETWEEN ?1-86400 AND ?1 AND p.blocked=0 AND p.plan_id='trial'
+       AND t.epoch=p.quota_epoch AND p.expires_at>?1
+ ), reminders(owner,event,at,message,path) AS MATERIALIZED (
+   SELECT telegram_sub,'expiry:'||expires_at||CASE WHEN expires_at<=?1 THEN ':end'
+       WHEN expires_at<=?1+86400 THEN ':1d' ELSE ':3d' END,?1,
+     CASE WHEN plan_id='trial' THEN 'Your free trial' ELSE 'Your VPN plan' END ||
+       CASE WHEN expires_at<=?1 THEN ' expired on ' ELSE ' expires on ' END ||
+       strftime('%d/%m/%Y at %H:%M',expires_at,'unixepoch','+7 hours')||' (Cambodia). Review your plan.','/portal'
+     FROM portal_managed WHERE blocked=0 AND expires_at BETWEEN ?1-86400 AND ?1+259200
+       AND (plan_id<>'trial' OR expires_at<=?1+86400)
+   UNION ALL SELECT c.owner,'seller-expiry:'||date(?1,'unixepoch','+7 hours'),?1,
+       count(*)||' customer account(s) expire within 24 hours. Review their expiry dates.','/reseller'
+     FROM reseller_customers c JOIN portal_resellers s ON c.owner=s.owner
+     WHERE s.enabled=1 AND c.deleted_at IS NULL AND c.blocked=0 AND c.expires_at>?1 AND c.expires_at<=?1+86400
+     GROUP BY c.owner
+   UNION ALL SELECT 'admin','traffic:'||period||':'||kind,raised,
+       'Estimated container usage · '||CASE kind WHEN 'spike' THEN 'hourly spike' WHEN 'budget' THEN 'budget reached' ELSE 'budget warning' END||
+       '. Check Network usage in Settings.','/admin'
+     FROM vpn_traffic_alerts WHERE raised BETWEEN ?1-86400 AND ?1
+ ), events AS (
+   SELECT * FROM activity UNION ALL SELECT * FROM decisions UNION ALL SELECT * FROM reminders
+ )
+ SELECT e.owner,e.event,message,path,l.chat FROM events e
+ JOIN telegram_links l ON l.owner=e.owner AND e.at>=l.linked_at
+ LEFT JOIN telegram_delivery d ON d.owner=e.owner AND d.event=e.event
+ WHERE d.sent_at IS NULL AND coalesce(d.attempts,0)<5 AND coalesce(d.retry_at,0)<=?1
+ ORDER BY row_number() OVER (PARTITION BY l.chat ORDER BY e.at,e.event),e.at,e.event,e.owner LIMIT 20`;
+
+type Candidate={owner:string;event:string;message:string;path:string;chat:string};
+export async function notify(db:D1Database,env:NotificationEnv,now:number,request:typeof fetch=(input,init)=>fetch(input,init)){
+  const cfg=bot(env);
+  if(!cfg||!env.PORTAL_ORIGIN)return;
+  const origin=new URL(env.PORTAL_ORIGIN);
+  if(origin.protocol!=="https:"||origin.username||origin.password)return;
+  await db.prepare("DELETE FROM telegram_pairing WHERE expires<=?").bind(now).run();
+  if(now%86400<3600)await db.prepare("DELETE FROM telegram_delivery WHERE created_at<?").bind(now-14*86400).run();
+  if(!await db.prepare("SELECT 1 FROM telegram_links LIMIT 1").first())return;
+  const {results}=await db.prepare(candidates).bind(now).all<Candidate>();
+  for(const [chat,events] of Map.groupBy(results,row=>row.chat)){
+    // Claim one digest atomically so overlapping scheduled runs cannot send
+    // the same event twice. Recheck consent at claim time.
+    const claims=await db.batch<{attempts:number}>(events.map(row=>db.prepare(`INSERT INTO telegram_delivery(owner,event,attempts,retry_at,created_at)
+      SELECT ?1,?2,1,?3+600,?3 FROM telegram_links WHERE owner=?1 AND chat=?4
+      ON CONFLICT(owner,event) DO UPDATE SET attempts=attempts+1,retry_at=excluded.retry_at
+        WHERE sent_at IS NULL AND retry_at<=?3 AND attempts<5 RETURNING attempts`)
+      .bind(row.owner,row.event,now,chat)));
+    const digest=events.map((row,i)=>({...row,attempt:claims[i].results[0]?.attempts})).filter(row=>row.attempt);
+    if(!digest.length)continue;
+    const lines=Array.from(Map.groupBy(digest,row=>row.message),([message,rows])=>
+      rows.length>1?rows.length+" × "+message:message);
+    const links=[...new Set(digest.map(row=>origin.origin+row.path))];
+    const text="PN-CAM · "+lines.join("\n")+"\n"+links.join("\n");
+    let success=false,delay=0,blocked=false;
+    try{
+      const res=await request("https://api.telegram.org/bot"+cfg.token+"/sendMessage",{
+        method:"POST",redirect:"manual",signal:AbortSignal.timeout(5000),
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({chat_id:chat,text,
+          link_preview_options:{is_disabled:true},protect_content:true})
+      });
+      const data=await res.json() as {ok?:boolean;error_code?:number;parameters?:{retry_after?:number}};
+      success=res.ok&&data.ok===true;
+      blocked=res.status===403||data.error_code===403;
+      const retry=data.parameters?.retry_after;
+      if(typeof retry==="number"&&Number.isSafeInteger(retry))delay=Math.max(delay,retry);
+    }catch{ /* Never log the token-bearing URL or Telegram response. */ }
+    if(blocked)await db.prepare("DELETE FROM telegram_links WHERE chat=?").bind(chat).run();
+    await db.batch(digest.map(row=>db.prepare("UPDATE telegram_delivery SET sent_at=?,retry_at=? WHERE owner=? AND event=? AND attempts=?")
+      .bind(success?now:null,now+Math.max(delay,300*2**(row.attempt-1)),row.owner,row.event,row.attempt)));
+    if(!success)console.warn("[Telegram alerts]",blocked?"chat_unavailable":"delivery_failed");
+  }
+}

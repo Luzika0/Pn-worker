@@ -9,7 +9,7 @@ function el(tag,text,cls){
 }
 let accounts=[],members=[],plans=[],ips=new Map(),view="accounts",page=1,active=false,ready=false;
 let liveVersion=0,loadVersion=0,timer,selected,configId,loading=false,polling=false;
-const titles={trials:"Free trial",accounts:"VPN accounts",members:"Telegram members",requests:"IP requests",settings:"Settings",create:"New account"};
+const titles={business:"Business",trials:"Free trial",accounts:"VPN accounts",members:"Telegram members",requests:"IP requests",settings:"Settings",create:"New account"};
 const now=()=>Math.floor(Date.now()/1000);
 const date=(t,full=false)=>new Date(t*1000).toLocaleString("en-GB",{timeZone:"Asia/Phnom_Penh",day:"numeric",month:"short",year:"numeric",...(full?{hour:"2-digit",minute:"2-digit"}:{})});
 const planName=id=>id==="trial"?"Free trial":plans.find(p=>p.id===id)?.label||"Manual";
@@ -28,6 +28,7 @@ function notice(message){
   clearTimeout(timer);timer=setTimeout(()=>n.hidden=true,5500);
 }
 function signOut(){
+  clearReport();clearAlerts();
   savedOffer=null;$("trialEditor").reset();$("trialFields").disabled=true;
   trafficVersion++;$("trafficBody").hidden=$("trafficAlert").hidden=true;
   active=false;loadVersion++;liveVersion++;accounts=[];members=[];ips.clear();
@@ -141,9 +142,10 @@ function showView(id,filter=""){
   view=id;reset();$("filter").value=filter;
   for(const key of Object.keys(titles))$(key+"View").hidden=key!==id;
   for(const b of $("views").querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.getAttribute("aria-controls")===id+"View"));
-  $("title").textContent=titles[id];$("directory").hidden=["settings","create","trials"].includes(id);
+  $("title").textContent=titles[id];$("directory").hidden=["settings","create","trials","business"].includes(id);
   $("filter").querySelector('[value="eligible"]').hidden=id==="accounts";
   $("sort").options[0].text=id==="requests"?"Oldest first":"Newest first";
+  if(id==="business"){void loadReport();void loadAlerts()}
   if(id==="settings")void loadTraffic();
   if(id==="trials"&&!savedOffer)loadTrial().catch(error);
   render();window.scrollTo(0,0);
@@ -478,7 +480,7 @@ $("createForm").onsubmit=action(async()=>{
  await api("admin/accounts","POST",data);
  $("createForm").reset();$("generateUuid").click();$("search").value="";await load();showView("accounts");notice("Account created.");
 });
-$("refresh").onclick=action(()=>Promise.all([load(),loadTraffic()]));
+$("refresh").onclick=action(()=>view==="business"?loadReport():Promise.all([load(),loadTraffic()]));
 document.addEventListener("visibilitychange",()=>{if(active&&!document.hidden)load().catch(error)});
 setInterval(refreshLive,5000);
 setInterval(()=>{if(active&&!loading&&!document.hidden&&!$("directory").hidden)load().catch(error)},30000);
