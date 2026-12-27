@@ -5,6 +5,7 @@ import {hex,sha256} from "../src/portal/crypto";
 import {Ledger} from "../src/network/ledger";
 import schema from "../schema.sql?raw";
 import requests from "../upgrade-reseller-requests.sql?raw";
+import rates from "../upgrade-reseller-prices.sql?raw";
 import calendar from "../upgrade-reseller-calendar.sql?raw";
 import monthly from "../upgrade-reseller-monthly.sql?raw";
 import {monthlyPeriod,autoRenew} from "../src/portal/reseller-billing";
@@ -22,7 +23,7 @@ async function migrate(sql:string){
   await db.batch(parts.map(x=>db.prepare(x)));
 }
 beforeAll(async()=>{await migrate(schema);await migrate(upgrade);await migrate(upgrade);await migrate(requests);await migrate(requests);await migrate(monthly);await migrate(monthly);
-  await migrate(calendar);await migrate(calendar);
+  await migrate(calendar);await migrate(calendar);await migrate(rates);await migrate(rates);
   await db.prepare("CREATE TABLE test_time(t INTEGER)").run();
   await db.prepare("INSERT INTO test_time VALUES(NULL)").run();
   await db.prepare("DROP VIEW reseller_clock").run();
@@ -400,6 +401,7 @@ it("moves a pre-upgrade paid term forward without taking away paid days",async()
 });
 it("sends one three-day alert for a combined bill, followed by grace and lock notices only to that seller",async()=>{
   await startJanuary();await paid({quantity:10});await paid({quantity:1});
+  await ok(ratePath,admin,{cents:13,revision:0,defaultRevision:0},"PUT");
   const t=feb-259200;
   await db.prepare("INSERT INTO telegram_links VALUES('42','123',?),('77','456',?)").bind(t-5,t-5).run();
   const messages:string[]=[];
@@ -408,7 +410,72 @@ it("sends one three-day alert for a combined bill, followed by grace and lock no
     async(_,init)=>{messages.push(String(init?.body));return Response.json({ok:true});});};
   await tick(t-1);expect(messages).toHaveLength(0);
   await tick(t);await tick(t+300);expect(messages).toHaveLength(1);
-  expect(messages[0]).toContain("11 IPs");expect(messages[0]).toContain("$1.65");expect(messages[0]).toContain('"chat_id":"123"');
+  expect(messages[0]).toContain("11 IPs");expect(messages[0]).toContain("$1.43");expect(messages[0]).toContain('"chat_id":"123"');
   await tick(feb);expect(messages).toHaveLength(2);
   await tick(feb+172800);expect(messages[2]).toContain("locked");
+});
+
+const ratePath=list+"/42/price";
+it("restricts individual rates to admin, rejects stale edits and restores the current default",async()=>{
+  await grant();await grant("77");
+  const b={cents:13,revision:0,defaultRevision:0};
+  expect((await call(ratePath,user,b,"PUT")).status).toBe(401);
+  expect((await call(route+"/price",user,b,"PUT")).status).toBe(404);
+  expect((await call(list,admin,{...b,owner:"42"},"PUT")).status).toBe(400);
+  for(const cents of [0,-1,0.13,100001,"13",undefined]){
+    expect((await call(ratePath,admin,{...b,cents},"PUT")).status).toBe(400);
+  }
+  const p=await ok(ratePath,admin,b,"PUT");
+  expect(p).toMatchObject({cents:13,custom:1});
+  expect((await call(ratePath,admin,b,"PUT")).status).toBe(409);
+  expect((await ok("/me")).resellerProgram.cents).toBe(13);
+  expect(await application()).toMatchObject({cents:13,custom:1,price_revision:p.revision});
+  expect((await ok(list+"/42",admin)).price).toEqual(p);
+  await ok(list,admin,{cents:18,revision:0},"PUT");
+  expect((await ok(route,other)).price).toMatchObject({cents:18,revision:1,custom:0});
+  expect((await ok(route)).price).toEqual(p);
+  const reset={cents:null,revision:p.revision,defaultRevision:0};
+  expect((await call(ratePath,admin,reset,"PUT")).status).toBe(409);
+  const restored=await ok(ratePath,admin,{...reset,defaultRevision:1},"PUT");
+  expect(restored).toMatchObject({cents:18,custom:0});
+  await ok(list,admin,{cents:16,revision:1},"PUT");
+  expect((await ok(route)).price.cents).toBe(16);
+  expect((await call(route+"/orders",user,{quantity:1,revision:restored.revision},"POST")).status).toBe(409);
+});
+it("prices new QR orders, wallet purchases and split renewals for one seller, retaining pending quotes",async()=>{
+  await startJanuary();
+  const a=await ok(ratePath,admin,{cents:13,revision:0,defaultRevision:0},"PUT");
+  expect((await call(route+"/orders",user,{quantity:10,revision:0})).status).toBe(409);
+  await create({quantity:10,revision:a.revision,unit_cents:1});
+  expect(generated.amount).toBe(1.30);
+  const b=await ok(ratePath,admin,{cents:12,revision:a.revision,defaultRevision:0},"PUT");
+  expect((await notify()).status).toBe(200);
+  await paid({kind:"credit",amountCents:125,revision:b.revision});
+  expect(generated.amount).toBe(1.25);
+  expect((await call(billing,user,{...wallet(1),revision:a.revision})).status).toBe(409);
+  await ok(billing,user,{...wallet(1),revision:b.revision});
+  expect(await ok(route)).toMatchObject({purchased:12,billing:{credit_cents:113}});
+  await clock(feb);await paid({...renew(6),revision:b.revision});
+  expect(generated.amount).toBe(.72);
+  await ok(billing,user,{...wallet(5,"renew",6),revision:b.revision});
+  expect(await ok(route)).toMatchObject({purchased:12,billing:{credit_cents:53,confirmed:12}});
+  expect(await db.prepare("SELECT sum(cents) AS n FROM business_sales").first("n")).toBe(327);
+});
+it("charges each seller's approved rate, pausing only the seller whose rate increased",async()=>{
+  await startJanuary();await grant("77");
+  await paid({quantity:10});await deposit(150);await ok(billing,user,consent);
+  const p=await ok(ratePath,admin,{cents:13,revision:0,defaultRevision:0},"PUT");
+  await ok(billing,user,{...consent,revision:p.revision});
+  const changed=await ok(ratePath,admin,{cents:14,revision:p.revision,defaultRevision:0},"PUT");
+  for(const [id,kind,q] of [["x","new",10],["y","credit",10]] as const){
+    tx="txn_"+id;
+    await ok(route+"/orders",other,{quantity:q,kind,revision:0});
+    expect((await notify()).status).toBe(200);
+  }
+  await ok(billing,other,consent);
+  await clock(feb);await autoRenew(db);
+  expect(await ok(route)).toMatchObject({billing:{credit_cents:150,confirmed:0}});
+  expect(await ok(route,other)).toMatchObject({billing:{credit_cents:0,confirmed:11}});
+  await ok(billing,user,{...consent,revision:changed.revision});await autoRenew(db);
+  expect(await ok(route)).toMatchObject({billing:{credit_cents:10,confirmed:11,charges:[{unit_cents:14}]}});
 });

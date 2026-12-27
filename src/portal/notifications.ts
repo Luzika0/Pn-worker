@@ -71,14 +71,14 @@ const resellerAlerts=`
    UNION ALL SELECT v.owner,'bill:'||v.due_at||CASE WHEN ?1>=v.due_at+172800 THEN ':lock'
        WHEN ?1>=v.due_at THEN ':due' ELSE ':3d' END,?1,
      'Reseller renewal · '||strftime('%d/%m/%Y',v.due_at,'unixepoch','+7 hours')||
-       printf(' · %d IPs · $%.2f remaining. ',v.quantity-v.paid,(v.quantity-v.paid)*coalesce(r.cents,15)/100.0)||
+       printf(' · %d IPs · $%.2f remaining. ',v.quantity-v.paid,(v.quantity-v.paid)*r.cents/100.0)||
        CASE WHEN ?1>=v.due_at+172800 THEN 'Unpaid slots are locked. Renew to restore access.'
          ELSE 'Unpaid slots lock '||strftime('%d/%m/%Y',v.due_at+172800,'unixepoch','+7 hours')||' at 00:00 Cambodia time. '||
            CASE WHEN a.max_cents IS NULL OR v.paid>0 THEN 'Renew manually.'
-             WHEN a.max_cents<coalesce(r.cents,15) THEN 'New price requires approval.'
-             WHEN w.credit_cents<v.quantity*coalesce(r.cents,15) THEN 'Top up for full auto-renewal.'
+             WHEN a.max_cents<r.cents THEN 'New price requires approval.'
+             WHEN w.credit_cents<v.quantity*r.cents THEN 'Top up for full auto-renewal.'
              ELSE 'Full wallet auto-renewal is enabled.' END END,'/reseller'
-     FROM reseller_invoices v JOIN reseller_wallet w USING(owner) LEFT JOIN reseller_pricing r ON r.id=1
+     FROM reseller_invoices v JOIN reseller_wallet w USING(owner) JOIN reseller_rates r USING(owner)
        LEFT JOIN reseller_wallet_rules a USING(owner)
      WHERE w.enabled=1 AND v.quantity>v.paid AND v.due_at BETWEEN ?1-259199 AND ?1+259200
    UNION ALL SELECT d.owner,'wallet:'||d.id,d.charged_at,

@@ -12,7 +12,10 @@ async function run(action){
  if(busy)return;
  busy=true;notice("");$("error").textContent="";
  try{await action()}catch(e){
-   if($("edit").open){
+   if($("rateDialog").open){
+     $("rateError").textContent=e.message;
+     $("rateError").scrollIntoView({block:"nearest"})
+   }else if($("edit").open){
      $("error").textContent=e.message;
      $("error").scrollIntoView({block:"nearest"})
    }
@@ -60,6 +63,36 @@ async function decide(m,decision){
  await refresh();
  notice(m.name+(approve?" can now open the reseller dashboard.":"’s request was declined."))
 }
+let targetRate;
+function previewRate(){
+ const input=$("rateInput");
+ $("sampleRate").textContent=input.checkValidity()?"10 paid IPs + 1 bonus · "+usd(Math.round(Number(input.value)*100)*10)+" per month":"Enter $0.01 to $1,000.00.";
+}
+function editRate(m){
+ targetRate=m;
+ $("priceTarget").textContent=m.name;$("priceOwner").textContent="Telegram "+m.owner;
+ $("priceCurrent").textContent=(m.custom?"Custom rate":"Using default")+" · "+usd(m.cents)+"/IP";
+ $("priceDefault").textContent="Default rate · "+usd(book.price.cents)+" per IP per month";
+ $("rateInput").value=(m.cents/100).toFixed(2);
+ $("resetRate").hidden=!m.custom;$("rateError").textContent="";
+ previewRate();openDialog($("rateDialog"));
+ $("rateInput").scrollIntoView({block:"nearest"})
+}
+async function saveRate(cents){
+ const m=targetRate;
+ if(cents===null&&!confirm("Use the default price of "+usd(book.price.cents)+" per IP for "+m.name+"? Future default price changes will also apply."))return;
+ const body={cents,revision:m.price_revision,defaultRevision:book.price.revision};
+ await api(root+"/"+m.owner+"/price","PUT",body);
+ $("rateDialog").close();
+ if(owner)book=await api(root);
+ await refresh();
+ notice(m.name+" · "+(cents===null?"Default":"Custom")+" price saved at "+usd(cents??book.price.cents)+" per IP per month.")
+}
+$("rateInput").oninput=previewRate;
+$("closeRate").onclick=()=>$("rateDialog").close();
+$("rateForm").onsubmit=e=>{e.preventDefault();run(()=>saveRate(Math.round(Number($("rateInput").value)*100)))};
+$("resetRate").onclick=()=>run(()=>saveRate(null));
+$("editRate").onclick=()=>editRate({name:recipient,owner,custom:data.price.custom,cents:data.price.cents,price_revision:data.price.revision});
 function people(){
  const q=$("peopleSearch").value.trim().toLowerCase();
  const requests=book.members.filter(pending).sort((a,b)=>a.requested_at-b.requested_at);
@@ -87,10 +120,13 @@ function people(){
      if(!confirm((m.enabled?"Suspend the reseller and all their customer VPNs for ":"Enable reseller access for ")+m.name+"?"))return;
      await api(root,"POST",{owner:m.owner,enabled:!m.enabled});await refresh()
    },m.enabled?"danger":"")];
+   if(enrolled)actions.unshift(btn("Price",()=>editRate(m)));
    if(enrolled)actions.unshift(btn("Manage",async()=>{
+     selectedTask="";
      owner=m.owner;recipient=m.name;page=0;$("customerSort").value=$("customerFilter").value=$("search").value="";
      try{await refresh()}catch(e){owner="";throw e}
    },"primary"));
+   if(enrolled)person.append(node("small",usd(m.cents)+"/IP · "+(m.custom?"Custom":"Default"),m.custom?"personal":""));
    row("people",person,tag(m.enabled?"Active":enrolled?"Suspended":m.declined_at?"Declined":"Member",!m.enabled),
     pair(enrolled?m.allocated+" / "+m.purchased:"—","Allocated IPs"),...actions)
  }
@@ -102,6 +138,132 @@ const ipCount=n=>n+(n===1?" paid IP":" paid IPs");
 const purchaseLabel=n=>n<10?slotCount(n):n+" + "+Math.floor(n/10)+" bonus = "+slotCount(slots(n));
 const localDay=t=>new Date(t*1000).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"Asia/Phnom_Penh"});
 let suggested=false;
+let selectedTask="";
+const tasks=Array.from(document.querySelectorAll("[data-tab]"));
+function showTask(name,scroll=false){
+ const target=tasks.find(t=>t.dataset.tab===name&&!t.hidden)||tasks[0];
+ selectedTask=target.dataset.tab;
+ for(const tab of tasks){
+   const active=tab===target;
+   tab.setAttribute("aria-pressed",String(active));
+   $("view-"+tab.dataset.tab).hidden=!active
+ }
+ if(scroll){
+   if(!admin)history.replaceState(null,"","#"+selectedTask);
+   if($("taskNav").getBoundingClientRect().top>innerHeight*.42||$("taskNav").getBoundingClientRect().top<0)
+     $("taskNav").scrollIntoView({block:"start"})
+ }
+}
+for(const tab of tasks)tab.onclick=()=>showTask(tab.dataset.tab,true);
+$("quickWallet").onclick=()=>showTask("wallet",true);
+$("quickUsage").onclick=()=>showTask("usage",true);
+$("pendingAction").onclick=()=>{showTask("wallet",true);$("history").scrollIntoView({block:"start"})};
+function overview(){
+ const b=data.billing,rate=data.price.cents;
+ const bill=b?.invoices.find(v=>v.quantity>v.paid);
+ const due=bill?.due_at,open=bill&&due<=b.observed+259200;
+ const locked=bill&&b.observed>=due+172800,grace=bill&&b.observed>=due&&!locked;
+ const amount=bill?(bill.quantity-bill.paid)*rate:0,shortfall=Math.max(0,amount-(b?.credit_cents??0));
+ const auto=bill&&b.max_cents>=rate&&!bill.paid&&!locked;
+ $("walletTotal").textContent=b?usd(b.credit_cents):"—";
+ $("quickWallet").textContent=admin?"Wallet details":"Top up wallet";
+ $("monthTotal").textContent=data.usage?volume(data.usage.bytes):"—";
+ $("rateBadge").textContent=(data.price.custom?"Custom":"Default")+" · "+usd(rate)+"/IP per month";
+ $("renewFunds").textContent=usd(b?.credit_cents??0)+" in wallet";
+ $("billRate").textContent=usd(rate)+" per IP per month";
+ $("renewStrip").classList.toggle("attention",!!(locked||grace||open&&(!auto||shortfall)));
+ $("toWallet").hidden=admin;
+ $("toWallet").textContent=shortfall&&shortfall<=100000?"Top up "+usd(shortfall):"Top up wallet";
+ $("toWallet").onclick=()=>{
+   if(shortfall&&shortfall<=100000){$("fundQty").value=(shortfall/100).toFixed(2);fundQuote()}
+   showTask("wallet",true)
+ };
+ $("pendingPayment").hidden=admin||!data.orders.some(o=>!o.paid_at&&!o.closed&&o.transaction_id&&o.expires_at>now());
+ const label=locked?"Unpaid IPs locked":grace?"Payment due":"Next renewal";
+ $("nextBill").textContent=bill?label+" · "+usd(amount):data.purchased?"No payment due":"No active IPs";
+ const hint=bill?(locked?"Restore your slots":grace?"Pay before "+localDay(due+172800):localDay(due))+" · "+ipCount(bill.quantity-bill.paid):"";
+ const status=locked||bill?.paid?"Manual renewal":auto?(shortfall?"Add "+usd(shortfall)+" to auto-renew":"Auto-renew on"):b?.max_cents!=null&&b.max_cents<rate?"Approve price change":"Auto-renew off";
+ $("billHint").textContent=bill?hint+" · "+status:data.purchased?"No outstanding monthly bill.":admin?"The reseller can buy IPs to get started.":"Buy IPs before adding your first customer.";
+ $("billAction").textContent=!bill&&!admin?"Buy IPs":admin?"View billing":locked?"Restore IPs":open?"Renew IPs":"Review bill";
+ $("billAction").onclick=()=>showTask(!bill&&!admin?"buy":"renew",true);
+ $("walletHint").textContent=!bill?"Unused funds carry over each month.":shortfall?
+   "Add "+usd(shortfall)+" to cover the "+usd(amount)+" bill. "+(auto?"Auto-renew requires the full amount.":"Choose Renew to pay this bill."):
+   "The wallet covers the "+usd(amount)+" bill. "+(auto?"Auto-renew is on.":"Choose Renew to pay this bill.");
+ if(!$("fundQty").matches(":focus")&&!$("fundQty").dataset.edited){
+   $("fundQty").value=(shortfall&&shortfall<=100000?shortfall/100:Math.min(1000,rate/10)).toFixed(2);
+   fundQuote()
+ }
+ $("shortfall").hidden=!shortfall||shortfall>100000;
+ $("shortfall").textContent="Fill the difference · "+usd(shortfall);
+ $("shortfall").onclick=()=>{$("fundQty").value=(shortfall/100).toFixed(2);fundQuote();$("fundQty").focus()};
+ for(const t of tasks)t.hidden=(admin&&t.dataset.tab==="buy")||(!b&&["buy","wallet","renew"].includes(t.dataset.tab));
+ $("taskNav").classList.toggle("adminTasks",admin);
+ $("quickWallet").hidden=$("billAction").hidden=!b;
+ const first=admin?"customers":open?"renew":!data.purchased&&!bill?"buy":"customers";
+ showTask(selectedTask||(!admin&&location.hash.slice(1))||first)
+}
+function viewCustomers(filter="",sort=""){
+ $("customerFilter").value=filter;$("customerSort").value=sort;$("search").value="";
+ selection.clear();page=0;customers();showTask("customers",true)
+}
+function volume(bytes){
+ if(!bytes)return "0 GB";
+ if(bytes<1000)return bytes+" B";
+ if(bytes<1e6)return (bytes/1e3).toFixed(1)+" KB";
+ if(bytes<1e9)return (bytes/1e6).toFixed(1)+" MB";
+ return (bytes/1e9).toFixed(2)+" GB"
+}
+function traffic(){
+ const u=data.usage;
+ $("trafficDetail").hidden=$("trafficPeriod").hidden=!u?.today;
+ if(!u?.today)return;
+ const count=Number($("trafficPeriod").value)||Number(u.today.slice(-2));
+ const totals=new Map(u.days.map(d=>[d.day,d.bytes]));
+ const last=Date.parse(u.today+"T00:00:00Z");
+ const points=Array.from({length:count},(_,i)=>{
+   const day=new Date(last-(count-1-i)*86400000).toISOString().slice(0,10);
+   return {day,bytes:totals.get(day)||0}
+ });
+ const peak=Math.max(...points.map(p=>p.bytes)),total=points.reduce((n,p)=>n+p.bytes,0);
+ $("trafficSummary").replaceChildren(pair(volume(total),"Period total"),pair(volume(points.at(-1).bytes),"Today"),pair(volume(peak),"Peak day"));
+ const chart=$("trafficChart"),rows=$("dailyRows");chart.replaceChildren();rows.replaceChildren();
+ const item=(name,attrs)=>{
+   const el=document.createElementNS(chart.namespaceURI,name);
+   for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));
+   return el
+ };
+ const width=600/count;
+ points.forEach(({day,bytes},i)=>{
+   const h=peak&&bytes?Math.max(3,bytes*118/peak):0;
+   const x=i*width+width*.13,w=width*.74;
+   chart.append(item("rect",{x,y:0,width:w,height:120,rx:4,fill:"#eef6f6"}));
+   if(h)chart.append(item("rect",{x,y:120-h,width:w,height:h,rx:Math.min(4,h/2),fill:i===count-1?"#ff9000":"#087c74"}));
+   const line=node("div",undefined,"line");line.append(node("span",day),node("strong",volume(bytes)));rows.prepend(line)
+ });
+ $("trafficStart").textContent=points[0].day;$("trafficEnd").textContent="Today · "+u.today
+}
+function insights(){
+ const all=data.customers,stats=$("usageStats");stats.replaceChildren();
+ const online=all.filter(c=>c.live>0),live=online.reduce((n,c)=>n+c.live,0);
+ const soon=all.filter(c=>!c.blocked&&c.expires_at>now()&&c.expires_at<=now()+604800);
+ const reduced=all.filter(c=>(!c.expires_at||c.expires_at>now())&&c.funded<c.ip_limit);
+ for(const [count,label,filter] of [[online.length,"Online · "+live+" IPs in use","online"],[soon.length,"Expire in 7 days","soon"],[reduced.length,"Billing restrictions","billing"]]){
+   const action=btn(undefined,()=>viewCustomers(filter));action.append(node("strong",count),node("span",label));stats.append(action)
+ }
+ const top=$("topRows");top.replaceChildren();
+ for(const c of [...all].sort((a,b)=>b.used-a.used).slice(0,5)){
+   const row=node("div",undefined,"line");
+   row.append(pair(c.name,c.live+" / "+(c.funded??c.ip_limit)+" IPs in use"),
+      node("strong",volume(c.used)+" / "+(c.quota_bytes?volume(c.quota_bytes):"Unlimited")),btn("View",()=>{
+       viewCustomers("","usage");$("search").value=c.name;customers()
+      }));
+   top.append(row)
+ }
+ if(!all.length)top.append(node("p","No customers yet.","empty"));
+ traffic()
+}
+$("trafficPeriod").onchange=traffic;
+$("seeAllUsers").onclick=()=>viewCustomers("","usage");
 function quote(){
  const n=Number($("quantity").value),rate=data.price.cents,valid=$("quantity").checkValidity();
  $("quote").textContent=valid?purchaseLabel(n)+" · "+usd(n*rate):"Choose 1 to 10,000 IPs";
@@ -122,7 +284,7 @@ function fundQuote(){
  $("fundPay").textContent=input.checkValidity()?"Add "+usd(amount)+" with QR":"Add money";
  $("fundPay").disabled=!data.checkout||!input.checkValidity()
 }
-$("fundQty").oninput=fundQuote;
+$("fundQty").oninput=()=>{$("fundQty").dataset.edited="1";fundQuote()};
 $("fundForm").onsubmit=e=>{e.preventDefault();run(()=>openQR({kind:"credit",amountCents:Math.round(Number($("fundQty").value)*100)}))};
 async function walletAction(action,body,question){
  if(!confirm(question))return;
@@ -143,6 +305,7 @@ function invoiceCard(v){
    tag(locked?"Unpaid slots locked":grace?"Grace period":"Upcoming",locked||grace));
  box.append(head);
  if(v.paid)box.append(node("small",slotCount(slots(v.paid))+" renewed out of "+slots(v.quantity)+". The remaining IPs can be renewed separately."));
+ if(due>observed+259200)box.append(node("small","Payment opens "+localDay(due-259200)+"."));
  if(!admin&&due<=observed+259200){
    const actions=node("div",undefined,"billingActions"),label=node("label","Paid IPs to renew"),input=node("input");
    input.type="number";input.min=1;input.max=Math.min(n,10000);input.required=true;input.value=input.max;
@@ -161,13 +324,17 @@ function invoiceCard(v){
      fromWallet.disabled=!valid||total>credit_cents;qr.disabled=!valid||!data.checkout;
      fromWallet.classList.toggle("primary",!fromWallet.disabled);qr.classList.toggle("primary",fromWallet.disabled)
    };
-   input.oninput();label.append(input);actions.append(label,qr,fromWallet);box.append(actions,info)
+   input.oninput();label.append(input);actions.append(label,qr,fromWallet);box.append(actions,info);
+   const affordable=Math.floor(credit_cents/rate);
+   if(affordable>0&&affordable<Number(input.max))box.append(btn("Use wallet balance for "+ipCount(affordable),()=>{
+      input.value=affordable;input.oninput();input.focus()
+   }))
  }
  return box
 }
 function billing(){
  const b=data.billing;$("billing").hidden=!b;
- if(!b){if(b===null)notice("Apply upgrade-reseller-calendar.sql to enable billing.");return}
+ if(!b){if(b===null)notice("Install the reseller billing migrations to enable billing.");return}
  const {invoices,credit_cents,lifetime,charges,observed,max_cents}=b,rate=data.price.cents;
  const auto=max_cents!=null,changed=auto&&max_cents<rate;
  const current=invoices.find(v=>v.due_at<=observed&&v.quantity>v.paid);
@@ -183,7 +350,7 @@ function billing(){
    warnings.push("Add "+usd(nextDebit.quantity*rate-credit_cents)+" for full renewal on "+localDay(nextDebit.due_at)+". A low wallet balance is never charged automatically.");
  $("billNotice").hidden=!warnings.length;$("billNotice").textContent=warnings.join(" ");
  $("creditInfo").textContent=usd(credit_cents)+" in wallet";
- $("billPolicy").textContent=(lifetime?lifetime+" lifetime slots. ":"")+"Pay one bill from 3 days before the 1st. You can renew fewer IPs manually. Oldest customer assignments stay funded first.";
+ $("billPolicy").textContent=(lifetime?lifetime+" lifetime slots. ":"")+"Payment opens 3 days before the 1st. Unpaid IPs lock at 00:00 on the 3rd in Cambodia. Partial renewals keep the oldest assignments funded first.";
  $("alertHint").hidden=$("funding").hidden=admin;
  fundQuote();
  const terms=$("terms");terms.replaceChildren();
@@ -208,7 +375,7 @@ const selection=new Map();
 const renewable=c=>!!data.enabled&&!c.blocked&&!!c.expires_at;
 function bulkState(){
  $("bulkForm").hidden=!selection.size;
- $("renewSelected").textContent="Renew selected ("+selection.size+")"
+ $("renewSelected").textContent="Extend access ("+selection.size+")"
 }
 function customers(){
  const q=$("search").value.trim().toLowerCase(),filter=$("customerFilter").value;
@@ -323,14 +490,14 @@ $("remove").onclick=()=>run(async()=>{
 function setEditor(open){
  $("priceForm").hidden=!open;
  $("editPrice").setAttribute("aria-expanded",String(open));
- $("editPrice").textContent=open?"Cancel":"Edit price";
+ $("editPrice").textContent=open?"Cancel":"Edit default";
  $("price").value=(book.price.cents/100).toFixed(2);
  if(open)$("price").focus()
 }
 $("editPrice").onclick=()=>setEditor($("priceForm").hidden);
 $("priceForm").onsubmit=e=>{e.preventDefault();run(async()=>{
  await api(root,"PUT",{cents:Math.round(Number($("price").value)*100),revision:book.price.revision});
- await refresh();setEditor(false);notice("Price saved. Paid periods stay unchanged. Renewals use the new price.")
+ await refresh();setEditor(false);notice("Default price saved. Custom rates and paid periods stay unchanged.")
 })};
 $("purchase").onsubmit=e=>{e.preventDefault();run(async()=>{
  const r=await api(root+"/orders","POST",{quantity:Number($("quantity").value),revision:data.price.revision});
@@ -338,7 +505,14 @@ $("purchase").onsubmit=e=>{e.preventDefault();run(async()=>{
 })};
 async function check(id,tx){
  const r=await api(root+"/orders/"+id+"/check","POST",{transaction_id:tx});
- await refresh();notice(r.state==="paid"?(r.kind==="credit"?usd(r.amount)+" added to your wallet. Select a quantity and choose Buy with wallet to add IPs.":r.kind==="renew"?"Renewal payment verified.":"Payment verified. "+slotCount(r.quantity+r.bonus)+" added."):"Payment "+r.state+". Check QR payments for updates.")
+ await refresh();
+ if(r.state!=="paid"){notice("Payment "+r.state+". Check QR payments for updates.");return}
+ const deposit=r.kind==="credit",renewal=r.kind==="renew";
+ const due=data.billing?.invoices.some(v=>v.quantity>v.paid&&v.due_at<=data.billing.observed+259200);
+ showTask(deposit?(due?"renew":"wallet"):renewal?"renew":"customers");
+ notice(deposit?usd(r.amount)+" added to your wallet. Choose Renew to pay a bill or Buy IPs for new slots.":
+   renewal?"Renewal payment verified.":"Payment verified. "+slotCount(r.quantity+r.bonus)+" added.");
+ $("note").scrollIntoView({block:"nearest"})
 }
 function historyRows(){
  $("orders").replaceChildren();
@@ -347,7 +521,6 @@ function historyRows(){
    const actions=[];
    if(!admin&&state==="Pending"&&o.transaction_id){
      actions.push(btn("Resume",()=>location.assign("https://khpay.site/pay/"+o.transaction_id)),btn("Check",()=>check(o.id)));
-     $("history").open=true
    }
    row("orders",pair(o.kind==="credit"?"Wallet deposit":o.kind==="renew"?"Renewal · "+ipCount(o.quantity):purchaseLabel(o.quantity),stamp(o.created_at)),pair(usd(o.quantity*o.unit_cents),o.kind==="credit"?"Wallet funds":usd(o.unit_cents)+" per IP"),tag(state,state!=="Paid"),...actions)
  }
@@ -369,8 +542,8 @@ async function refresh(){
  const left=data.purchased-data.allocated;
  $("remaining").textContent=Math.max(0,left);$("progress").max=data.purchased||1;$("progress").value=data.allocated;
  $("usage").textContent=data.allocated+" assigned · "+data.purchased+" usable slots"+(data.billing&&data.billing.monthly>data.billing.confirmed?" (includes grace)":"");
- $("monthlyData").hidden=!data.usage;
- $("monthlyData").textContent=data.usage?"Customer traffic · "+(data.usage.bytes/1e9).toFixed(2)+" GB in "+data.usage.month+" (settled since tracking began)":"";
+ $("monthlyData").hidden=false;
+ $("monthlyData").textContent=data.usage?volume(data.usage.bytes)+" in "+data.usage.month:"Traffic tracking is unavailable.";
  $("new").disabled=!data.enabled||left<1;
  $("unit").textContent=usd(data.price.cents)+" per IP per month · 1 bonus for every 10 in this order";
  $("pay").disabled=!data.checkout;
@@ -379,7 +552,7 @@ async function refresh(){
    suggested=true;
    if(data.billing.credit_cents>=data.price.cents&&data.billing.credit_cents<10*data.price.cents)$("quantity").value=1
  }
- selection.clear();quote();billing();customers();activity();historyRows()
+ selection.clear();quote();billing();customers();activity();historyRows();overview();insights()
 }
 $("refresh").onclick=()=>run(refresh);
 $("all").onclick=()=>run(async()=>{owner="";await refresh()});
@@ -389,7 +562,7 @@ run(async()=>{
  if(admin)return;
  const params=new URLSearchParams(location.search),id=params.get("order");
  if(id&&/^rs_[a-f0-9]{20}$/.test(id)){
-   history.replaceState(null,"","/reseller");$("history").open=true;
+   history.replaceState(null,"","/reseller");showTask("wallet");
    if(params.get("khpay")==="cancel")notice("Checkout closed. Resume a pending order in QR payments.");
    else await check(id,params.get("transaction_id")||undefined)
  }

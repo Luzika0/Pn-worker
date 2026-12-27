@@ -4,10 +4,15 @@ type Body=Record<string,unknown>;
 type Term={id:string;root_id:string;owner:string;quantity:number;ends_at:number;anchor_day:number};
 type Order={id:string;transaction_id:string|null;owner:string;quantity:number;unit_cents:number};
 const offset=7*3600;
-const priceSQL="coalesce((SELECT cents FROM reseller_pricing WHERE id=1),15)";
 
 export async function billingReady(db:D1Database){
   return !!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='view' AND name='reseller_invoices'").first();
+}
+export async function sellerPrice(db:D1Database,owner:string){
+  const row=await db.prepare("SELECT cents,revision,custom FROM reseller_rates WHERE owner=?")
+    .bind(owner).first<{cents:number;revision:string|number;custom:number}>();
+  if(!row)throw new HttpError(404,"Reseller not found.");
+  return row;
 }
 export async function price(db:D1Database){
   return await db.prepare("SELECT cents,revision FROM reseller_pricing WHERE id=1")
@@ -107,12 +112,11 @@ export async function billingAction(db:D1Database,owner:string,b:Body){
     await db.prepare("DELETE FROM reseller_wallet_rules WHERE owner=?").bind(owner).run();
     return {enabled:false};
   }
-  const p=await price(db);
+  const p=await sellerPrice(db,owner);
   if(b.revision!==p.revision)throw new HttpError(409,"Price changed. Refresh before paying.");
   if(b.action==="enable"){
     const saved=await db.prepare(`INSERT INTO reseller_wallet_rules(owner,max_cents)
-      SELECT owner,? FROM portal_resellers WHERE owner=? AND enabled=1
-        AND coalesce((SELECT revision FROM reseller_pricing WHERE id=1),0)=?
+      SELECT owner,? FROM reseller_rates WHERE owner=? AND enabled=1 AND revision=?
       ON CONFLICT(owner) DO UPDATE SET max_cents=excluded.max_cents RETURNING owner`)
       .bind(p.cents,owner,p.revision).first();
     if(!saved)throw new HttpError(409,"Refresh before enabling auto-renewal.");
@@ -127,10 +131,10 @@ export async function billingAction(db:D1Database,owner:string,b:Body){
   // Validate the displayed period, version, and remaining USD in the same write.
   const saved=await db.prepare(`INSERT INTO reseller_debits(id,owner,quantity,unit_cents,method,starts_at,ends_at,charged_at)
     SELECT ?,w.owner,?,?,?,${renew?"v.due_at,?":"k.observed,k.following"},k.observed
-    FROM reseller_wallet w CROSS JOIN reseller_clock k
+    FROM reseller_wallet w JOIN reseller_rates r ON r.owner=w.owner CROSS JOIN reseller_clock k
     ${renew?"JOIN reseller_invoices v ON v.owner=w.owner":""}
     WHERE w.owner=? AND w.enabled=1 AND w.credit_cents>=?
-      AND coalesce((SELECT revision FROM reseller_pricing WHERE id=1),0)=?
+      AND r.revision=?
       AND ${renew?`'bill:'||v.due_at||':'||v.paid=? AND v.quantity-v.paid>=? AND v.due_at<=k.observed+259200 AND ${noPending}`:"k.following=?"}
     ON CONFLICT(id) DO NOTHING RETURNING quantity,unit_cents`)
     .bind("wallet:"+b.requestId,n,p.cents,b.action,...(renew?[nextFirst(b.due as number)]:[]),
@@ -144,11 +148,11 @@ export async function autoRenew(db:D1Database){
   // Retry throughout grace, including after a top-up. A deliberate partial
   // renewal suppresses automation for that month. Never spend a partial balance.
   await db.prepare(`INSERT INTO reseller_debits(id,owner,quantity,unit_cents,method,starts_at,ends_at,charged_at)
-    SELECT 'auto:'||v.owner||':'||v.due_at,v.owner,v.quantity,${priceSQL},'auto',v.due_at,k.following,k.observed
+    SELECT 'auto:'||v.owner||':'||v.due_at,v.owner,v.quantity,r.cents,'auto',v.due_at,k.following,k.observed
     FROM reseller_invoices v JOIN reseller_wallet_rules a ON a.owner=v.owner
-    JOIN reseller_wallet w ON w.owner=v.owner CROSS JOIN reseller_clock k
+    JOIN reseller_wallet w ON w.owner=v.owner JOIN reseller_rates r ON r.owner=v.owner CROSS JOIN reseller_clock k
     WHERE v.due_at=k.first_day AND k.observed<k.first_day+172800 AND v.paid=0 AND v.quantity>0
-      AND w.enabled=1 AND a.max_cents>=${priceSQL} AND w.credit_cents>=v.quantity*${priceSQL} AND ${noPending}
+      AND w.enabled=1 AND a.max_cents>=r.cents AND w.credit_cents>=v.quantity*r.cents AND ${noPending}
     ORDER BY v.owner LIMIT 100
     ON CONFLICT(id) DO NOTHING`).run();
 }

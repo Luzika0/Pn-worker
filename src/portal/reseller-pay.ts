@@ -1,7 +1,7 @@
 import { HttpError } from "./accounts";
 import { randomHex } from "./crypto";
 import * as khpay from "./khpay";
-import {billingReady,price,invoiceKey,invoiceSQL,validQuantity,settlePurchase} from "./reseller-billing";
+import {billingReady,sellerPrice,invoiceKey,invoiceSQL,validQuantity,settlePurchase} from "./reseller-billing";
 
 type Order={kind?:string;id:string;owner:string;quantity:number;unit_cents:number;transaction_id:string|null;
   expires_at:number;paid_at:number|null;closed:string|null};
@@ -23,7 +23,7 @@ export async function buy(db:D1Database,key:string,base:string,owner:string,b:Re
   if(!await billingReady(db))throw new HttpError(503,"Calendar billing upgrade required.");
   const kind=b.kind===undefined?"new":b.kind;
   if(kind!=="new"&&kind!=="renew"&&kind!=="credit")throw new HttpError(400,"Invalid order type.");
-  const p=await price(db);
+  const p=await sellerPrice(db,owner);
   if(b.revision!==p.revision)throw new HttpError(409,"Pricing changed. Refresh to see the new quote.");
   const previous=kind==="renew"?invoiceKey(b):null;
   const deposit=kind==="credit"&&b.amountCents!==undefined;
@@ -33,8 +33,8 @@ export async function buy(db:D1Database,key:string,base:string,owner:string,b:Re
     throw new HttpError(400,"Top up between $0.01 and $1,000.");
   const id="rs_"+randomHex(10);
   const [order]=await db.batch([db.prepare(`INSERT INTO reseller_orders(id,owner,quantity,unit_cents,created_at,expires_at)
-    SELECT ?,owner,?,?,unixepoch(),unixepoch()+60 FROM portal_resellers WHERE owner=? AND enabled=1
-    AND coalesce((SELECT revision FROM reseller_pricing WHERE id=1),0)=?
+    SELECT ?,owner,?,?,unixepoch(),unixepoch()+60 FROM reseller_rates WHERE owner=? AND enabled=1
+    AND revision=?
     AND NOT EXISTS(SELECT 1 FROM reseller_orders WHERE owner=? AND closed IS NULL AND paid_at IS NULL AND expires_at>unixepoch())
     AND (? IS NULL OR EXISTS(${invoiceSQL}))
     RETURNING id`).bind(id,n,unit,owner,p.revision,owner,previous,owner,previous,n),

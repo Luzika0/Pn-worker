@@ -160,12 +160,8 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
 .term:last-child{padding-bottom:0}
 #billing summary{font-size:15px;color:#00645f}
 #terms:empty{display:none}
-#capacityPanel>.hero{padding-block:18px}
-#capacityPanel .big{line-height:1.25}
-#supervise{padding:8px 4px 0}
 #walletBuy,#buyUntil,#afterBuy{grid-column:1/-1}
 #walletBuy{margin-top:8px;white-space:normal}
-#billing details{border-top:1px solid #dce9e9;padding-top:12px}
 #autoControls{border-top:1px solid #dce9e9;padding-top:12px}
 #autoControls small{flex:1 1 220px}
 #autoControls button{font-size:14px}
@@ -185,6 +181,125 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
  .billingActions label,#fundForm label{max-width:none;flex-basis:100%}
  .billingActions button{padding-inline:10px}
 }
+/* The overview stays visible as the reseller switches tasks. */
+#summary{margin-top:18px;border:1px solid #cde1df;border-radius:22px;overflow:hidden;background:white;box-shadow:0 8px 22px #102f3608}
+#capacityPanel{padding:24px;display:grid;grid-template-columns:1.2fr 1fr 1fr;align-items:center;gap:24px;isolation:isolate;font-variant-numeric:tabular-nums}
+#capacityPanel:after{z-index:-1}
+#capacityPanel>div{min-width:0;overflow-wrap:anywhere}
+#capacityPanel>div+div{padding-left:24px;border-left:1px solid #ffffff35}
+#capacityPanel .big{display:block;line-height:1.3;font-size:clamp(25px,3.5vw,37px);font-weight:800;letter-spacing:-.03em}
+#capacityPanel progress{height:5px;margin:9px 0}
+#capacityPanel small{font-size:13px}
+#capacityPanel .metricTitle{font-weight:800;color:#d8fffa}
+#capacityPanel button{display:flex;align-items:center;gap:6px;background:none;color:#fff;padding:0;min-height:36px;font-size:14px}
+#capacityPanel button:hover{text-decoration:underline}
+#capacityPanel button:after{content:"→";color:#ffac3e}
+#renewStrip{padding:16px 22px;gap:14px}
+#renewStrip>div{flex:1 1 210px;overflow-wrap:anywhere}
+#renewStrip strong{font-size:17px;letter-spacing:-.02em}
+#renewStrip small{margin-top:3px}
+#renewStrip.attention{background:#fff5e8}
+#renewStrip.attention strong{color:#823d07}
+#renewStrip button{min-width:126px}
+#supervise{padding:0}
+#rateBadge{font-size:14px;font-weight:800;color:#075856}
+#rateForm{display:flex;flex-direction:column;min-height:0;gap:0}
+#rateForm .dialogActions{flex-wrap:wrap}
+#rateForm .dialogActions button{font-size:14px}
+#rateForm .dialogBody{overflow-wrap:anywhere}
+#rateError{color:#a33219}
+#rateError:empty{display:none}
+@media(max-height:540px){
+ #rateForm .dialogBody{gap:9px}
+ #rateForm .rateInfo{grid-row:4}
+ #rateForm .dialogHead,#rateForm .dialogActions{padding-block:6px}
+ #rateForm #priceTarget{font-size:15px}
+}
+@media(min-width:360px) and (max-width:730px){
+ #people .row .bar:has(>button:nth-child(3)){grid-template-columns:1fr 1fr 1fr}
+}
+#priceTarget{font-size:17px;letter-spacing:-.02em}
+.rateInfo{padding:14px;border-radius:14px;background:#edf9f8}
+#people .personal{color:#00665d}
+#people .row{grid-template-columns:minmax(0,1.25fr) auto minmax(0,1fr) auto}
+#people .row .bar{justify-content:end}
+#taskNav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin-top:20px;padding:5px;background:#e0f0ef;border-radius:17px;scroll-margin-top:8px}
+#taskNav.adminTasks{grid-template-columns:repeat(4,minmax(0,1fr))}
+#taskNav button{background:transparent;display:flex;align-items:center;justify-content:center;gap:9px;font-size:15px;color:#345a60}
+#taskNav button[aria-pressed=true]{background:white;color:#005852;box-shadow:0 2px 6px #17484617}
+#taskNav button[aria-pressed=true] svg{color:#be5300}
+#taskNav svg{flex:none;stroke-linecap:round;stroke-linejoin:round}
+#taskNav button:hover{background:#faffff}
+#taskNav button:focus-visible{z-index:1}
+#panel .card{margin-top:15px}
+#billingTitle+span,#periodTotal{color:#056660;font-weight:800}
+#renewWallet{padding:12px 14px;border-radius:13px;background:#e8f8f6}
+#renewWallet strong{font-size:15px}
+#toWallet{background:white;border:1px solid #c5e0de}
+#funding{margin:18px 0}
+#funding h3,.insight h3{font-size:17px;margin-bottom:4px;letter-spacing:-.02em}
+#funding small{margin-top:8px}
+#funding #shortfall{font-size:14px;padding:8px 12px;margin-top:10px}
+#debits{border-top:1px solid #dce9e9;padding-top:14px}
+#debits summary{font-size:16px}
+#history h2{font-size:18px}
+#orders:empty{display:none}
+#billPolicy{line-height:1.65}
+#trafficPeriod{width:auto;max-width:100%}
+#trafficChart{width:100%;height:132px;display:block;margin:10px 0}
+#trafficSummary{display:flex;gap:16px;align-items:start;justify-content:space-between;margin:18px 0 6px;flex-wrap:wrap}
+#trafficSummary strong{display:block;font-size:23px;letter-spacing:-.04em}
+#trafficSummary small{font-size:13px}
+#usageStats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+#usageStats button{flex:1 1 140px;text-align:left;line-height:1.3;padding:14px}
+#usageStats strong{font-size:23px;display:block}
+#dailyUsage,#topUsers{margin-top:18px}
+#dailyUsage summary{font-size:15px}
+#dailyRows{max-height:235px;overflow:auto}
+#dailyRows .line,#topRows .line{padding:12px 0;border-bottom:1px solid #e4eeee;overflow-wrap:anywhere}
+#dailyRows .line:last-child,#topRows .line:last-child{border-bottom:none}
+#topUsers small{margin:6px 0}
+#topRows .line>div{flex:1 1 150px;min-width:0}
+#panel [data-view],#panel [data-view]>*,#taskNav button,#rateBadge{min-width:0;overflow-wrap:anywhere}
+#pendingPayment{margin-top:14px;background:#fff4dc;border-radius:14px;padding:12px}
+#pendingPayment button{background:white}
+@media(max-width:860px){
+ #capacityPanel{gap:16px;padding:18px}
+ #capacityPanel>div+div{padding-left:16px}
+ #taskNav button{flex-direction:column;gap:5px;font-size:13px;padding:9px 2px}
+ #people .row{grid-template-columns:minmax(0,1fr) auto}
+ #people .row .bar{grid-column:1/-1;justify-content:stretch}
+ #people .row .bar button{flex:auto}
+}
+@media(max-width:650px){
+ #capacityPanel{grid-template-columns:1fr 1fr;gap:14px}
+ #capacityPanel>div+div{border:0;padding-left:0}
+ #capacityPanel>div:last-child{display:flex;grid-column:1/-1;align-items:center;justify-content:space-between;gap:6px;border-top:1px solid #ffffff33;padding-top:10px;flex-wrap:wrap}
+ #capacityPanel>div:last-child .big{font-size:16px;margin-right:auto}
+ #capacityPanel button{font-size:13px;min-height:34px}
+ #capacityPanel small{font-size:12px}
+ #renewStrip{padding:14px 18px;gap:10px}
+ #renewStrip button{flex:1 1 auto}
+ #taskNav{gap:2px;padding:4px;margin-top:14px}
+ #taskNav button{font-size:clamp(10px,3vw,13px);letter-spacing:-.025em;min-height:60px}
+ #taskNav svg{width:20px;height:20px}
+ #taskNav{grid-template-columns:1.28fr 1fr 1fr 1fr 1fr}
+ #panel .card{margin-top:12px}
+}
+@media(max-width:380px){
+ #taskNav{grid-template-columns:1.45fr 1fr 1fr 1fr 1fr}
+ #capacityPanel{padding:14px;gap:10px}
+ #capacityPanel .big{font-size:22px}
+ #usageStats button{flex-basis:100px;font-size:13px}
+ #usageStats button:last-child{flex-basis:100%}
+ #rateForm .dialogActions button{font-size:12px;padding:7px}
+}
+@media(max-width:340px){
+ #taskNav{grid-template-columns:repeat(6,minmax(0,1fr))}
+ #taskNav button:nth-child(-n+3){grid-column:span 2}
+ #taskNav button:nth-child(n+4){grid-column:span 3}
+ #taskNav.adminTasks button{grid-column:span 2}
+}
 ${supportStyles}
 </style></head><body data-admin="${Number(admin)}"><nav><div><a class="brand" href="${home}">${brandIcon}PN-CAM</a><a href="${home}">← ${admin?"Admin":"My account"}</a></div></nav>
 <main><div class="line"><h1>${admin?"Resellers":"Reseller dashboard"}</h1><div${admin?"":' class="support-actions"'}>${admin?"":supportLink}<button id="refresh">Refresh</button></div></div>
@@ -193,10 +308,11 @@ ${supportStyles}
 <div class="card hero" id="program">
 <div class="line"><div class="figures">
 <div><small>Active resellers</small><strong id="sellerCount"></strong></div>
-<div><small>Monthly price per IP</small><strong id="priceLabel"></strong></div>
-</div><button id="editPrice" aria-controls="priceForm" aria-expanded="false">Edit price</button></div>
-<form id="priceForm" hidden><label>Monthly price per IP in USD<input id="price" type="number" required step=".01" min=".01" max="1000"></label><button class="primary">Save price</button><small>One bonus slot per 10 IPs in a purchase. New purchases and renewals use this price. A higher rate pauses auto-renewal until approved.</small></form></div>
+<div><small>Default monthly price per IP</small><strong id="priceLabel"></strong></div>
+</div><button id="editPrice" aria-controls="priceForm" aria-expanded="false">Edit default</button></div>
+<form id="priceForm" hidden><label>Default monthly price per IP in USD<input id="price" type="number" required step=".01" min=".01" max="1000"></label><button class="primary">Save price</button><small>Only resellers who use the default price are affected. Custom prices stay the same.</small></form></div>
 <div class="card"><div class="line"><h2>Manage resellers</h2><input id="peopleSearch" type="search" placeholder="Search by name or Telegram ID" aria-label="Find member"></div>
+<small>Choose Price to set a monthly rate for one reseller. All others follow the default.</small>
 <div id="sellerFilters" role="group" aria-label="Show members">
 <button data-list="requests">Requests <b id="requestCount">0</b></button>
 <button data-list="sellers">Resellers</button>
@@ -204,29 +320,29 @@ ${supportStyles}
 </div>
 <div id="people"></div><div class="line pager" id="peoplePager"></div></div></section>
 <section id="panel" hidden>
-<div id="back" hidden class="card line"><strong id="sellerName"></strong><button id="all">All resellers</button></div>
-<div id="capacityPanel"><div class="card hero"><small>IP CAPACITY</small><div><b id="remaining" class="big"></b> available</div>
-<progress id="progress" aria-label="Allocated IPs"></progress><p id="usage"></p><p id="monthlyData" hidden></p><small>Monthly IPs renew together on the 1st. Unpaid slots lock on the 3rd at 00:00 in Cambodia.</small></div>
-<section id="topup" class="card"><h2>Buy more IPs</h2><p id="unit"></p>
-<form id="purchase">
-<label for="quantity">Quantity</label>
-<input type="number" id="quantity" min="1" max="10000" required value="10" aria-describedby="quote afterBuy">
-<button class="primary" id="pay" type="submit"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 11v4h3v4m3-8v3m-7 4h2m4 0h2"/></svg>Pay with QR code</button>
-<output id="quote" for="quantity"></output><small id="afterBuy" aria-live="polite"></small>
-<button id="walletBuy" type="button">Buy with wallet</button><small id="buyUntil"></small></form></section>
-<div id="supervise" hidden><small id="sales"></small></div></div>
-<section id="billing" class="card" hidden aria-labelledby="billingTitle">
-<div class="line"><h2 id="billingTitle">Wallet &amp; renewal</h2><span id="creditInfo"></span></div>
-<p id="billNotice" role="status" hidden></p>
-<small id="billPolicy"></small>
-<details id="funding"><summary>Top up wallet with QR</summary>
-<form id="fundForm"><label>Amount in USD<input type="number" inputmode="decimal" min="0.01" max="1000" step="0.01" value="1.50" required id="fundQty"></label>
-<button class="primary" id="fundPay" type="submit">Add money</button></form>
-<small>This adds money only. To add IPs now, choose Buy with wallet above. Unused money carries over.</small></details>
-<div id="terms"></div><div class="line" id="autoControls"></div>
-<details id="debits" hidden><summary>Wallet spending</summary><div id="charges"></div></details>
-<small id="alertHint">Get a reminder 3 days before expiry. <a href="/portal#alertsCard">Set up Telegram alerts →</a></small>
-</section>
+<div id="back" hidden class="card">
+<div class="line"><strong id="sellerName"></strong><button id="all">All resellers</button></div>
+<div id="supervise" class="line"><small id="sales"></small><span id="rateBadge"></span><button id="editRate">Edit reseller price</button></div></div>
+<div id="summary">
+<div id="capacityPanel" class="hero">
+<div><small class="metricTitle">Available IPs</small><b id="remaining" class="big"></b>
+<progress id="progress" aria-label="Allocated IPs"></progress><small id="usage"></small></div>
+<div><small class="metricTitle">Wallet balance</small><b id="walletTotal" class="big"></b>
+<button id="quickWallet">Top up</button></div>
+<div><small class="metricTitle">Data this month</small><b class="big" id="monthTotal"></b>
+<button id="quickUsage">View usage</button></div>
+</div>
+<div id="renewStrip" class="line"><div><strong id="nextBill"></strong><small id="billHint"></small></div><button class="primary" id="billAction">Review bill</button></div>
+</div>
+<div id="pendingPayment" class="line" hidden><strong>QR payment pending</strong><button id="pendingAction">Check payment</button></div>
+<div id="taskNav" role="group" aria-label="Reseller tasks">
+<button type="button" data-tab="customers" aria-controls="view-customers"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M15 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M16 4a3.5 3.5 0 0 1 0 6.5 M22 20v-2a4 4 0 0 0-3-3.9"/></svg>Customers</button>
+<button type="button" data-tab="renew" aria-controls="view-renew"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2"/></svg>Renew</button>
+<button type="button" data-tab="buy" aria-controls="view-buy"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M3 3h2l3 12h11l2-9H7 M11 20a1 1 0 1 1-2 0 1 1 0 1 1 2 0 M19 20a1 1 0 1 1-2 0 1 1 0 1 1 2 0"/></svg>Buy IPs</button>
+<button type="button" data-tab="wallet" aria-controls="view-wallet"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M20 9V7H5a2 2 0 0 1 0-4h12v4 M3 5v13a2 2 0 0 0 2 2h15v-4 M21 11h-5a2.5 2.5 0 0 0 0 5h5z"/></svg>Wallet</button>
+<button type="button" data-tab="usage" aria-controls="view-usage"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M4 3v17h17 M9 15v-4 M14 15V6 M19 15V9"/></svg>Usage</button>
+</div>
+<div data-view="customers" id="view-customers" hidden>
 <section class="card"><div class="line" id="customersHeading"><h2 id="customerCount">Customers</h2><input type="search" id="search" placeholder="Search by name" aria-label="Find customer"><button class="primary" id="new">+ Add customer</button></div>
 <small>Expired or deleted accounts return their slots when any open connections finish. Paused accounts keep theirs.</small>
 <div id="tools">
@@ -235,10 +351,68 @@ ${supportStyles}
 <button id="selectPage">Select this page</button></div>
 <form id="bulkForm" hidden><label>Extend by days<input type="number" required min="1" max="365" step="1" id="extendDays" value="30"></label>
 <button class="primary" id="renewSelected">Renew selected</button><button id="clearSelected" type="button">Clear selection</button>
-<small>Expired accounts restart today and need available slots. Active accounts extend from expiry. Usage stays the same.</small></form>
+<small>This extends customer access only. It does not pay your IP bill. Active accounts extend from expiry and expired accounts restart today.</small></form>
 <div id="customers"></div><div class="line pager" id="customerPager"></div></section>
 <details class="card" id="activity" hidden><summary>Customer activity</summary><small>Latest 50 changes · current names</small><div id="activityRows"></div></details>
-<details class="card" id="history"><summary>QR payments</summary><div id="orders"></div></details></section>
+</div>
+<div data-view="buy" id="view-buy" hidden>
+<section id="topup" class="card"><h2>Buy more IPs</h2><p id="unit"></p>
+<form id="purchase">
+<label for="quantity">Quantity</label>
+<input type="number" id="quantity" min="1" max="10000" required value="10" aria-describedby="quote afterBuy">
+<button class="primary" id="pay" type="submit"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 11v4h3v4m3-8v3m-7 4h2m4 0h2"/></svg>Pay with QR code</button>
+<output id="quote" for="quantity"></output><small id="afterBuy" aria-live="polite"></small>
+<button id="walletBuy" type="button">Buy with wallet</button><small id="buyUntil"></small></form></section>
+</div>
+<div data-view="renew" id="view-renew" hidden>
+<section id="billing" class="card" hidden aria-labelledby="billingTitle">
+<div class="line"><h2 id="billingTitle">Renew IPs</h2><span id="billRate"></span></div>
+<p id="billNotice" role="status" hidden></p>
+<div class="line" id="renewWallet"><strong id="renewFunds"></strong><button id="toWallet">Top up wallet</button></div>
+<div id="terms"></div><div class="line" id="autoControls"></div>
+<small id="billPolicy"></small>
+<small id="alertHint">Get a reminder 3 days before expiry. <a href="/portal#alertsCard">Set up Telegram alerts →</a></small>
+</section></div>
+<div data-view="wallet" id="view-wallet" hidden>
+<section class="card"><div class="line"><h2>Wallet</h2><span id="creditInfo"></span></div>
+<p id="walletHint"></p>
+<div id="funding"><h3>Top up wallet with QR</h3>
+<p>Add money now to cover future renewals or IP purchases.</p><button id="shortfall" hidden></button>
+<form id="fundForm"><label>Amount in USD<input type="number" inputmode="decimal" min="0.01" max="1000" step="0.01" value="1.50" required id="fundQty"></label>
+<button class="primary" id="fundPay" type="submit">Add money</button></form>
+<small>A deposit adds money only. For more IPs, open Buy IPs and choose Buy with wallet. Unused funds carry over.</small></div>
+<details id="debits" hidden open><summary>Wallet spending</summary><div id="charges"></div></details>
+</section>
+<section class="card" id="history"><h2>QR payments</h2><small>Latest 25 deposits, IP purchases and renewals</small><div id="orders"></div></section></div>
+<div data-view="usage" id="view-usage" hidden>
+<section class="card insight">
+<div id="usageStats"></div>
+<div class="line"><h2>Customer traffic</h2><select id="trafficPeriod" aria-label="Traffic period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="0">This month</option></select></div>
+<p id="monthlyData"></p>
+<div id="trafficDetail"><div id="trafficSummary"></div>
+<svg id="trafficChart" viewBox="0 0 600 120" preserveAspectRatio="none" aria-hidden="true"></svg>
+<div class="line"><small id="trafficStart"></small><small id="trafficEnd"></small></div>
+<details id="dailyUsage"><summary>Daily breakdown</summary><div id="dailyRows"></div></details>
+</div>
+<small>Totals include completed traffic records since tracking began. Days follow Cambodia time.</small>
+</section>
+<section id="topUsers" class="card insight"><div class="line"><h2>Highest usage</h2><button id="seeAllUsers">All customers</button></div>
+<small>Each customer’s total includes reserved data across their account, independent of the chart dates.</small>
+<div id="topRows"></div></section>
+</div></section>
+<dialog id="rateDialog" aria-labelledby="rateTitle">
+<form id="rateForm">
+<div class="dialogHead"><h2 id="rateTitle">Reseller price</h2><button id="closeRate" type="button">Close</button></div>
+<div class="dialogBody fields">
+<div><strong id="priceTarget"></strong><small id="priceOwner"></small></div>
+<div class="rateInfo"><strong id="priceCurrent"></strong><small id="priceDefault"></small></div>
+<label>Monthly USD per paid IP<input id="rateInput" type="number" inputmode="decimal" step="0.01" min="0.01" max="1000" required></label>
+<small id="sampleRate"></small>
+<small>Only this reseller’s future purchases and renewals change. Existing QR quotes stay valid. Auto-renew pauses if the rate exceeds their approved price.</small>
+<p id="rateError" role="alert"></p>
+</div>
+<div class="dialogActions"><button id="resetRate" type="button">Use default</button><button class="primary" id="saveRate">Save price</button></div>
+</form></dialog>
 <dialog id="edit" aria-labelledby="editTitle"><form id="customer"><div class="dialogHead"><h2 id="editTitle"></h2><button type="button" id="close">Close</button></div>
 <div class="dialogBody fields">
 <label>Customer name<input id="name" required maxlength="64"></label><div class="fieldPair"><label>Public IP slots<input type="number" id="limit" required min="1" max="65535"></label><label>Status<select id="status"><option value="0">Active</option><option value="1">Paused</option></select></label></div>

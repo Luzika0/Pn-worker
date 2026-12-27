@@ -428,6 +428,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
   }catch(e){
     if(e instanceof Error&&/no such table: (?:main\.)?reseller_applications/i.test(e.message))
       return json({error:"Apply upgrade-reseller-requests.sql to the portal database."},503);
+    if(e instanceof Error&&/no such table: (?:main\.)?reseller_(rates|price_overrides)\b/i.test(e.message))
+      return json({error:"Apply upgrade-reseller-prices.sql to enable reseller prices."},503);
     if(e instanceof Error&&/no such table: (?:main\.)?(portal_resellers|reseller_)/i.test(e.message))
       return json({error:"The reseller upgrade is not installed."},503);
     if(e instanceof Error&&/no such table: (?:main\.)?(business_|telegram_)/i.test(e.message))

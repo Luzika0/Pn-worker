@@ -17,11 +17,11 @@ try{
     p.on("dialog",d=>d.accept());
     p.setDefaultTimeout(3500);
     let created=false,order;
-    const directory={price:{cents:15,revision:0},members:Array.from({length:123},(_,i)=>({owner:String(i+1),enabled:1,name:"Dara "+i,purchased:11,allocated:3}))};
+    const directory={price:{cents:15,revision:0},members:Array.from({length:123},(_,i)=>({owner:String(i+1),enabled:1,name:"Dara "+i,cents:15,custom:0,price_revision:0,purchased:11,allocated:3}))};
     directory.members[99].name+="A".repeat(64);
     directory.members.push({name:"Applicant",owner:"240",enabled:null,request_id:"request-1",requested_at:1798086600});
     directory.members.push({name:"Another member",owner:"241",enabled:null,request_id:"request-2",requested_at:1798086700});
-    const data={...directory,usage:{month:"2026-12",bytes:2.9e9},enabled:1,purchased:11,allocated:3,checkout:true,orders:[],history:[{action:"Created",name:"Sok Dara",ip_limit:3,occurred_at:1798086600}],customers:[{expires_at:Math.floor(Date.now()/1000)+3600,name:"Sok Dara",handle:"11111111-1111-4111-8111-111111111111",blocked:0,ip_limit:3,quota_bytes:5000000000,used:0,live:2,revision:1}]};
+    const data={...directory,usage:{month:"2026-12",bytes:2.9e9,today:"2026-12-27",days:[{day:"2026-12-02",bytes:1e9},{day:"2026-12-25",bytes:1.2e9},{day:"2026-12-27",bytes:7e8}]},enabled:1,purchased:11,allocated:3,checkout:true,orders:[],history:[{action:"Created",name:"Sok Dara",ip_limit:3,occurred_at:1798086600}],customers:[{expires_at:Math.floor(Date.now()/1000)+3600,name:"Sok Dara",handle:"11111111-1111-4111-8111-111111111111",blocked:0,ip_limit:3,quota_bytes:5000000000,used:0,live:2,revision:1}]};
     const t=Math.floor(Date.now()/1000);
     data.billing={credit_cents:75,lifetime:0,confirmed:11,monthly:11,observed:t,first_day:t-2000000,
       following:t+86400,max_cents:null,invoices:[{due_at:t+86400,paid:0,quantity:10}],
@@ -47,6 +47,13 @@ try{
           assert.equal(b.action,"enable");data.billing.max_cents=15
         }
         return route.fulfill({json:{enabled:true}})
+      }
+      if(path==="/api/portal/admin/resellers/100/price"&&r.method()==="PUT"){
+        const {cents,defaultRevision,revision}=r.postDataJSON(),m=directory.members[99];
+        assert.equal(revision,m.price_revision);assert.equal(defaultRevision,0);
+        assert.ok(cents===null||cents===13);
+        m.cents=cents??15;m.custom=Number(cents!=null);m.price_revision=cents===null?"reset":"custom";
+        return route.fulfill({json:{ok:true}})
       }
       if(path.endsWith("/customers/renew")){
         assert.deepEqual(r.postDataJSON(),{days:30,customers:[{handle:data.customers[0].handle,revision:1}]});
@@ -101,27 +108,52 @@ try{
     await p.locator('[data-list="sellers"]').click();
     await p.getByText("Next",{exact:true}).click();
     await p.locator("#peopleSearch").fill("Dara 99");
+    await p.getByText("Price",{exact:true}).click();
+    await checkDialog("rateInput","closeRate","saveRate");
+    await p.fill("#rateInput","0.13");assert.match(await p.innerText("#sampleRate"),/1.30/);
+    await p.click("#saveRate");await p.getByText("$0.13/IP · Custom",{exact:true}).waitFor();await fits();
+    await p.getByText("Price",{exact:true}).click();
+    await checkDialog("rateInput","resetRate","saveRate");await p.click("#resetRate");
+    await p.getByText("$0.15/IP · Default",{exact:true}).waitFor();
     await p.getByText("Manage",{exact:true}).click();
     await p.locator("#supervise").waitFor();await fits();
+    const task=async key=>{await p.click('[data-tab="'+key+'"]');await p.locator("#view-"+key).waitFor();await fits()};
+    await task("renew");
     assert.equal(await p.locator("#billing button:visible").count(),0);
+    await task("wallet");assert.equal(await p.locator("#funding").isVisible(),false);
+    assert.equal(await p.locator('[data-tab="buy"]').isVisible(),false);
     await p.goto("https://test.invalid/reseller");
     await p.locator("#remaining").waitFor();await fits();
     assert.equal(await p.locator("#remaining").textContent(),"8");
+    assert.match(await p.innerText("#nextBill"),/1.50/);
+    assert.equal(await p.locator("#view-renew").isVisible(),true);
+    await p.click("#quickUsage");
     assert.match(await p.innerText("#monthlyData"),/2.90 GB in 2026-12/);
+    assert.match(await p.innerText("#trafficSummary"),/1.90 GB/);
+    await p.selectOption("#trafficPeriod","30");assert.match(await p.innerText("#trafficSummary"),/2.90 GB/);
+    await p.click("#dailyUsage summary");assert.equal(await p.locator("#dailyRows .line").count(),30);
+    await fits();await p.locator("#usageStats button").first().click();
+    assert.equal(await p.locator("#customerFilter").inputValue(),"online");
     await p.evaluate(()=>document.fonts.ready);
-    await p.locator("#funding summary").click();await fits();
-    assert.match(await p.innerText("#fundPay"),/1.50/);
+    await p.click("#quickWallet");await fits();
+    assert.match(await p.innerText("#fundPay"),/0.75/);
+    await p.locator("#fundQty").fill("3.00");
+    await p.click("#shortfall");assert.equal(await p.locator("#fundQty").inputValue(),"0.75");
     await p.locator("#fundQty").fill("2.25");
     assert.match(await p.innerText("#fundPay"),/2.25/);
+    await p.click("#billAction");
+    await p.click("#toWallet");assert.equal(await p.locator("#fundQty").inputValue(),"0.75");
+    await task("renew");
     await p.getByText("Enable auto-renew",{exact:true}).click();
     await p.getByText("Stop auto-renew").waitFor();await fits();
     assert.match(await p.innerText("#billNotice"),/Add \$0.75/);
     const term=p.locator(".term").first();
     assert.ok(await term.getByText("Renew with wallet").isDisabled());
-    await term.locator("input").fill("5");
+    await term.getByText("Use wallet balance for 5 paid IPs").click();
     assert.ok(await term.getByText("Renew with wallet").isEnabled());
     assert.match(await term.innerText(),/5 slots for \$0.75/);
     await fits();
+    await task("buy");
     const pay=p.getByRole("button",{name:"Pay with QR code",exact:true});
     const inputBox=await p.locator("#quantity").boundingBox(),payBox=await pay.boundingBox();
     assert.equal(payBox.height,inputBox.height);
@@ -147,6 +179,7 @@ try{
     assert.match(await p.locator("#quote").textContent(),/11 slots .*1.50/);
     await p.locator("#quantity").fill("20");
     assert.match(await p.locator("#quote").textContent(),/22 slots .*3.00/);
+    await task("customers");
     await p.selectOption("#customerFilter","expired");
     await p.getByText("No matching customers.").waitFor();
     await p.selectOption("#customerFilter","soon");
@@ -180,7 +213,7 @@ try{
     await p.click("#close");
     await p.locator("#new").click();await checkDialog("name","save");
     await p.click("#close");
-    await p.locator("#quantity").fill("10");
+    await task("buy");await p.locator("#quantity").fill("10");
     await pay.click();await p.waitForURL(checkout);
     assert.deepEqual(order,{quantity:10,revision:0});
     assert.deepEqual(errors,[]);

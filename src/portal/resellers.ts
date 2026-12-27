@@ -3,7 +3,7 @@ import qr from "qrcode-generator";
 import {HttpError,settings} from "./accounts";
 import {UUID,vlessLink} from "./plans";
 import {buy,checkPurchase} from "./reseller-pay";
-import {billingAction,billingDashboard,billingReady,price} from "./reseller-billing";
+import {billingAction,billingDashboard,billingReady,price,sellerPrice} from "./reseller-billing";
 
 type Body=Record<string,unknown>;
 type Balance={owner:string;enabled:number;purchased:number;allocated:number};
@@ -31,8 +31,8 @@ function missingApplications(error:unknown){
 export async function sellerProfile(db:D1Database,owner:string){
   try{
     const row=await db.prepare(`SELECT s.enabled,a.requested_at,a.declined_at,
-      coalesce((SELECT cents FROM reseller_pricing WHERE id=1),15) AS cents
-      FROM portal_members m LEFT JOIN portal_resellers s ON s.owner=m.telegram_sub
+      coalesce(s.cents,(SELECT cents FROM reseller_pricing WHERE id=1),15) AS cents
+      FROM portal_members m LEFT JOIN reseller_rates s ON s.owner=m.telegram_sub
       LEFT JOIN reseller_applications a ON a.owner=m.telegram_sub WHERE m.telegram_sub=?`)
       .bind(owner).first<{enabled:number|null;requested_at:number|null;declined_at:number|null;cents:number}>();
     if(!row)return {reseller:false};
@@ -40,7 +40,7 @@ export async function sellerProfile(db:D1Database,owner:string){
     return {reseller:state==="active",resellerProgram:{state,cents:row.cents}};
   }catch(e){
     // Preserve existing dashboards during a staged schema rollout.
-    if(missingApplications(e)){
+    if(missingApplications(e)||/no such table: (main\.)?reseller_rates/i.test(String(e))){
       try{return {reseller:!!await db.prepare("SELECT 1 FROM portal_resellers WHERE owner=? AND enabled=1").bind(owner).first()};}
       catch(old){e=old;}
     }
@@ -84,8 +84,9 @@ async function reviewApplication(db:D1Database,b:Body){
 export async function directory(db:D1Database,method:string,b:Body){
   if(method==="GET"){
     const list=(withRequests:boolean)=>db.prepare(`SELECT m.telegram_sub AS owner,m.display_name AS name,
-      r.enabled,r.purchased,r.allocated ${withRequests?",a.request_id,a.requested_at,a.declined_at":""}
+      r.enabled,r.purchased,r.allocated,p.cents,p.revision AS price_revision,p.custom ${withRequests?",a.request_id,a.requested_at,a.declined_at":""}
       FROM portal_members m LEFT JOIN reseller_balance r ON m.telegram_sub=r.owner
+      LEFT JOIN reseller_rates p ON p.owner=r.owner
       ${withRequests?"LEFT JOIN reseller_applications a ON a.owner=m.telegram_sub":""}
       WHERE m.telegram_sub NOT GLOB '*[^0-9]*' AND length(m.telegram_sub) BETWEEN 1 AND 32
       ORDER BY r.enabled DESC,m.display_name,m.telegram_sub`).all();
@@ -99,6 +100,7 @@ export async function directory(db:D1Database,method:string,b:Body){
   }
   if(method==="PATCH")return reviewApplication(db,b);
   if(method==="PUT"){
+    if("owner" in b)throw new HttpError(400,"Use the individual reseller price editor.");
     const saved=await db.prepare(`INSERT INTO reseller_pricing(id,cents,revision)
       SELECT 1,?,1 WHERE coalesce((SELECT revision FROM reseller_pricing WHERE id=1),0)=?
       ON CONFLICT(id) DO UPDATE SET cents=excluded.cents,revision=reseller_pricing.revision+1 RETURNING cents,revision`)
@@ -161,10 +163,24 @@ async function renewCustomers(db:D1Database,owner:string,b:Body){
 }
 
 type Scope={db:D1Database;owner:string;admin:boolean;hosts:string[];base:string;key?:string;rate:()=>Promise<void>};
+// Check both the selected account and the default the administrator saw.
+async function setSellerPrice(db:D1Database,owner:string,b:Body){
+  const cents=b.cents===null?null:integer(b.cents,1,100000);
+  if(typeof b.revision!=="string"&&!Number.isSafeInteger(b.revision))
+    throw new HttpError(400,"Refresh the price before editing.");
+  const saved=await db.prepare(`INSERT INTO reseller_price_overrides(owner,cents,version,changed_at)
+    SELECT owner,?,?,unixepoch() FROM reseller_rates
+    WHERE owner=? AND revision=? AND default_revision=?
+    ON CONFLICT(owner) DO UPDATE SET cents=excluded.cents,version=excluded.version,changed_at=excluded.changed_at
+    RETURNING owner`).bind(cents,crypto.randomUUID(),owner,b.revision,integer(b.defaultRevision,0,Number.MAX_SAFE_INTEGER)).first();
+  if(!saved)throw new HttpError(409,"Pricing changed. Refresh the reseller and try again.");
+  return sellerPrice(db,owner);
+}
 export async function resellerRoute(scope:Scope,path:string,method:string,b:Body){
   const {db,owner,admin,hosts,base,key}=scope;
   const balance=await db.prepare("SELECT * FROM reseller_balance WHERE owner=?").bind(owner).first<Balance>();
   if(!balance||(!admin&&!balance.enabled))throw new HttpError(403,"Reseller access is disabled");
+  if(admin&&path==="/price"&&method==="PUT")return setSellerPrice(db,owner,b);
   if(!path&&method==="GET"){
     const monthly=await billingReady(db);
     const [customers,orders,pricing,usage,history,billing]=await Promise.all([
@@ -179,7 +195,7 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
           (SELECT 1 FROM reseller_debits d WHERE d.id=o.id) THEN 'credit' ELSE i.kind END
           FROM reseller_intents i WHERE i.order_id=o.id) AS kind`:""}
         FROM reseller_orders o WHERE owner=? ORDER BY created_at DESC,id LIMIT 25`).bind(owner).all(),
-      price(db),resellerUsage(db,owner),activity(db,owner),monthly?billingDashboard(db,owner):null
+      sellerPrice(db,owner),resellerUsage(db,owner),activity(db,owner),monthly?billingDashboard(db,owner):null
     ]);
     return {...balance,billing,usage,history,price:pricing,checkout:monthly&&!admin&&!!key,customers:customers.results,orders:orders.results};
   }

@@ -24,11 +24,15 @@ export async function setCosts(db:D1Database,body:Record<string,unknown>){
 }
 
 export async function resellerUsage(db:D1Database,owner:string,now=Math.floor(Date.now()/1000)){
-  const {month,next}=period(null,now);
+  const {month,start}=period(null,now);
+  // Return the current Cambodia month plus enough history for a rolling 30-day chart.
+  const date=(seconds:number)=>new Date((seconds+offset)*1000).toISOString().slice(0,10);
+  const today=date(now),first=date(Math.min(start,now-29*86400));
   try{
-    const bytes=await db.prepare("SELECT coalesce(sum(bytes),0) AS n FROM business_reseller_daily WHERE owner=? AND day>=? AND day<?")
-      .bind(owner,month+"-01",next+"-01").first<number>("n");
-    return {month,bytes};
+    const {results:days}=await db.prepare("SELECT day,bytes FROM business_reseller_daily WHERE owner=? AND day BETWEEN ? AND ? ORDER BY day")
+      .bind(owner,first,today).all<{day:string;bytes:number}>();
+    const bytes=days.reduce((sum,d)=>sum+(d.day.startsWith(month)?d.bytes:0),0);
+    return {month,bytes,today,days};
   }catch(e){
     if(/no such table: (main\.)?business_reseller_daily/i.test(String(e)))return null;
     throw e;

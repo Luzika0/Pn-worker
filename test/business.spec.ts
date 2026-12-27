@@ -68,7 +68,8 @@ it("settles actual reseller bytes once, excludes open reservations, and isolates
   for(let i=0;i<2;i++)await run("INSERT INTO vpn_settlement VALUES('1','s','udp',100,150)");
   await run("UPDATE vpn_leases SET spent=350 WHERE id IN ('3','4')");
   const seller=await get("reseller",user);
-  expect(seller.usage).toMatchObject({bytes:250});
+  expect(seller.usage).toMatchObject({bytes:250,days:[{bytes:250}]});
+  expect(seller.usage.days[0].day).toBe(seller.usage.today);
   expect(seller).not.toHaveProperty("sellers");
   await run("UPDATE reseller_customers SET deleted_at=unixepoch() WHERE uuid='s'");
   const report=await get("admin/business");
