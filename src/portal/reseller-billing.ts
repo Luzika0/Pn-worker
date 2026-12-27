@@ -50,9 +50,11 @@ export const renewalBalances=`SELECT v.owner,v.due_at,v.paid,v.quantity-v.paid A
     AND (i.kind='credit' OR i.previous_id='bill:'||v.due_at||':'||v.paid)
   )`;
 
+export const upcomingShortfalls=`SELECT owner,due_at,amount_cents,credit_cents FROM (${renewalBalances})
+  WHERE due_at=(SELECT following FROM reseller_clock) AND credit_cents<amount_cents`;
+
 export async function upcomingShortfall(db:D1Database,owner:string){
-  return db.prepare(`SELECT due_at,amount_cents,credit_cents FROM (${renewalBalances})
-    WHERE owner=? AND due_at=(SELECT following FROM reseller_clock) AND credit_cents<amount_cents`)
+  return db.prepare(`SELECT due_at,amount_cents,credit_cents FROM (${upcomingShortfalls}) WHERE owner=?`)
     .bind(owner).first<{due_at:number;amount_cents:number;credit_cents:number}>();
 }
 

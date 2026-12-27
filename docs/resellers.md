@@ -29,6 +29,16 @@ When upgrading from per-purchase billing, lifetime purchases retain their origin
 - After approval the member refreshes `/portal` and chooses **Open reseller dashboard**. New sellers have zero slots until they purchase them. A declined member may apply again. A suspended reseller needs an admin to restore access.
 - Choose **Resellers** to manage enrolled sellers, or **All members** to enable an existing member directly. **Edit default** controls the standard price.
 
+## Find a reseller
+
+Open **Admin → Resellers**. Search for a name or Telegram ID, then narrow the list with **Filters** on a phone. Search applies to the whole selected tab, including later pages. Changing tabs keeps the search and resets the other filters.
+
+- **Resellers** lets you combine status, default or custom price, and IP capacity. Choose **IP shortage** to find sellers who have assigned more slots than they have funded.
+- **Low wallet** shows active sellers who need more credit for next month. Choose **Largest shortfall** to see the biggest gaps first. This uses the same calculation as the wallet reminder and skips pending top-ups and pending payments for that bill.
+- **All members** includes declined applicants and members who have never enrolled. **Requests** keeps the oldest applications first.
+
+Choose **Manage** to review a seller. **All resellers** returns to the same search and page. **Clear filters** restores the whole tab. Search runs locally on the loaded list. Choose **Refresh** to load recent changes.
+
 ## Reseller prices
 
 In **Admin → Resellers**, search by reseller name or Telegram ID. The list shows each effective monthly rate and whether it is custom or inherited.
@@ -50,7 +60,7 @@ The dashboard shows available IPs, wallet balance, this month's traffic and the 
 | Check next month | The dashboard compares your wallet with the unpaid part of next month’s bill, even if an older bill is still open. **Top up** fills in the difference. |
 | Deposit money | **Wallet** previews the new balance and how much you would still need. Confirm the amount before generating a QR. Resume or check a pending QR here. |
 | Track traffic | **Usage** shows the last 7 or 30 days, or this month in Cambodia. Daily totals include settled transfers for this reseller. A customer's account total may include open reservations and spans its quota period. |
-| Manage accounts | **Customers** lets you filter, search, sort and extend access. Use the counters in **Usage** to find online customers, upcoming expiries or IP restrictions. |
+| Manage accounts | In **Customers**, combine a name with a status and assigned IP range. Find accounts expiring within 24 hours, those nearing quota or customers with no expiry. Changing the search, filter or sort clears any bulk selection. |
 
 ## Operating the program
 

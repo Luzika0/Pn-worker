@@ -50,10 +50,37 @@ function paginate(list,index,id,change){
 }
 const pending=m=>m.enabled==null&&m.request_id&&!m.declined_at;
 let filter=new URLSearchParams(location.search).get("view")==="requests"?"requests":"";
+// Search only the rows already authorized for this view. Keep IDs as strings.
+const normalized=value=>value.normalize("NFKC").toLowerCase().trim();
+function matchesSearch(input){
+ const words=normalized(input).split(/\s+/);
+ return (name,id="")=>{
+   const text=normalized(name);
+   return words.every(word=>text.includes(word))||id.includes(words.join(""))
+ }
+}
+function reportResults(id,count,total,page,label){
+ const range=count>10?(10*page+1)+"–"+Math.min(10*page+10,count)+" of ":"";
+ const matches=(count===1?"match":"matches")+" · "+total+" total";
+ const noun=total===1?label.slice(0,-1):label;
+ $(id).textContent=range+count+" "+(count===total?noun:matches)
+}
+for(const [button,panel] of [["peopleMore","directoryTools"],["customerMore","tools"]]){
+ $(button).onclick=()=>$(button).setAttribute("aria-expanded",String($(panel).classList.toggle("open")))
+}
+function filterLabel(id,fields){
+ const n=fields.filter(Boolean).length;
+ $(id).textContent=n?"Filters ("+n+")":"Filters"
+}
+const directoryFields=["peopleStatus","peopleRate","peopleSlots","peopleSort"];
+let lowOnly=false;
 function selectList(value){
- filter=value;peoplePage=0;$("peopleSearch").value="";
+ filter=value;peoplePage=0;lowOnly=false;
+ for(const id of directoryFields)$(id).value="";
  people()
 }
+$("resetPeople").onclick=()=>{$("peopleSearch").value="";selectList(filter);$("peopleSearch").focus()};
+$("lowWallet").onclick=()=>{lowOnly=!lowOnly;peoplePage=0;people()};
 for(const b of $("sellerFilters").children)b.onclick=()=>selectList(b.dataset.list);
 async function decide(m,decision){
  const approve=decision==="approve";
@@ -93,8 +120,14 @@ $("closeRate").onclick=()=>$("rateDialog").close();
 $("rateForm").onsubmit=e=>{e.preventDefault();run(()=>saveRate(Math.round(Number($("rateInput").value)*100)))};
 $("resetRate").onclick=()=>run(()=>saveRate(null));
 $("editRate").onclick=()=>editRate({name:recipient,owner,custom:data.price.custom,cents:data.price.cents,price_revision:data.price.revision});
+function memberState(m){
+ return m.enabled?"active":m.enabled!=null?"suspended":pending(m)?"pending":m.declined_at?"declined":"member"
+}
+function capacity(m){
+ return m.allocated>m.purchased?"short":!m.purchased?"empty":m.allocated===m.purchased?"full":"open"
+}
 function people(){
- const q=$("peopleSearch").value.trim().toLowerCase();
+ const matches=matchesSearch($("peopleSearch").value);
  const requests=book.members.filter(pending).sort((a,b)=>a.requested_at-b.requested_at);
  const sellers=book.members.filter(m=>m.enabled!=null);
  if(!filter)filter=requests.length?"requests":sellers.length?"sellers":"all";
@@ -105,8 +138,26 @@ function people(){
    b.setAttribute("aria-pressed",String(b.dataset.list===filter))
  }
  const pool=filter==="requests"?requests:filter==="sellers"?sellers:book.members;
- const list=pool.filter(m=>(m.name+" "+m.owner).toLowerCase().includes(q));
+ const sellerView=filter==="sellers";
+ $("peopleMore").hidden=$("directoryTools").hidden=filter==="requests";
+ $("lowWallet").hidden=$("priceFilter").hidden=$("slotFilter").hidden=!sellerView;
+ $("memberStatus").disabled=$("memberStatus").hidden=sellerView;
+ $("sellerSort").disabled=$("sellerSort").hidden=!sellerView;
+ $("lowCount").textContent=sellers.filter(m=>m.shortfall_cents>0).length;
+ $("lowWallet").setAttribute("aria-pressed",String(lowOnly));
+ const status=$("peopleStatus").value,rate=$("peopleRate").value,slots=$("peopleSlots").value,sort=$("peopleSort").value;
+ filterLabel("peopleMore",[status,rate,slots,sort]);
+ const restricted=!!($("peopleSearch").value.trim()||status||rate||slots||lowOnly);
+ const list=pool.filter(m=>matches(m.name,m.owner)&&(!status||memberState(m)===status)&&
+   (!sellerView||((!lowOnly||m.shortfall_cents>0)&&(!rate||(m.custom?"custom":"default")===rate)&&(!slots||capacity(m)===slots))));
+ if(sort==="name")list.sort((a,b)=>a.name.localeCompare(b.name));
+ if(sort==="allocated")list.sort((a,b)=>b.allocated-a.allocated);
+ if(sort==="available")list.sort((a,b)=>Math.max(0,b.purchased-b.allocated)-Math.max(0,a.purchased-a.allocated));
+ if(sort==="gap")list.sort((a,b)=>(b.shortfall_cents||0)-(a.shortfall_cents||0));
+ if(sort==="price")list.sort((a,b)=>a.cents-b.cents);
  peoplePage=Math.min(peoplePage,Math.max(0,Math.ceil(list.length/10)-1));
+ reportResults("peopleResults",list.length,pool.length,peoplePage,filter==="all"?"members":filter==="requests"?"requests":"resellers");
+ $("resetPeople").hidden=!restricted&&!sort;
  $("people").replaceChildren();
  for(const m of paginate(list,peoplePage,"peoplePager",i=>{peoplePage=i;people()})){
    const person=pair(m.name,"Telegram "+m.owner);
@@ -123,14 +174,15 @@ function people(){
    if(enrolled)actions.unshift(btn("Price",()=>editRate(m)));
    if(enrolled)actions.unshift(btn("Manage",async()=>{
      selectedTask="";
-     owner=m.owner;recipient=m.name;page=0;$("customerSort").value=$("customerFilter").value=$("search").value="";
+     owner=m.owner;recipient=m.name;page=0;$("customerIPs").value=$("customerSort").value=$("customerFilter").value=$("search").value="";
      try{await refresh()}catch(e){owner="";throw e}
    },"primary"));
    if(enrolled)person.append(node("small",usd(m.cents)+"/IP · "+(m.custom?"Custom":"Default"),m.custom?"personal":""));
-   row("people",person,tag(m.enabled?"Active":enrolled?"Suspended":m.declined_at?"Declined":"Member",!m.enabled),
-    pair(enrolled?m.allocated+" / "+m.purchased:"—","Allocated IPs"),...actions)
+   const allocation=pair(enrolled?m.allocated+" / "+m.purchased:"—","Allocated IPs");
+   if(m.shortfall_cents>0)allocation.append(node("small","Wallet short "+usd(m.shortfall_cents)+" next month","balanceWarn"));
+   row("people",person,tag(m.enabled?"Active":enrolled?"Suspended":m.declined_at?"Declined":"Member",!m.enabled),allocation,...actions)
  }
- if(!list.length)$("people").append(node("p",q?"No matching Telegram members.":filter==="requests"?"No pending reseller requests.":filter==="sellers"?"No resellers yet. Enable someone from All members.":"No Telegram members yet.","empty"))
+ if(!list.length)$("people").append(node("p",restricted?"No matches. Try another search or clear the filters.":filter==="requests"?"No pending reseller requests.":filter==="sellers"?"No resellers yet. Enable someone from All members.":"No Telegram members yet.","empty"))
 }
 const slots=n=>n+Math.floor(n/10);
 const slotCount=n=>n+(n===1?" slot":" slots");
@@ -245,7 +297,7 @@ function overview(){
  showTask(selectedTask||(!admin&&location.hash.slice(1))||first)
 }
 function viewCustomers(filter="",sort=""){
- $("customerFilter").value=filter;$("customerSort").value=sort;$("search").value="";
+ $("customerFilter").value=filter;$("customerSort").value=sort;$("customerIPs").value=$("search").value="";
  selection.clear();page=0;customers();showTask("customers",true)
 }
 function volume(bytes){
@@ -430,21 +482,30 @@ function bulkState(){
  $("renewSelected").textContent="Extend access ("+selection.size+")"
 }
 function customers(){
- const q=$("search").value.trim().toLowerCase(),filter=$("customerFilter").value;
+ const matches=matchesSearch($("search").value),filter=$("customerFilter").value,ips=$("customerIPs").value;
+ const restricted=!!($("search").value.trim()||filter||ips),at=now();
  const list=data.customers.filter(c=>{
-  if(!c.name.toLowerCase().includes(q))return false;
-  const expired=!!c.expires_at&&c.expires_at<=now(),quota=!!c.quota_bytes&&c.used>=c.quota_bytes;
+  if(!matches(c.name))return false;
+  if(ips&&(c.ip_limit===1?"one":c.ip_limit<=3?"few":"many")!==ips)return false;
+  const expired=!!c.expires_at&&c.expires_at<=at,quota=!!c.quota_bytes&&c.used>=c.quota_bytes;
   const active=data.enabled&&!c.blocked&&!expired&&!quota&&c.funded!==0;
   if(filter==="billing")return !expired&&c.funded<c.ip_limit;
-  return !filter||{online:c.live>0,active,soon:!c.blocked&&!expired&&!!c.expires_at&&c.expires_at<=now()+604800,
-    expired,paused:!!c.blocked,quota}[filter]
+  const expiring=!c.blocked&&c.expires_at>at;
+  return !filter||{online:c.live>0,offline:c.live===0,active,today:expiring&&c.expires_at<=at+86400,
+    soon:expiring&&c.expires_at<=at+604800,unlimited:!c.expires_at,
+    expired,paused:!!c.blocked,nearly:c.quota_bytes>0&&!quota&&c.used>=c.quota_bytes*.8,quota}[filter]
  });
  const order=$("customerSort").value;
  if(order==="name")list.sort((a,b)=>a.name.localeCompare(b.name));
  if(order==="usage")list.sort((a,b)=>b.used-a.used);
+ if(order==="live")list.sort((a,b)=>b.live-a.live);
+ if(order==="limit")list.sort((a,b)=>b.ip_limit-a.ip_limit);
  if(order==="expiry")list.sort((a,b)=>(a.expires_at??Infinity)-(b.expires_at??Infinity));
  $("customers").replaceChildren();$("customerCount").textContent="Customers ("+data.customers.length+")";
  page=Math.min(page,Math.max(0,Math.ceil(list.length/10)-1));
+ filterLabel("customerMore",[filter,ips,order]);
+ reportResults("customerResults",list.length,data.customers.length,page,"customers");
+ $("resetCustomers").hidden=!restricted&&!order;
  const visible=paginate(list,page,"customerPager",i=>{page=i;customers()});
  $("selectPage").disabled=!visible.some(renewable);
  $("selectPage").onclick=()=>{
@@ -467,7 +528,7 @@ function customers(){
   row("customers",label,pair(c.live+" / "+(c.funded??c.ip_limit)+" IPs",(c.used/1e9).toFixed(2)+" / "+(c.quota_bytes?c.quota_bytes/1e9:"∞")+" GB"),
    tag(state,state!=="Active"),btn("Link & QR",()=>showLink(c.handle)),btn("Edit",()=>edit(c)))
  }
- if(!list.length)$("customers").append(node("p",q||filter?"No matching customers.":"Add a customer to generate a VLESS link.","empty"))
+ if(!list.length)$("customers").append(node("p",restricted?"No matching customers.":"Add a customer to generate a VLESS link.","empty"))
 }
 $("clearSelected").onclick=()=>{selection.clear();customers()};
 $("bulkForm").onsubmit=e=>{
@@ -608,7 +669,10 @@ async function refresh(){
 }
 $("refresh").onclick=()=>run(refresh);
 $("all").onclick=()=>run(async()=>{owner="";await refresh()});
-$("peopleSearch").oninput=()=>{peoplePage=0;people()};for(const id of ["search","customerFilter","customerSort"])$(id).oninput=()=>{page=0;selection.clear();customers()};$("quantity").oninput=quote;
+for(const id of ["peopleSearch",...directoryFields])$(id).oninput=()=>{peoplePage=0;people()};
+for(const id of ["search","customerFilter","customerIPs","customerSort"])$(id).oninput=()=>{page=0;selection.clear();customers()};
+$("resetCustomers").onclick=()=>{viewCustomers();$("search").focus()};
+$("quantity").oninput=quote;
 run(async()=>{
  await refresh();
  if(admin)return;

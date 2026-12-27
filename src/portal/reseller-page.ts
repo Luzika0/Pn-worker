@@ -46,7 +46,8 @@ details summary{cursor:pointer;font-weight:800;font-size:18px}.pager{margin-top:
 #sellerFilters button[aria-pressed=true]{background:#103640;color:white}
 #sellerFilters b{background:#ff9000;color:#281901;border-radius:12px;min-width:21px;padding:2px 6px;font-size:12px}
 :focus-visible{outline:3px solid #ff9000;outline-offset:3px}
-@media(max-width:560px){#sellerFilters button{flex:1;padding:8px;font-size:13px}#sellerFilters button:last-child{flex-basis:100%}}
+@media(max-width:560px){#sellerFilters button{flex:auto;padding:7px 4px;font-size:13px;gap:4px}}
+@media(max-width:360px){#sellerFilters button:last-child{flex-basis:100%}}
 /* Keep long names, native date fields and action rows within their cards. */
 #sellerName,.figures,.row>*,.grid>*,form,label{min-width:0;overflow-wrap:anywhere}
 #sellerName{flex:1 1 180px}
@@ -140,15 +141,45 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
  .share{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
  #qr{width:min(100%,clamp(150px,calc(100dvh - 128px),240px))}
 }
-#tools{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin:16px 0}
-#tools label{flex:1 1 144px}
+.findRow{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+#peopleSearch{flex:1 1 220px;font-size:16px}
+#lowWallet{display:flex;align-items:center;justify-content:center;gap:8px;color:#924206;background:#fff4e4;border:1px solid #ffd399}
+#lowWallet[aria-pressed=true]{background:#984400;color:white;border-color:#984400}
+#lowCount{font-variant-numeric:tabular-nums;background:#ff9000;border-radius:16px;color:#301c03;padding:2px 7px;font-size:12px}
+.filterButton{display:none}
+.filterButton::after{content:"＋";margin-left:6px}
+.filterButton[aria-expanded=true]::after{content:"−"}
+.filterGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px;align-items:end;margin-top:14px}
+.filterGrid label{font-size:13px;color:#476369}
+.filterGrid select{color:#133940;font-size:14px;padding-inline:10px}
+.filterGrid select:has(option:checked:not([value=""])){border-color:#09847e;background:#edfbfa}
+.resultLine{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;min-height:44px;margin-top:5px}
+.resultLine button{font-size:14px;background:transparent;text-decoration:underline;text-underline-offset:3px;padding:6px 0}
+.resultLine small{font-weight:750;font-variant-numeric:tabular-nums}
+#people .balanceWarn{color:#984400;font-weight:800}
+@media(max-width:760px){
+ .filterButton{display:block}
+ .filterGrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #tools label{grid-row:3}
+ #tools label:nth-child(2){grid-column:1/-1;grid-row:2}
+ #directoryTools:not(.open),#tools:not(.open) label{display:none}
+ #lowWallet,.filterButton,#selectPage{flex:auto;font-size:14px;padding:8px 6px}
+ #peopleSearch{flex-basis:100%}
+ #search{font-size:16px}
+ .filterGrid select{padding-inline:6px}
+}
+@media(max-width:370px){
+ .filterGrid{grid-template-columns:minmax(0,1fr)}
+ #tools label,#tools label:nth-child(2){grid-row:auto}
+ #selectPage{grid-row:2}
+}
 #customers .choose{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px}
 #customers .choose input{min-height:20px;width:20px;margin:0;accent-color:#06746c}
 #bulkForm{background:#effafa;padding:14px;border-radius:14px;display:flex;gap:12px;align-items:end;flex-wrap:wrap}
 #bulkForm label{flex:1 1 135px}#bulkForm button{flex:1 1 125px}
 #activityRows{max-height:380px;overflow:auto}
 #activityRows .line{border-top:1px solid #d6e7e7;padding:12px 0;overflow-wrap:anywhere}
-@media(max-width:480px){#tools>*,#tools label{flex-basis:100%}#customers .row{grid-template-columns:minmax(0,1fr) minmax(0,auto)}}
+@media(max-width:480px){#customers .row{grid-template-columns:minmax(0,1fr) minmax(0,auto)}}
 #billing{display:grid;gap:12px;overflow-wrap:anywhere}
 #billing>*,.term>*,.billingActions>*{min-width:0}
 #creditInfo{font-size:16px;font-weight:800;color:#00645f}
@@ -330,13 +361,24 @@ ${supportStyles}
 <div><small>Default monthly price per IP</small><strong id="priceLabel"></strong></div>
 </div><button id="editPrice" aria-controls="priceForm" aria-expanded="false">Edit default</button></div>
 <form id="priceForm" hidden><label>Default monthly price per IP in USD<input id="price" type="number" required step=".01" min=".01" max="1000"></label><button class="primary">Save price</button><small>Only resellers who use the default price are affected. Custom prices stay the same.</small></form></div>
-<div class="card"><div class="line"><h2>Manage resellers</h2><input id="peopleSearch" type="search" placeholder="Search by name or Telegram ID" aria-label="Find member"></div>
-<small>Choose Price to set a monthly rate for one reseller. All others follow the default.</small>
+<div class="card"><h2>Manage resellers</h2>
 <div id="sellerFilters" role="group" aria-label="Show members">
 <button data-list="requests">Requests <b id="requestCount">0</b></button>
 <button data-list="sellers">Resellers</button>
 <button data-list="all">All members</button>
 </div>
+<div class="findRow">
+<input id="peopleSearch" type="search" placeholder="Name or Telegram ID" aria-label="Find member" autocomplete="off" aria-controls="people">
+<button id="peopleMore" class="filterButton" aria-controls="directoryTools" aria-expanded="false" hidden>Filters</button>
+<button id="lowWallet" aria-pressed="false" hidden>Low wallet <b id="lowCount"></b></button>
+</div>
+<div id="directoryTools" class="filterGrid">
+<label>Status<select id="peopleStatus"><option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option><optgroup label="Other members" id="memberStatus"><option value="pending">Pending</option><option value="declined">Declined</option><option value="member">Member only</option></optgroup></select></label>
+<label id="priceFilter">Price per IP<select id="peopleRate"><option value="">All prices</option><option value="custom">Custom</option><option value="default">Default</option></select></label>
+<label id="slotFilter">IP capacity<select id="peopleSlots"><option value="">Any capacity</option><option value="open">Available</option><option value="full">Fully assigned</option><option value="short">IP shortage</option><option value="empty">No IPs yet</option></select></label>
+<label>Sort by<select id="peopleSort"><option value="">Default order</option><option value="name">Name A–Z</option><optgroup label="Resellers" id="sellerSort"><option value="allocated">Most assigned</option><option value="available">Most available</option><option value="gap">Largest shortfall</option><option value="price">Lowest price</option></optgroup></select></label>
+</div>
+<div class="resultLine"><small id="peopleResults" role="status"></small><button id="resetPeople" hidden>Clear filters</button></div>
 <div id="people"></div><div class="line pager" id="peoplePager"></div></div></section>
 <section id="panel" hidden>
 <div id="back" hidden class="card">
@@ -368,10 +410,13 @@ ${supportStyles}
 <div data-view="customers" id="view-customers" hidden>
 <section class="card"><div class="line" id="customersHeading"><h2 id="customerCount">Customers</h2><input type="search" id="search" placeholder="Search by name" aria-label="Find customer"><button class="primary" id="new">+ Add customer</button></div>
 <small>Expired or deleted accounts return their slots when any open connections finish. Paused accounts keep theirs.</small>
-<div id="tools">
-<label>Show customers<select id="customerFilter"><option value="">All customers</option><option value="online">Online</option><option value="active">Active</option><option value="soon">Expires in 7 days</option><option value="expired">Expired</option><option value="paused">Paused</option><option value="billing">Billing lock or reduced IPs</option><option value="quota">Quota reached</option></select></label>
-<label>Sort by<select id="customerSort"><option value="">Newest</option><option value="expiry">Earliest expiry</option><option value="name">Name</option><option value="usage">Highest usage</option></select></label>
+<div id="tools" class="filterGrid">
+<button id="customerMore" class="filterButton" aria-controls="customerFilter customerIPs customerSort" aria-expanded="false">Filters</button>
+<label>Show customers<select id="customerFilter"><option value="">All customers</option><option value="online">Online</option><option value="offline">Offline</option><option value="active">Active</option><option value="today">Expires in 24 hours</option><option value="soon">Expires in 7 days</option><option value="unlimited">No expiry</option><option value="expired">Expired</option><option value="paused">Paused</option><option value="billing">Billing lock or reduced IPs</option><option value="nearly">80–99% quota used</option><option value="quota">Quota reached</option></select></label>
+<label>Assigned IPs<select id="customerIPs"><option value="">Any limit</option><option value="one">1 IP</option><option value="few">2–3 IPs</option><option value="many">4+ IPs</option></select></label>
+<label>Sort by<select id="customerSort"><option value="">Newest</option><option value="expiry">Earliest expiry</option><option value="name">Name</option><option value="usage">Highest usage</option><option value="live">Most IPs online</option><option value="limit">Most assigned IPs</option></select></label>
 <button id="selectPage">Select this page</button></div>
+<div class="resultLine"><small id="customerResults" role="status"></small><button id="resetCustomers" hidden>Clear filters</button></div>
 <form id="bulkForm" hidden><label>Extend by days<input type="number" required min="1" max="365" step="1" id="extendDays" value="30"></label>
 <button class="primary" id="renewSelected">Renew selected</button><button id="clearSelected" type="button">Clear selection</button>
 <small>This extends customer access only. It does not pay your IP bill. Active accounts extend from expiry and expired accounts restart today.</small></form>

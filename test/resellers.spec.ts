@@ -497,6 +497,10 @@ it("warns only the linked seller at seven days and one day using their rate, exc
   await paid({kind:"credit",amountCents:129,revision});
   await linkSeller();
   expect((await ok("/me")).resellerProgram.walletGap).toEqual({amount_cents:130,credit_cents:129,due_at:feb});
+  const directory=await ok(list,admin);
+  expect(directory.members.find((m:{owner:string})=>m.owner==="42")).toMatchObject({shortfall_cents:1});
+  expect(directory.members.find((m:{owner:string})=>m.owner==="77").shortfall_cents).toBeNull();
+  expect((await call(list,user)).status).toBe(401);
   expect((await ok("/me",other)).resellerProgram.walletGap).toBeUndefined();
   expect(await reminders(feb-7*day-1)).toEqual([]);
   const messages=await reminders(feb-7*day);
@@ -521,11 +525,13 @@ it("skips unlinked, suspended, pending and funded wallets, and clears the portal
   const message=await reminders(at+600);
   expect(message[0].text).toContain("Top up for full auto-renewal.");
   await clock(feb-day);await create({kind:"credit",amountCents:1});
+  expect((await application()).shortfall_cents).toBeNull();
   expect(await reminders(feb-day)).toEqual([]);
   expect((await ok("/me")).resellerProgram.walletGap).toBeUndefined();
   expect((await notify()).status).toBe(200);
   expect((await ok(route)).billing.credit_cents).toBe(150);
   expect(await reminders(feb-day+300)).toEqual([]);
+  expect((await application()).shortfall_cents).toBeNull();
   expect((await ok("/me")).resellerProgram.walletGap).toBeUndefined();
   await clock(feb);await autoRenew(db);
   expect(await ok(route)).toMatchObject({purchased:11,billing:{credit_cents:0}});
@@ -535,6 +541,7 @@ it("counts only the unpaid part, then stops the reminder if the bill is settled"
   await linkSeller();await clock(feb-2*day);
   await paid(renew(4));
   expect((await ok("/me")).resellerProgram.walletGap).toEqual({amount_cents:90,credit_cents:25,due_at:feb});
+  expect((await application()).shortfall_cents).toBe(65);
   const first=await reminders(feb-day,false);
   expect(first[0].text).toContain("6 IPs · $0.90 remaining. Wallet $0.25. Short by $0.65.");
   expect(first[0].text).toContain("Renew manually.");

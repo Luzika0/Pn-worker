@@ -3,7 +3,7 @@ import qr from "qrcode-generator";
 import {HttpError,settings} from "./accounts";
 import {UUID,vlessLink} from "./plans";
 import {buy,checkPurchase} from "./reseller-pay";
-import {billingAction,billingDashboard,billingReady,price,sellerPrice,upcomingShortfall} from "./reseller-billing";
+import {billingAction,billingDashboard,billingReady,price,sellerPrice,upcomingShortfall,upcomingShortfalls} from "./reseller-billing";
 
 type Body=Record<string,unknown>;
 type Balance={owner:string;enabled:number;purchased:number;allocated:number};
@@ -85,9 +85,11 @@ async function reviewApplication(db:D1Database,b:Body){
 export async function directory(db:D1Database,method:string,b:Body){
   if(method==="GET"){
     const list=(withRequests:boolean)=>db.prepare(`SELECT m.telegram_sub AS owner,m.display_name AS name,
+      g.amount_cents-g.credit_cents AS shortfall_cents,
       r.enabled,r.purchased,r.allocated,p.cents,p.revision AS price_revision,p.custom ${withRequests?",a.request_id,a.requested_at,a.declined_at":""}
       FROM portal_members m LEFT JOIN reseller_balance r ON m.telegram_sub=r.owner
       LEFT JOIN reseller_rates p ON p.owner=r.owner
+      LEFT JOIN (${upcomingShortfalls}) g ON g.owner=r.owner
       ${withRequests?"LEFT JOIN reseller_applications a ON a.owner=m.telegram_sub":""}
       WHERE m.telegram_sub NOT GLOB '*[^0-9]*' AND length(m.telegram_sub) BETWEEN 1 AND 32
       ORDER BY r.enabled DESC,m.display_name,m.telegram_sub`).all();
