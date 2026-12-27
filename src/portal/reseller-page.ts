@@ -148,7 +148,7 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
 #bulkForm label{flex:1 1 135px}#bulkForm button{flex:1 1 125px}
 #activityRows{max-height:380px;overflow:auto}
 #activityRows .line{border-top:1px solid #d6e7e7;padding:12px 0;overflow-wrap:anywhere}
-@media(max-width:480px){#tools>*{flex-basis:100%}#customers .row{grid-template-columns:minmax(0,1fr) minmax(0,auto)}}
+@media(max-width:480px){#tools>*,#tools label{flex-basis:100%}#customers .row{grid-template-columns:minmax(0,1fr) minmax(0,auto)}}
 #billing{display:grid;gap:12px;overflow-wrap:anywhere}
 #billing>*,.term>*,.billingActions>*{min-width:0}
 #creditInfo{font-size:16px;font-weight:800;color:#00645f}
@@ -163,7 +163,7 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
 #capacityPanel>.hero{padding-block:18px}
 #capacityPanel .big{line-height:1.25}
 #supervise{padding:8px 4px 0}
-#walletBuy,#buyUntil{grid-column:1/-1}
+#walletBuy,#buyUntil,#afterBuy{grid-column:1/-1}
 #walletBuy{margin-top:8px;white-space:normal}
 #billing details{border-top:1px solid #dce9e9;padding-top:12px}
 #autoControls{border-top:1px solid #dce9e9;padding-top:12px}
@@ -210,9 +210,9 @@ ${supportStyles}
 <section id="topup" class="card"><h2>Buy more IPs</h2><p id="unit"></p>
 <form id="purchase">
 <label for="quantity">Quantity</label>
-<input type="number" id="quantity" min="1" max="10000" required value="10" aria-describedby="quote">
+<input type="number" id="quantity" min="1" max="10000" required value="10" aria-describedby="quote afterBuy">
 <button class="primary" id="pay" type="submit"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 11v4h3v4m3-8v3m-7 4h2m4 0h2"/></svg>Pay with QR code</button>
-<output id="quote" for="quantity"></output>
+<output id="quote" for="quantity"></output><small id="afterBuy" aria-live="polite"></small>
 <button id="walletBuy" type="button">Buy with wallet</button><small id="buyUntil"></small></form></section>
 <div id="supervise" hidden><small id="sales"></small></div></div>
 <section id="billing" class="card" hidden aria-labelledby="billingTitle">

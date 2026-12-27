@@ -134,12 +134,16 @@ try{
     }
     assert.ok(await pay.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.scrollHeight<=el.clientHeight));
     assert.equal(await p.locator("#quantity").inputValue(),"1");
+    assert.match(await p.innerText("#quote"),/1 slot · \$0.15/);
+    assert.match(await p.innerText("#afterBuy"),/11 → 12 slots · 9 available/);
+    assert.equal(await p.locator("#walletBuy.primary").count(),1);
     await p.locator("#walletBuy").click();
     await p.getByText("IPs added from your wallet.").waitFor();
     assert.equal(await p.locator("#remaining").textContent(),"9");
     assert.match(await p.innerText("#creditInfo"),/0.60/);
     await p.locator("#quantity").fill("10");
     assert.ok(await p.locator("#walletBuy").isDisabled());
+    assert.equal(await p.locator("#pay.primary").count(),1);
     assert.match(await p.locator("#quote").textContent(),/11 slots .*1.50/);
     await p.locator("#quantity").fill("20");
     assert.match(await p.locator("#quote").textContent(),/22 slots .*3.00/);
