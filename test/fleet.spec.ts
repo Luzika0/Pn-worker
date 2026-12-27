@@ -75,6 +75,7 @@ async function activate(host=fields.host){
   const n=await enroll(host);
   await db.prepare("UPDATE pn_nodes SET checked=unixepoch(),rtt=12 WHERE id=?").bind(n.id).run();
   await manage(db,config,{id:n.id,action:"activate",revision:2});
+  expect(await (await n.beat(10,n.stamp+11000)).json()).toMatchObject({accept:true});
   return n
 }
 const enable=(mode="vps")=>manage(db,config,{action:"policy",revision:0,...defaults,mode});
@@ -86,16 +87,19 @@ it("checks heartbeats, idle proof, replay, host deltas, policy conflicts, drain,
   const action=(action:string,revision:number)=>manage(db,config,{id,action,revision});
   await expect(action("activate",2)).rejects.toThrow(/probe/);
   await db.prepare("UPDATE pn_nodes SET checked=unixepoch(),rtt=12").run();
-  await action("activate",2);await enable();
+  await action("activate",2);
+  await expect(enable()).rejects.toThrow(/heartbeat/);
+  await beat(10,stamp+11000);await enable();
   await expect(enable()).rejects.toThrow(/Refresh/);
   await expect(action("rotate",3)).rejects.toThrow(/Drain/);
-  expect(await (await beat(150,stamp+2000)).json()).toEqual({accept:true,max:500});
-  await beat(50,stamp+4000);
+  expect(await (await beat(150,stamp+12000)).json()).toEqual({accept:true,max:500});
+  await beat(50,stamp+14000);
   expect((await overview(db,config)).nodes[0].used).toBe(190);
   await action("drain",3);
-  expect(await (await beat(60,stamp+6000)).json()).toMatchObject({accept:false});
-  await action("rotate",4);expect((await beat(100,stamp+8000)).status).toBe(403);
-  await action("revoke",5);expect((await snapshot(db)).nodes).toHaveLength(0)
+  expect(await (await beat(60,stamp+16000)).json()).toMatchObject({accept:false});
+  await action("rotate",4);expect((await beat(100,stamp+18000)).status).toBe(403);
+  await action("revoke",5);expect((await snapshot(db)).nodes).toHaveLength(0);
+  expect((await newNode(db,fields,config)).id).not.toBe(id)
 });
 it("keeps direct traffic separate, respects cutoff at 450 GB, excludes stale or busy servers",async()=>{
   const s=table(),n=s.nodes[0];
@@ -184,11 +188,15 @@ it("guards provisioning with explicit configuration, budget, deduplication and m
     FLEET_PROVISION_KEY:"q".repeat(32),FLEET_PROVISION_URL:"https://provider.example.org/signup"};
   const send=vi.fn(async()=>new Response(null,{status:503}));
   await provision(db,e,s,now,send);
-  Object.assign(s.policy,{automatic:true,maxNodes:5,nodeCents:500,monthlyCents:900});
-  await provision(db,e,s,now,send);expect(send).not.toHaveBeenCalled();
-  s.policy.monthlyCents=1000;
-  await Promise.all([provision(db,e,s,now,send),provision(db,e,s,now,send)]);
-  await provision(db,e,s,now+86405,send);
+  const automatic={...s.policy,action:"policy",automatic:true,maxNodes:5,nodeCents:500,monthlyCents:900};
+  await expect(manage(db,config,{...automatic,revision:1})).rejects.toThrow(/provider/);
+  await manage(db,e,{...automatic,revision:1});
+  const low=await snapshot(db);
+  await provision(db,e,low,now,send);expect(send).not.toHaveBeenCalled();
+  await manage(db,e,{...automatic,monthlyCents:1000,revision:2});
+  const within=await snapshot(db);
+  await Promise.all([provision(db,e,within,now,send),provision(db,e,within,now,send)]);
+  await provision(db,e,within,now+86405,send);
   expect(send).toHaveBeenCalledTimes(1);
   expect(await db.prepare("SELECT status FROM pn_requests").first("status")).toBe("review")
 });
@@ -231,4 +239,45 @@ it("creates a single DNS-only record for an observed public address when explici
   await nodeEndpoint(db,e,id,"join",r,JSON.stringify({token}));
   expect(send).toHaveBeenCalledTimes(1);
   expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toMatchObject({type:"A",name:id+".nodes.example.org",content:"8.8.4.4",proxied:false})
+});
+
+it("honours a single authorized order, applies an idempotency key, and rejects a stale policy",async()=>{
+  await activate();await enable("balanced");
+  const e={...config,FLEET_DNS_TOKEN:"fixture",FLEET_DNS_ZONE:"0".repeat(32),FLEET_DNS_SUFFIX:"nodes.example.org",
+    FLEET_PROVISION_KEY:"q".repeat(32),FLEET_PROVISION_URL:"https://provider.example.org/signup"};
+  await manage(db,e,{...defaults,action:"policy",mode:"vps",automatic:true,maxNodes:2,nodeCents:500,monthlyCents:1200,revision:1});
+  const within=await snapshot(db);
+  const send=vi.fn(async(_url:RequestInfo|URL,init?:RequestInit)=>{
+    const body=String(init?.body),h=new Headers(init?.headers),msg=JSON.parse(body);
+    expect(h.get("Idempotency-Key")).toBe(msg.requestId);
+    expect(h.get("X-PN-Signature")).toBe(await mac(e.FLEET_PROVISION_KEY,now+"."+body));
+    expect(init?.redirect).toBe("manual");
+    return Response.json({requestId:msg.requestId,accepted:true,monthlyCents:450})
+  });
+  await provision(db,e,within,now,send);
+  expect(await db.prepare("SELECT status FROM pn_requests").first("status")).toBe("accepted");
+  await manage(db,e,{...defaults,action:"policy",revision:2});
+  await provision(db,e,within,now+86405,send);
+  expect(send).toHaveBeenCalledTimes(1)
+});
+
+it("skips the blocked Container, fails closed when no VPS remains and recovers after reset",async()=>{
+  const s=table();s.policy.mode="container";s.policy.marginGB=15;s.bytes=435*GB;
+  s.nodes[0].ready=0;s.nodes[1].state="drain";
+  const open=vi.fn().mockResolvedValue("ok");
+  const ac=new AbortController();
+  await expect(choose(s,"member","PNH",ac.signal,open,new Map())).rejects.toThrow("No eligible relay");
+  expect(open).not.toHaveBeenCalled();
+  s.bytes=0;
+  expect((await choose(s,"member","PNH",ac.signal,open,new Map())).target).toBeNull()
+});
+
+it("keeps Container overload cooldowns local to their shard and rescues a failed canary control connection",async()=>{
+  const s=table(),history=new Map(),ac=new AbortController();
+  s.policy.mode="container";s.policy.canary=1;
+  const open=vi.fn().mockRejectedValueOnce(Error("busy")).mockResolvedValue("ok");
+  const chosen=await choose(s,"a","PNH",ac.signal,open,history,"shard-one");
+  expect(chosen.target).toBeTruthy();
+  expect(rank(s,"a","PNH",now,history,"shard-one")).not.toContain(null);
+  expect(rank(s,"a","PNH",now,history,"shard-two")[0]).toBeNull()
 });

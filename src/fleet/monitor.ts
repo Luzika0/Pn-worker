@@ -24,7 +24,9 @@ export async function provision(db:D1Database,env:FleetEnv,s:Snapshot,now:number
   // verified by the operator removes the reserved cost.
   const added=await db.prepare(`INSERT INTO pn_requests(id,created,cost,status)
     SELECT ?1,?2,?3,'pending'
-    WHERE EXISTS (SELECT 1 FROM pn_policy WHERE revision=?4)
+    WHERE EXISTS (SELECT 1 FROM pn_policy WHERE revision=?4 AND json_extract(settings,'$.automatic')=1
+      AND json_extract(settings,'$.mode')<>'off' AND json_extract(settings,'$.nodeCents')=?3
+      AND json_extract(settings,'$.maxNodes')=?5 AND json_extract(settings,'$.monthlyCents')=?6)
       AND NOT EXISTS (SELECT 1 FROM pn_requests WHERE created>?2-86400 OR status IN ('pending','review'))
       AND NOT EXISTS (SELECT 1 FROM pn_nodes WHERE state IN ('pending','standby') AND external=1)
       AND (SELECT count(*) FROM pn_nodes WHERE state!='revoked')<?5
@@ -43,11 +45,12 @@ export async function provision(db:D1Database,env:FleetEnv,s:Snapshot,now:number
     const body=JSON.stringify({requestId:id,limitCents:p.nodeCents,region:template.region,minimumMbps:template.mbps,
       minimumTransferGB:template.allowance/1e9,expiresAt:time()+900,origin:env.PORTAL_ORIGIN,...entry});
     const signature=await mac(env.FLEET_PROVISION_KEY!,now+"."+body);
+    if(!await db.prepare("SELECT 1 FROM pn_policy WHERE revision=?").bind(s.revision).first())throw Error();
     const res=await send(url.toString(),{method:"POST",redirect:"manual",signal:AbortSignal.timeout(12000),
       headers:{"Content-Type":"application/json","Idempotency-Key":id,"X-PN-Time":String(now),"X-PN-Signature":signature},body});
     if(!res.ok)throw Error();
     const result=await res.json<{requestId:string;accepted:boolean;monthlyCents:number}>();
-    if(!result.accepted||result.requestId!==id||!Number.isInteger(result.monthlyCents)||result.monthlyCents<0||result.monthlyCents>p.nodeCents)throw Error();
+    if(result.accepted!==true||result.requestId!==id||!Number.isInteger(result.monthlyCents)||result.monthlyCents<0||result.monthlyCents>p.nodeCents)throw Error();
     await db.prepare("UPDATE pn_requests SET status='accepted' WHERE id=?").bind(id).run();
   }catch{
     await db.prepare("UPDATE pn_requests SET status='review' WHERE id=?").bind(id).run();
@@ -77,8 +80,9 @@ export async function monitor(db:D1Database,env:FleetEnv,now=time()){
       if(result.ok&&n.external&&n.state==="standby"&&p.automatic&&wasOk&&n.generation===1){
         await db.prepare(`UPDATE pn_nodes SET state='active',activated=?,changed=?,revision=revision+1
           WHERE id=? AND state='standby' AND revision=? AND EXISTS(
-          SELECT 1 FROM pn_requests WHERE node=pn_nodes.id AND status='accepted')`)
-          .bind(now,now,n.id,n.revision).run();
+          SELECT 1 FROM pn_requests WHERE node=pn_nodes.id AND status='accepted')
+          AND EXISTS (SELECT 1 FROM pn_policy WHERE id=1 AND revision=?)`)
+          .bind(now,now,n.id,n.revision,s.revision).run();
       }
     }))
   }
@@ -96,6 +100,7 @@ export async function monitor(db:D1Database,env:FleetEnv,now=time()){
   for(const n of s.nodes){
     if(n.state!=="active")continue;
     const reason=unavailable(n,p,now);
+    if(reason==="starting")continue;
     if(reason)await event(db,n.id,reason,n.name+" · "+reason+". New sessions are redirected or rejected.",now,day);
     else if(cycleUsage(n,now)>=n.allowance*.8)await event(db,n.id,"warning",n.name+" has used at least 80% of its transfer allowance.",now,n.cycle)
   }

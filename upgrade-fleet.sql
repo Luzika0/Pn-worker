@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS pn_policy (
  bytes INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS pn_nodes (
- id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL UNIQUE, region TEXT NOT NULL,
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, region TEXT NOT NULL,
  state TEXT NOT NULL CHECK(state IN ('pending','standby','active','drain','revoked')),
  generation INTEGER NOT NULL DEFAULT 1, token_hash TEXT, expires INTEGER, joined INTEGER,
  max_sessions INTEGER NOT NULL, cost INTEGER NOT NULL, allowance INTEGER NOT NULL,
@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS pn_nodes (
  cycle INTEGER DEFAULT 0, used INTEGER DEFAULT 0, speed REAL DEFAULT 0, auto_dns INTEGER DEFAULT 0,
  external INTEGER DEFAULT 0, target TEXT, activated INTEGER DEFAULT 0
 );
+CREATE UNIQUE INDEX IF NOT EXISTS pn_active_host ON pn_nodes(host) WHERE state!='revoked';
 CREATE TABLE IF NOT EXISTS pn_events (
  event TEXT PRIMARY KEY, node TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, message TEXT NOT NULL
 );

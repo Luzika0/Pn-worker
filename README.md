@@ -2,6 +2,10 @@
 
 The VPN gateway defaults to disabled. Set `GATEWAY_MODE` to `managed` after applying the D1 schema.
 
+## VPS relays
+
+[Set up the optional VPS pool](docs/fleet.md) for UDP, XUDP and TCP fallback. **Admin → Servers** manages enrollment, routing, cost estimates, health, draining and updates. Routing stays on the existing path until you enable a policy. [The rollout guide](docs/fleet.md#first-deployment) includes instructions for a customized Windows checkout.
+
 ## Public homepage
 
 Opening `/` in a browser takes visitors to `/#plan` to compare the trial and paid plans in English or Khmer before signing in. The browser replaces the current history entry without another HTTP request. Existing links to `/#plans` and `/#plann` also land on `/#plan`. Use `/#home` for the VPN overview, `/#setup` for instructions and `/#faq` for questions. The page uses the Worker’s own plan definitions and bundled artwork. The language preference is shared with the customer portal on the same origin. A paid plan selection is remembered in the current tab for up to ten minutes during Telegram login. Customers start a free trial or confirm a payment in `/portal`.

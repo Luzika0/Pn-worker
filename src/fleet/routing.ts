@@ -25,12 +25,12 @@ function hash(text:string){
 export type Target=RelayNode|null; // null is a private Container
 // Weighted rendezvous keeps a caller on a stable egress for a given health
 // snapshot. A failover never replays any data or touches an existing stream.
-export function rank(s:Snapshot,caller:string,colo:string,now=time(),history:ReadonlyMap<string,Health>=health):Target[]{
+export function rank(s:Snapshot,caller:string,colo:string,now=time(),history:ReadonlyMap<string,Health>=health,containerKey="container"):Target[]{
   const p=s.policy;
   if(p.mode==="off")return [null];
   const container=p.mode!=="vps-only"&&!exhausted(s,now);
-  const healthy=container&&(history.get("container")?.until??0)<=now;
-  if(container&&healthy&&hash("canary:"+caller)*100>=p.canary)return [null];
+  const healthy=container&&(history.get(containerKey)?.until??0)<=now;
+  const control=healthy&&hash("canary:"+caller)*100>=p.canary;
   const scored=[];
   for(const n of s.nodes){
     const stats=history.get(n.id);
@@ -45,7 +45,7 @@ export function rank(s:Snapshot,caller:string,colo:string,now=time(),history:Rea
   }
   const nodes=scored.sort((a,b)=>a.score-b.score).slice(0,2).map(x=>x.node);
   if(!container||!healthy)return nodes;
-  const first=p.mode==="container"||(p.mode==="balanced"&&hash("mix:"+caller)<1/(nodes.length+1));
+  const first=control||p.mode==="container"||(p.mode==="balanced"&&hash("mix:"+caller)<1/(nodes.length+1));
   return first?[null,...nodes]:[...nodes,null]
 }
 export async function signedOpen(env:FleetEnv,n:RelayNode,kind:"relay"|"health",signal:AbortSignal,
@@ -64,12 +64,12 @@ export async function signedOpen(env:FleetEnv,n:RelayNode,kind:"relay"|"health",
   return {res,key:(await mac(key,"service")).slice(0,32)}
 }
 export async function choose<T>(s:Snapshot,caller:string,colo:string,signal:AbortSignal,
-  open:(target:Target,signal:AbortSignal)=>Promise<T>,history=health){
-  const order=rank(s,caller,colo,time(),history);
+  open:(target:Target,signal:AbortSignal)=>Promise<T>,history=health,containerKey="container"){
+  const order=rank(s,caller,colo,time(),history,containerKey);
   if(!order.length)throw Error("No eligible relay");
   for(let i=0;i<order.length;i++){
     signal.throwIfAborted();
-    const target=order[i],name=target?.id??"container",start=Date.now();
+    const target=order[i],name=target?.id??containerKey,start=Date.now();
     // A last-resort cold Container can take longer than a VPS TLS handshake.
     const deadline=new AbortController();
     const attempt=AbortSignal.any([signal,deadline.signal]);

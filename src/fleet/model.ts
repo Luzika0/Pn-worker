@@ -3,7 +3,7 @@ import {randomHex,hex} from "../portal/crypto";
 import {HttpError} from "../portal/accounts";
 import {isAllowedDestination} from "../security/destination";
 
-export const release="05883378dac83f917f52718551204bc260085280";
+export const release="fa32aa7cb0965313b1f575c570d3b99948583bba";
 export const GB=1e9;
 export interface FleetEnv {
   FLEET_KEY?:string;
@@ -84,6 +84,7 @@ export function exhausted(s:Snapshot,now:number){
 export function unavailable(n:RelayNode,p:Policy,now:number):string{
   if(n.state!=="active")return n.state;
   if(!n.ready||now-n.beat_ms/1000>60)return "offline";
+  if(n.beat_ms<n.activated*1000)return "starting";
   if(n.rtt==null||now-n.checked>660)return "probe failed";
   if(cycleUsage(n,now)>=n.allowance*p.drain/100)return "transfer limit";
   if((n.cpu??100)>=p.cpu||(n.ram??100)>=p.ram||n.sessions*100>=n.max_sessions*p.sessions||

@@ -4,7 +4,7 @@ import { connect } from "cloudflare:sockets";
 import { classifyVless, type RouteDecision } from "../vless/hybrid";
 import { ipTarget, xudpChannel, xudpHeader, XUDP_HEADER_LIMIT } from "../vless/xudp";
 import { ProtocolError } from "../vless/protocol";
-import { preferTcp, type NetworkOptions } from "./tuning";
+import { preferTcp, relayName, type NetworkOptions } from "./tuning";
 import { dnsChannel, dohEndpoint } from "./worker-dns";
 import { routeFor, type Transport } from "./traffic";
 import { addresses, planDial, type DialPlan } from "./dns";
@@ -214,7 +214,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             const {target,value}=table&&table.policy.mode!=="off"
               ?await choose(table,v.uuid,colo,signal,(node,attempt)=>node
                 ?signedOpen(tuning,node,"relay",attempt)
-                :privateUpgrade(relay(v.uuid),attempt,table.policy))
+                :privateUpgrade(relay(v.uuid),attempt,table.policy),undefined,relayName(v.uuid,tuning.RELAY_INSTANCE_COUNT))
               :{target:null,value:await privateUpgrade(relay(v.uuid),signal)};
             const channel=webChannel(value.res.webSocket!,true,target?"vps":"container");
             try{

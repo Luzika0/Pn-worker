@@ -2,9 +2,9 @@ import {billingPeriod} from "../network/traffic";
 import {canonicalIp,isAllowedDestination} from "../security/destination";
 import {HttpError} from "../portal/accounts";
 import {sha256,sameSecret,randomHex} from "../portal/crypto";
-import {GB,check,configured,dnsReady,hostname,integer,mac,nodeKey,release,snapshot,settings,
+import {GB,check,configured,defaults,dnsReady,hostname,integer,mac,nodeKey,release,snapshot,settings,
   time,unavailable,cycleUsage,exhausted,type Body,type FleetEnv,type RelayNode,type Snapshot} from "./model";
-import {invalidate,measureContainer,signedOpen} from "./routing";
+import {invalidate,signedOpen} from "./routing";
 
 const row=(db:D1Database,id:string)=>db.prepare("SELECT * FROM pn_nodes WHERE id=? AND state!='revoked'").bind(id).first<RelayNode>();
 const json=(raw:string)=>{
@@ -102,8 +102,10 @@ export async function nodeEndpoint(db:D1Database,env:FleetEnv,id:string,action:s
     .first<RelayNode>();
   check(updated,"Stale report",409);
   const rawPolicy=await db.prepare("SELECT settings FROM pn_policy WHERE id=1").first<string>("settings");
-  const policy=rawPolicy?settings(JSON.parse(rawPolicy)):undefined;
-  return {accept:!!policy&&policy.mode!=="off"&&!unavailable(updated,policy,now),max:updated.max_sessions}
+  const policy=rawPolicy?settings(JSON.parse(rawPolicy)):defaults;
+  // Explicitly activated servers must be prepared before the first canary.
+  // The Worker only signs customer upgrades when routing is enabled.
+  return {accept:!unavailable(updated,policy,now),max:updated.max_sessions}
 }
 export async function probe(db:D1Database,n:RelayNode,env:FleetEnv){
   const start=Date.now();
@@ -165,15 +167,20 @@ export async function manage(db:D1Database,env:FleetEnv,b:Body){
     if(p.automatic)check(providerReady(env),"Connect a provisioning provider first.");
     if(p.mode!=="off"){
       const old=await snapshot(db);
-      check(old.nodes.some(n=>!unavailable(n,p,time())),"Activate and verify a healthy relay first.",409);
+      check(old.nodes.some(n=>!unavailable(n,p,time())),"Activate and verify a healthy relay first. Wait for its next heartbeat and refresh.",409);
     }
-    const saved=await db.prepare(`INSERT INTO pn_policy(id,settings,revision,updated)
-      SELECT 1,?1,1,unixepoch() WHERE ?2=0 OR EXISTS(SELECT 1 FROM pn_policy WHERE revision=?2)
-      ON CONFLICT(id) DO UPDATE SET settings=?1,revision=revision+1,observed=0,updated=unixepoch()
-      WHERE revision=?2 RETURNING revision`).bind(JSON.stringify(p),revision()).first();
+    const start=billingPeriod(time(),p.day).start;
+    // A change to the billing day must take effect together with the new
+    // accounting window. Never expose a half-applied policy to another colo.
+    const saved=await db.prepare(`INSERT INTO pn_policy(id,settings,revision,updated,start,observed,bytes)
+      SELECT 1,?1,1,unixepoch(),?3,unixepoch(),(SELECT coalesce(sum(uploaded+downloaded),0)
+        FROM vpn_traffic_hourly WHERE hour>=?3 AND route NOT IN ('tcp','doh') AND route NOT LIKE 'vps:%')
+      WHERE ?2=0 OR EXISTS(SELECT 1 FROM pn_policy WHERE revision=?2)
+      ON CONFLICT(id) DO UPDATE SET settings=?1,revision=revision+1,observed=excluded.observed,
+        updated=excluded.updated,start=excluded.start,bytes=excluded.bytes
+      WHERE revision=?2 RETURNING revision`).bind(JSON.stringify(p),revision(),start).first();
     check(saved,"Refresh before saving settings.",409);
     invalidate(db);
-    if(p.mode!=="off")await measureContainer(db,await snapshot(db),time());
     return saved
   }
   check(typeof b.id==="string"&&/^[0-9a-f]{24}$/.test(b.id));

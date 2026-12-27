@@ -33,6 +33,6 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - run: node --test node/test.mjs
+      - run: node --test node/test.mjs scripts/check-fleet-config.mjs scripts/check-call-local.mjs scripts/check-telegram-local.mjs
       - run: bash -n node/install.sh && bash -n node/update.sh
       - run: bash scripts/check-node.sh
