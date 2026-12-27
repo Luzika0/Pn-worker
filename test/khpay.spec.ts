@@ -182,9 +182,15 @@ it("keeps existing subscriptions accessible before the KHPAY migration",async()=
     expect(await (await request("/admin/khpay",undefined,admin)).json()).toMatchObject({migrated:false});
   }finally{await sql(migration);}
 });
-it.each([["1m",1.49,30],["3m",3.99,90]] as const)("renews %s at the catalog price with the same UUID",async(planId,amount,days)=>{
-  const uuid=crypto.randomUUID(),expires=Math.floor(Date.now()/1000)+7200;
+it.each([["1m",1.49,31],["3m",3.99,90]] as const)("renews %s at the catalog price with the same UUID",async(planId,amount,days)=>{
+  const year=new Date().getUTCFullYear()+1;
+  const uuid=crypto.randomUUID(),expires=Date.UTC(year,0,8,12,12)/1000;
   await db.prepare("INSERT INTO portal_managed(telegram_sub,uuid,plan_id,expires_at) VALUES('42',?,'14d',?)").bind(uuid,expires).run();
+  await db.prepare("UPDATE portal_members SET display_name='Dara' WHERE telegram_sub='42'").run();
+  const before=await (await request("/me")).json<{vless:string;plans:{id:string;extendsTo:string}[]}>();
+  const expected=new Date((expires+days*86400)*1000).toISOString();
+  expect(before.plans.find(p=>p.id===planId)?.extendsTo).toBe(expected);
+  expect(decodeURIComponent(new URL(before.vless).hash)).toBe("#PN-CAM · Paid · Dara");
   generated.amount=amount;
   status={...statuses,amount};
   const r=await request("/orders",{planId,amount:0.01});
@@ -193,7 +199,10 @@ it.each([["1m",1.49,30],["3m",3.99,90]] as const)("renews %s at the catalog pric
   expect(payload).toMatchObject({amount,currency:"USD",success_url:origin+"/portal?khpay=return&order="+id,
     cancel_url:origin+"/portal?khpay=cancel&order="+id});
   expect((await notify(id,"nested",{amount})).status).toBe(200);
+  expect((await notify(id,"nested",{amount})).status).toBe(200);
   expect(await managed()).toMatchObject({uuid,revision:2,expires_at:expires+days*86400});
+  expect(await (await request("/me")).json()).toMatchObject({expiresAt:expected,vless:before.vless});
+  expect(await (await request("/admin/accounts/"+uuid+"/config",undefined,admin)).json()).toMatchObject({link:before.vless});
 });
 
 const adminOffer=(body:object)=>request("/admin/offers",body,admin);

@@ -2,7 +2,7 @@ export function alertsCard(admin:boolean){
   return `<section id="alertsCard" class="card formCard" hidden aria-labelledby="alertsTitle">
 <div class="alertFlex"><h2 id="alertsTitle" data-km="ការជូនដំណឹង Telegram">Telegram alerts</h2>
 <strong id="alertsState" role="status"></strong></div>
-<p>${admin?"Get payment, new member, IP request, reseller application and network budget updates.":'<span data-km="ទទួលព័ត៌មានការទូទាត់ ការរំលឹកមុនផុតកំណត់ និងព័ត៌មានអ្នកលក់បន្ត។">Get payment updates, renewal reminders and reseller notices.</span>'}</p>
+<p>${admin?"Get payment, new member, IP request, reseller application and network budget updates.":'<span data-km="ទទួលព័ត៌មានការទូទាត់ និងការរំលឹក ៣ ថ្ងៃ និង ១ ថ្ងៃ មុនគម្រោងបង់ប្រាក់ផុតកំណត់។">Get payment and reseller updates, plus reminders 3 days and 1 day before your paid plan expires.</span>'}</p>
 <div id="pairBot" hidden>
 <p data-km="ចុច Start ក្នុង Telegram រួចបញ្ចូលកូដនៅទីនេះក្នុងរយៈពេល ១០ នាទី។">Tap Start in Telegram, then enter the private code here within 10 minutes.</p>
 <div class="alertFlex"><a id="openBot" target="_blank" rel="noopener noreferrer" data-km="បើក Telegram">Open Telegram</a>

@@ -115,7 +115,11 @@ const candidates=(sales:"portal_net_sales"|"business_sales",monthly:boolean)=>`
        WHEN expires_at<=?1+86400 THEN ':1d' ELSE ':3d' END,?1,
      CASE WHEN plan_id='trial' THEN 'Your free trial' ELSE 'Your VPN plan' END ||
        CASE WHEN expires_at<=?1 THEN ' expired on ' ELSE ' expires on ' END ||
-       strftime('%d/%m/%Y at %H:%M',expires_at,'unixepoch','+7 hours')||' (Cambodia). Review your plan.','/portal'
+       strftime('%d/%m/%Y at %H:%M',expires_at,'unixepoch','+7 hours')||' (Cambodia). '||
+       CASE WHEN plan_id<>'trial' AND expires_at>?1 THEN
+         CASE WHEN expires_at<=?1+86400 THEN '24 hours or less left. ' ELSE '3 days or less left. ' END||
+         'Extend in My VPN to keep your remaining time.'
+       ELSE 'Review your plan.' END,'/portal'
      FROM portal_managed WHERE blocked=0 AND expires_at BETWEEN ?1-86400 AND ?1+259200
        AND (plan_id<>'trial' OR expires_at<=?1+86400)
    UNION ALL SELECT c.owner,'seller-expiry:'||date(?1,'unixepoch','+7 hours'),?1,

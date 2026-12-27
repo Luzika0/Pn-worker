@@ -7,7 +7,7 @@ import { ContainerApi,accountPatch } from "../src/portal/container";
 const uuid="00000000-0000-4000-8000-000000000001";
 describe("portal roles and plans",()=>{
   it("only admin sessions can use admin role",()=>{expect(hasRole(null,"admin")).toBe(false);expect(hasRole({role:"user",subject:"1"},"admin")).toBe(false);expect(hasRole({role:"admin",subject:"administrator"},"admin")).toBe(true);expect(hasRole({role:"admin",subject:"administrator"},"user")).toBe(false)});
-  it("uses the requested plans and VLESS address with correct Host and SNI",()=>{expect(PLANS.map(p=>[p.days,p.cents])).toEqual([[14,89],[30,149],[90,399]]);const url=new URL(vlessLink(uuid,"worker.kh-host.site"));expect(url.hostname).toBe("104.18.36.89");expect(url.port).toBe("443");expect(url.searchParams.get("host")).toBe("worker.kh-host.site");expect(url.searchParams.get("sni")).toBe("worker.kh-host.site");expect(url.searchParams.get("path")).toBe("/ws");});
+  it("uses the requested plans and VLESS address with correct Host and SNI",()=>{expect(PLANS.map(p=>[p.days,p.cents])).toEqual([[14,89],[null,149],[90,399]]);const url=new URL(vlessLink(uuid,"worker.kh-host.site"));expect(url.hostname).toBe("104.18.36.89");expect(url.port).toBe("443");expect(url.searchParams.get("host")).toBe("worker.kh-host.site");expect(url.searchParams.get("sni")).toBe("worker.kh-host.site");expect(url.searchParams.get("path")).toBe("/ws");});
   it("whitelists admin account settings",()=>{expect(accountPatch({enabled:false,deviceLimit:2,role:"admin",uuid:"fake"})).toEqual({enabled:false,deviceLimit:2});expect(()=>accountPatch({deviceLimit:0})).toThrow();});
 });
 describe("Telegram OIDC",()=>{
@@ -170,4 +170,14 @@ it("labels VLESS imports without changing the connection",()=>{
     expect(decodeURIComponent(link.hash.slice(1))).toBe("PN-CAM · "+plan.label);
     expect(link.searchParams.get("path")).toBe("/ws");
   }
+});
+
+it("keeps the Telegram label in the fragment and never encodes a countdown or control characters",()=>{
+  const name="  សុខា  #១\n\u202ePanha\ud800";
+  const link=(plan:string)=>new URL(vlessLink(uuid,"worker.kh-host.site",undefined,plan,name));
+  const trial=link("trial"),paid=link("14d");
+  expect(decodeURIComponent(trial.hash.slice(1))).toBe("PN-CAM · Free trial · សុខា #១ Panha");
+  expect(decodeURIComponent(paid.hash.slice(1))).toBe("PN-CAM · Paid · សុខា #១ Panha");
+  expect(paid.href).toBe(link("1m").href);
+  expect(trial.href.split("#")[0]).toBe(paid.href.split("#")[0]);
 });

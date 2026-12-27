@@ -52,7 +52,14 @@ p,small{color:#45616a}small{font-size:13px}
 #overview .pass>div:not(.horizon):not(#usage){max-width:57%}
 .pill{display:inline-flex;padding:5px 12px;border-radius:100px;align-items:center;font-size:13px;font-weight:650;background:#fff0d8;color:var(--accent)}
 .good{color:#005947;background:#b9f7dd}.warn{background:#ffefd7;color:#884307}
-#currentPlan{overflow-wrap:anywhere;font-size:29px;line-height:1.32}#expiry{color:#365763;margin-top:5px}
+#currentPlan{overflow-wrap:anywhere;font-size:18px;line-height:1.4}
+#remainingTime{display:block;font-size:clamp(22px,3.5vw,34px);font-weight:800;line-height:1.35;color:#005d5b;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#dueSoon{font-size:14px;line-height:1.5;padding:10px 13px;background:#fff3df;border-left:4px solid #ff9000;border-radius:8px;color:#763800}
+#extendPlan{align-self:flex-start;max-width:100%;text-align:center}
+#plansTitle,#alertsCard{scroll-margin-top:88px}
+#extensionHint{margin:10px 0;padding:12px 14px;background:#e2f7f6;border-radius:12px;color:#155254}
+.plan .newExpiry{grid-column:1/-1;color:#006560;font-weight:700;font-variant-numeric:tabular-nums}
+#expiry{color:#365763;margin-top:5px}
 #usage{background:#fffffff2;border-radius:12px;padding:11px 15px;font-size:14px}
 progress{display:block;width:100%;height:7px;border:none;border-radius:8px;overflow:hidden;margin-top:9px;background:#d7eaeb}
 progress::-webkit-progress-bar{background:#d7eaeb}progress::-webkit-progress-value{background:#06877f}
@@ -86,12 +93,12 @@ textarea{padding:10px;width:100%;border:1px solid #c2dcde;background:#f6ffff;bor
 dialog{color:inherit;max-width:min(93vw,405px);text-align:center}dialog::backdrop{background:#0a242baa}
 dialog img{display:block;margin:14px auto;width:min(100%,260px);image-rendering:pixelated}dialog button{margin-top:16px}
 @media(max-width:780px){#overview{grid-template-columns:1fr}#overview .pass{min-height:210px}#plans{grid-template-columns:1fr;gap:10px}.plan{display:grid;grid-template-columns:1fr auto;align-items:center}.price{grid-row:1;grid-column:2;font-size:25px}.plan button{grid-column:1/-1}.plan small{grid-column:1/-1}}
-@media(max-width:520px){nav,main{width:92%}nav{min-height:65px;height:auto;gap:4px}nav button{padding:7px;font-size:13px}.brand{font-size:17px;gap:5px}main{padding-top:22px}.card,.pass{padding:18px;border-radius:17px}#overview{gap:12px;margin:16px 0 24px}#actions button{padding:10px 8px;flex:auto}.pass .network{height:min(33vw,140px);left:77%;top:31%}.pass .motion-toggle{width:32px;height:32px;top:6px;right:6px}#currentPlan{font-size:24px}#refresh{font-size:13px}}
+@media(max-width:520px){nav,main{width:92%}nav{min-height:65px;height:auto;gap:4px}nav button{padding:7px;font-size:13px}.brand{font-size:17px;gap:5px}main{padding-top:22px}.card,.pass{padding:18px;border-radius:17px}#overview{gap:12px;margin:16px 0 24px}#actions button{padding:10px 8px;flex:auto}.pass .network{height:min(33vw,140px);left:77%;top:31%}.pass .motion-toggle{width:32px;height:32px;top:6px;right:6px}#currentPlan{font-size:17px}#refresh{font-size:13px}}
 @media(max-width:359px){
  body:not(.guest) .brand{font-size:0;gap:0}
  body:not(.guest) .brand svg{width:29px}
  #plans .plan{padding:14px;gap:7px}
- #currentPlan{font-size:21px}
+ #currentPlan{font-size:16px}
  #actions button{padding-inline:9px}
  #overview .pass{padding:14px}
 }
@@ -119,7 +126,10 @@ ${signInPanel(offer)}
 <a id="resellerAccess" class="btn" href="/reseller" hidden data-km="បើកផ្ទាំងអ្នកលក់បន្ត →">Open reseller dashboard →</a>
 </section>
 <div id="overview"><div class="pass">${horizon}<div><span id="status" class="pill"></span></div>
-<div><h2 id="currentPlan"></h2><p id="expiry"></p></div><div id="usage" hidden></div></div>
+<div><h2 id="currentPlan"></h2><strong id="remainingTime" role="timer" hidden></strong><p id="expiry"></p></div>
+<p id="dueSoon" role="status" hidden></p>
+<a class="btn" href="#plansTitle" id="extendPlan" data-km="បន្តគម្រោង" hidden>Extend plan</a>
+<div id="usage" hidden></div></div>
 <div id="task" class="card"></div></div>
 <section id="happHelp" aria-label="Happ">
 <button id="watchHapp" aria-haspopup="dialog" aria-controls="happPlayer">
@@ -128,7 +138,7 @@ ${signInPanel(offer)}
 <small data-km="iPhone · ៤៤ វិនាទី · ខ្មែរ និងអង់គ្លេស">iPhone · 44 seconds · English and Khmer</small></span></button>
 <a id="getHapp" href="https://apps.apple.com/app/id6504287215" target="_blank" rel="noopener noreferrer" data-km="ទាញយក Happ ពី App Store">Get Happ on the App Store</a>
 </section>
-<h2 id="plansTitle"></h2><p id="payment"></p>${offerCards}<div id="plans"></div>
+<h2 id="plansTitle" tabindex="-1"></h2><p id="extensionHint" hidden></p><p id="payment"></p>${offerCards}<div id="plans"></div>
 ${alertsCard(false)}
 <section class="card"><h2 data-km="ការទូទាត់ថ្មីៗ">Recent payments</h2><div id="orders"></div></section></section>
 </main><dialog id="qr" aria-labelledby="scan"><h2 id="scan" data-km="ស្កេនដោយកម្មវិធី VPN">Scan with your VPN app</h2>
@@ -220,13 +230,14 @@ function clearPrivate(){
   $("task").replaceChildren();$("happHelp").hidden=false;
 }
 function signedOut(){
+  clearTimeout(expiryTimer);$("extendPlan").hidden=$("dueSoon").hidden=$("remainingTime").hidden=$("extensionHint").hidden=true;
   clearAlerts();clearDeals();
   $("happPlayer").close();
   clearPrivate();profile=null;
   document.body.classList.add("guest");
   $("member").hidden=$("logout").hidden=true;
   $("signin").hidden=false;
-  for(const id of ["greeting","currentPlan","expiry","usage","orders","plans"])$(id).replaceChildren();
+  for(const id of ["greeting","currentPlan","remainingTime","dueSoon","expiry","extensionHint","usage","orders","plans"])$(id).replaceChildren();
 }
 async function run(b,fn){
   if(busy)return;
@@ -323,15 +334,52 @@ function setup(task,link){
     $("code").src=result.image;$("qr").showModal();
   },"soft");
   controls.append(copy,qr);
-  task.append(tip,controls,guide,details,element("small",t("Keep your link and QR code private.","សូមរក្សាតំណ និងកូដ QR ជាសម្ងាត់។")));
+  task.append(tip,controls,guide,details,element("small",t("Keep your link and QR code private. Check your remaining time here in My VPN.",
+    "សូមរក្សាតំណ និងកូដ QR ជាសម្ងាត់។ ពិនិត្យពេលវេលាដែលនៅសល់នៅទីនេះ។")));
 }
 function planName(plan){
   return km?({"14d":"១៤ ថ្ងៃ","1m":"១ ខែ","3m":"៣ ខែ"}[plan.id]||plan.label):plan.label;
 }
+let clockOffset=0,expiryTimer;
+function updateRemaining(){
+  clearTimeout(expiryTimer);
+  const p=profile,output=$("remainingTime"),alert=$("dueSoon");
+  output.hidden=alert.hidden=true;
+  output.textContent=alert.textContent="";
+  if(!p?.expiresAt||!["Active","Provisioning","Quota reached"].includes(p.status))return;
+  const left=Date.parse(p.expiresAt)-(Date.now()+clockOffset);
+  if(!Number.isFinite(left))return;
+  if(left<=0){
+    // Clear private controls even if the expiry refresh cannot reach the server.
+    const expired={...p,status:"Expired",vless:null,canRequestIps:false,
+      serverTime:Date.now()+clockOffset,plans:p.plans.map(plan=>({...plan,extendsTo:null}))};
+    render(expired);
+    if(!busy)run(null,async()=>{
+      const latest=await api("/me");
+      if(profile===expired)render(latest);
+    });
+    return;
+  }
+  const day=86400000,days=Math.ceil(left/day),minutes=Math.ceil(left/60000);
+  output.hidden=false;
+  output.textContent=left>=day?days+t(days===1?" day left":" days left"," ថ្ងៃទៀត"):
+    (minutes>=60?Math.floor(minutes/60)+t("h "," ម៉ោង "):"")+(minutes%60)+t("m left"," នាទីទៀត");
+  alert.hidden=left>3*day||!!p.usage?.limitBytes;
+  if(!alert.hidden)alert.textContent=!p.paymentsEnabled?t("Your plan ends soon.","គម្រោងរបស់អ្នកជិតផុតកំណត់។"):t("Your plan ends soon. Extend now to keep your remaining time.",
+    "គម្រោងរបស់អ្នកជិតផុតកំណត់។ បន្តឥឡូវនេះដើម្បីរក្សាពេលវេលាដែលនៅសល់។");
+  // Sleep until the next displayed unit changes. No minute-by-minute D1 reads.
+  const unit=left>day?day:60000;
+  expiryTimer=setTimeout(updateRemaining,(left-1)%unit+1);
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)updateRemaining()});
 function billing(p){
   showBenefits(p);
 
-  $("plansTitle").textContent=p.vless?t("Renew or upgrade","បន្ត ឬដំឡើងគម្រោង"):t("Choose a plan","ជ្រើសរើសគម្រោង");
+  const extending=p.paymentsEnabled&&p.plans.some(plan=>plan.extendsTo);
+  $("extendPlan").hidden=$("extensionHint").hidden=!extending;
+  $("extensionHint").textContent=extending?t("Your payment adds time after "+date(p.expiresAt)+". Your VPN link keeps working.",
+    "ការទូទាត់បន្ថែមពេលវេលាពី "+date(p.expiresAt)+"។ តំណ VPN របស់អ្នកនៅតែអាចប្រើបាន។"):"";
+  $("plansTitle").textContent=extending?t("Extend your plan","បន្តគម្រោងរបស់អ្នក"):p.vless?t("Renew or upgrade","បន្ត ឬដំឡើងគម្រោង"):t("Choose a plan","ជ្រើសរើសគម្រោង");
   $("payment").textContent=!p.paymentsEnabled?t("Online payments are currently unavailable.","ការទូទាត់តាមអ៊ីនធឺណិតមិនទាន់អាចប្រើបានទេ។"):
     t("Pay with KHPAY. Open in Safari or Chrome and scan the KHQR in ABA Mobile within 3 minutes. Avoid Telegram’s browser.",
       "ទូទាត់តាម KHPAY។ សូមបើកក្នុង Safari ឬ Chrome ហើយស្កេន KHQR ជាមួយ ABA Mobile ក្នុង ៣ នាទី។ កុំប្រើកម្មវិធីរុករកក្នុង Telegram។");
@@ -347,8 +395,9 @@ function billing(p){
     const discounted=applies(plan.id),total=plan.cents-(discounted?deal.cents:0);
     card.append(title,element("div",money(total),"price"));
     if(discounted){const label=element("div",undefined,"was");label.append(element("del",money(plan.cents)),deal.code);card.append(label)}
-    card.append(element("small",plan.days+t(" days · Unlimited data"," ថ្ងៃ · ទិន្នន័យគ្មានកំណត់")),
+    card.append(element("small",plan.id==="1m"?t("1 calendar month · Unlimited data","១ ខែតាមប្រតិទិន · ទិន្នន័យគ្មានកំណត់"):plan.days+t(" days · Unlimited data"," ថ្ងៃ · ទិន្នន័យគ្មានកំណត់")),
       element("p",(p.paidIpLimit??3)+t(" public IPs at a time"," IP សាធារណៈក្នុងពេលតែមួយ")));
+    if(extending&&plan.extendsTo)card.append(element("small",t("New expiry ","ផុតកំណត់ថ្មី ")+date(plan.extendsTo),"newExpiry"));
     if(p.paymentsEnabled){
       const buy=button(t("Pay with KHPAY","ទូទាត់តាម KHPAY"),()=>checkout(plan.id),best?"":"soft");
       buy.setAttribute("aria-label",buy.textContent+" "+money(total));
@@ -408,6 +457,7 @@ function renderSeller(p){
   }
 }
 function render(p){
+  if(profile!==p)clockOffset=Number.isFinite(p.serverTime)?p.serverTime-Date.now():0;
   clearPrivate();profile=p;
   renderSeller(p);
   void loadAlerts();
@@ -418,7 +468,7 @@ function render(p){
   const labels={"Active":"កំពុងប្រើ","Disabled":"បានបិទ","Expired":"ផុតកំណត់","No subscription":"មិនទាន់មានគម្រោង","Starts on first use":"ចាប់ផ្តើមពេលប្រើលើកដំបូង","Quota reached":"អស់ទិន្នន័យ","Provisioning":"កំពុងរៀបចំ","Account unavailable":"គណនីមិនអាចប្រើបាន","VPN backend unavailable":"សេវា VPN មិនអាចប្រើបាន"};
   $("status").textContent=t(p.status,labels[p.status]||p.status);
   $("status").className="pill "+(p.vless?"good":"warn");
-  $("currentPlan").textContent=trial?t("Free trial","សាកល្បងឥតគិតថ្លៃ"):plan?planName(plan):p.plan||"PN-CAM VPN";
+  $("currentPlan").textContent=trial?t("Free trial","សាកល្បងឥតគិតថ្លៃ"):plan?t("Plan · ","គម្រោង · ")+planName(plan):p.plan||"PN-CAM VPN";
   $("expiry").textContent=p.expiresAt?(p.status==="Expired"?t("Expired ","ផុតកំណត់នៅ "):t("Expires ","ផុតកំណត់នៅ "))+date(p.expiresAt):"";
   const usage=$("usage");usage.hidden=!trial&&!(p.vless&&p.usage?.clientIpLimit!=null);usage.replaceChildren();
   if(trial){
@@ -442,7 +492,7 @@ function render(p){
     if(p.canRequestIps){
       if(p.request?.kind==="ips"&&!p.request.declined)usage.append(element("p",t("Your request for more IPs is with the admin.","អ្នកគ្រប់គ្រងបានទទួលសំណើសុំបន្ថែម IP របស់អ្នក។")));
       else{
-        if(p.request?.kind==="ips")usage.append(element("p",t("Your last request was declined.","សំណើចុងក្រោយរបស់អ្នកត្រូវបានបដិសេធ។")));
+        if(p.request?.kind==="ips")usage.append(element("p",t("Your last request for more IPs was declined.","សំណើបន្ថែម IP ចុងក្រោយរបស់អ្នកត្រូវបានបដិសេធ។")));
         usage.append(button(t("Ask admin for more IPs","ស្នើអ្នកគ្រប់គ្រងបន្ថែម IP"),async()=>render(await api("/ip-request","POST",{})),"soft"));
       }
     }
@@ -474,6 +524,7 @@ function render(p){
         t("Choose a plan below to get started.","ជ្រើសរើសគម្រោងខាងក្រោមដើម្បីចាប់ផ្ដើម។")));
   }
   billing(p);
+  updateRemaining();
   try{sessionStorage.removeItem("pn-intent")}catch{}
   if(revealChoice){
     revealChoice=false;

@@ -6,10 +6,20 @@ Telegram's verified subject identifies a customer. The first trial activation or
 |---|---:|---:|---:|---:|
 | Free trial (defaults) | 0 | 3 days | 30,000,000,000 bytes (combined upload + download) | 1 active public IP |
 | 14 days | 0.89 | 14 days | Unlimited | 3 active public IPs by default |
-| 1 month | 1.49 | 30 days | Unlimited | 3 active public IPs by default |
+| 1 month | 1.49 | 1 calendar month | Unlimited | 3 active public IPs by default |
 | 3 months | 3.99 | 90 days | Unlimited | 3 active public IPs by default |
 
 Eligible customers sign in with Telegram and tap **Start free trial** in the portal. Their trial starts immediately and the response includes their VPN link. Signing in alone does not use any trial time. The wait for another trial runs from expiry, even if the customer exhausted their data earlier. The default is seven full days. Active accounts, suspensions and manual links prevent a trial. A paid purchase during a trial activates the paid plan immediately. Renewal adds time from the later of payment time and the current paid expiry.
+
+### Customer renewals
+
+A calendar month keeps the Cambodia local time and clamps the day to the last valid day in the following month. For example, a 14-day purchase on 25 December 2026 at 19:12 expires on 8 January 2027 at 19:12. Adding a month before expiry extends it to 8 February 2027 at 19:12. That is 45 days from the original purchase. A 31 January expiry extends to 28 February, or 29 February in a leap year.
+
+- **My VPN** counts remaining days rounded up. In the final 24 hours it displays hours and minutes. **Extend plan** shows each new expiry before checkout, excluding possible referral rewards.
+- Connect **Telegram alerts** to receive reminders in the last 72 and 24 hours of the paid plan. The dashboard also warns about the final three days. Renewal moves the reminders to the updated expiry.
+- Newly imported customer VPN profiles use the Telegram display name and the label **Paid** or **Free trial**. The label stays static inside a VPN app. Check the portal for time left. Existing imports keep working with their original UUID. Reimport only to update the displayed label.
+
+For existing KHPAY portals, apply `upgrade-customer-month.sql` before deploying this release. It preserves existing expiry dates and pending 30-day quotes. Newly created one-month orders use calendar billing. The migration is safe to repeat.
 
 The dashboard counts distinct public addresses with unexpired, unsettled leases. The gateway uses the same rule for TCP and UDP. Devices sharing one address use one slot. The 64-stream safety limit is independent of this count. An administrator can change the paid IP allowance. This override persists through renewal and is ignored during a trial.
 

@@ -33,6 +33,8 @@ async function find(db:D1Database,id:string,owner?:string):Promise<Order>{
 }
 
 export async function createOrder(db:D1Database,env:CheckoutEnv,owner:string,plan:Plan,origin:string,rawCoupon?:unknown){
+  if(plan.id==="1m"&&!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='portal_stamp_month'").first())
+    throw new HttpError(503,"Calendar-month checkout is unavailable until the database upgrade.");
   const code=rawCoupon===undefined?null:couponCode(rawCoupon);
   if(code&&!await offersReady(db))throw new HttpError(503,"Offers unavailable.");
   const key=apiKey(env),id=randomHex(10),t=now();

@@ -51,7 +51,7 @@ test("paid activation, repeat callback idempotence, paid renewal and trial-conve
   assert.equal(await claimTrial(db,"42",time+10*DAY),null);
   order("second","live","1m",149);
   settle("second","live",time+2*DAY);
-  assert.equal(row().expires_at,time+45*DAY);
+  assert.equal(row().expires_at,time+44*DAY); // Jan 30 to Feb 28 adds 29 days.
   assert.equal(row().plan_id,"1m");assert.equal(row().revision,3);
   order("third","live","3m",399);
   settle("third","live",time+46*DAY);
@@ -129,4 +129,45 @@ test("external provisioning retries use the granted quota after the promotion ch
     assert.equal(data.clientIpLimit,1);
     return Response.json({uuid,revision:grant.revision,applied:true});
   }),true);
+});
+
+const timestamp=local=>Date.parse(local+"+07:00")/1000;
+test("14 days and a calendar month give 45 days across January, even after reapplying the migration",()=>{
+  const {sqlite,order,settle,row}=setup();
+  const migration=readFileSync(new URL("../upgrade-customer-month.sql",import.meta.url),"utf8");
+  sqlite.exec(migration);
+  const paid=timestamp("2026-12-25T19:12");
+  order("first","live","14d",89);settle("first","live",paid);
+  const original=row();
+  assert.equal(original.expires_at,timestamp("2027-01-08T19:12"));
+  order("second","live","1m",149);
+  sqlite.exec(migration);
+  settle("second","live",paid);
+  assert.equal(row().expires_at,timestamp("2027-02-08T19:12"));
+  assert.equal(row().expires_at-paid,45*DAY);
+  assert.equal(row().uuid,original.uuid);
+  assert.equal(settle("second","live",paid+DAY).changes,0);
+  assert.equal(row().expires_at-paid,45*DAY);
+});
+test("calendar months clamp in Cambodia time, including leap years and expired restarts",()=>{
+  for(const [start,end] of [
+    ["2027-01-31T00:01","2027-02-28T00:01"],
+    ["2028-01-31T23:59","2028-02-29T23:59"],
+    ["2027-02-01T00:15","2027-03-01T00:15"],
+    ["2027-12-31T19:12","2028-01-31T19:12"]
+  ]){
+    const {order,settle,row}=setup();
+    order("a","live","1m",149);settle("a","live",timestamp(start));
+    assert.equal(row().expires_at,timestamp(end));
+    order("b","live","1m",149);settle("b","live",timestamp("2029-03-31T19:12"));
+    assert.equal(row().expires_at,timestamp("2029-04-30T19:12"));
+  }
+});
+test("a previously quoted monthly QR retains 30 days",()=>{
+  const {sqlite,order,settle,row}=setup();
+  sqlite.exec("DROP TRIGGER portal_stamp_month; DROP TABLE portal_calendar_orders;");
+  order("pending","live","1m",149);
+  sqlite.exec(readFileSync(new URL("../upgrade-customer-month.sql",import.meta.url),"utf8"));
+  settle("pending","live",time);
+  assert.equal(row().expires_at,time+30*DAY);
 });

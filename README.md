@@ -190,7 +190,17 @@ The Rust listener counts incoming TCP peers. Many users can share a private peer
 A setting outside its allowed range falls back to the default. Resource maxima are also subject to your Cloudflare account limits. After you change variables and deploy the Worker, the relay adopts the new values on its next relay request. A change in effective runtime configuration, including switching from 48 to `auto`, restarts the relay and interrupts existing container sessions. Deploy during a quiet period.
 
 ## Plans
-Eligible customers tap **Start free trial** in their Telegram-linked account and get the VPN link immediately. By default it lasts 3 days, includes 30 GB of combined traffic and allows one active public IP. The default wait before another trial is 7 days after expiry. Payment activates the purchased plan immediately after verification. Each paid plan includes unlimited data and three active public IPs by default. Prices are $0.89 for 14 days, $1.49 for 30 days and $3.99 for 90 days.
+Eligible customers tap **Start free trial** in their Telegram-linked account and get the VPN link immediately. By default it lasts 3 days, includes 30 GB of combined traffic and allows one active public IP. The default wait before another trial is 7 days after expiry. Payment activates the purchased plan immediately after verification. Each paid plan includes unlimited data and three active public IPs by default. Prices are $0.89 for 14 days, $1.49 for one calendar month and $3.99 for 90 days.
+
+For an existing portal, back up D1 and apply the [customer renewal migration](upgrade-customer-month.sql) before deploying. Fresh installations use `schema.sql`.
+
+```bash
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-customer-month.sql
+npx cf deploy --secrets-file .dev.vars.deploy
+```
+
+**My VPN → Extend plan** shows the new expiry before payment. A paid extension starts from the current paid expiry, or payment verification if the plan has expired. The countdown updates in the portal. Pair Telegram alerts for paid reminders three days and one day before expiry. See [customer subscriptions](docs/subscriptions.md) for examples.
+
 VLESS client address 104.18.36.89, port 443, TLS SNI and WS Host worker.kh-host.site, path /ws. This address is a client-facing Cloudflare IP, not an outbound TCP target. Reachability must be tested on the deployed hostname.
 
 ## Enable KHPAY for ABA QR

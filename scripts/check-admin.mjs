@@ -24,7 +24,7 @@ try{
   cdp.on("Page.frameRequestedNavigation",e=>{if(/^(?:happ|v2box|v2rayng):/.test(e.url))appNavigation=e.url});
   p.on("pageerror",e=>{errors.push(e.message);console.error(e.message)});
   p.on("dialog",d=>d.accept());
-  const plans=[{id:"14d",label:"14 days",days:14,cents:89},{id:"1m",label:"1 month",days:30,cents:149},{id:"3m",label:"3 months",days:90,cents:399}];
+  const plans=[{id:"14d",label:"14 days",days:14,cents:89},{id:"1m",label:"1 month",days:null,months:1,cents:149},{id:"3m",label:"3 months",days:90,cents:399}];
   const names=["Sok Dara","Srey Neang","Chhay Visal","Mony Roth","Chan Vicheka","Nita Lim","Sokha Kim","Davin Heng"];
   const accounts=Array.from({length:200},(_,i)=>({
     uuid:crypto.randomUUID(),name:i<8?names[i]:i===199?"Last Customer":"Member "+i,telegram_sub:String(6100000+i),
@@ -382,9 +382,42 @@ try{
     await p.reload();await p.waitForSelector("#vpnApp");
     assert.equal(await p.inputValue("#vpnApp"),id);
   }
-  const expired={status:"Expired",vless:null};
-  Object.assign(profile,expired);
-  await p.click("#refresh");await p.waitForSelector("#vpnApp",{state:"detached"});
+  const start=Date.parse("2026-12-25T19:12:00+07:00"),day=86400000;
+  const iso=days=>new Date(start+days*day).toISOString();
+  Object.assign(profile,{status:"Active",plan:"14 days",serverTime:start,expiresAt:iso(14),
+    plans:plans.map((plan,i)=>({...plan,extendsTo:iso([28,45,104][i])}))});
+  await p.click("#refresh");await p.getByText("14 days left",{exact:true}).waitFor();
+  await p.click("#extendPlan");
+  assert.match(await p.locator(".newExpiry").nth(1).innerText(),/8 Feb 2027.*19:12 GMT\+7/);
+  assert.equal(await p.locator("#dueSoon").isVisible(),false);
+  // Simulate a backgrounded phone without waiting for a real day to pass.
+  const advance=async ms=>p.evaluate(ms=>{
+    const before=Date.now();
+    Date.now=()=>before+ms;
+    document.dispatchEvent(new Event("visibilitychange"));
+  },ms);
+  await advance(day);
+  assert.equal(await p.innerText("#remainingTime"),"13 days left");
+  await advance(10*day);
+  assert.equal(await p.innerText("#remainingTime"),"3 days left");
+  assert.ok(await p.locator("#dueSoon").isVisible());
+  for(const lang of ["English","Khmer"]){
+    if(lang==="Khmer")await p.click("#lang");
+    for(const width of [280,320,375,768,1024]){
+      await p.setViewportSize({width,height:844});await fit(lang+" renewal "+width);
+    }
+  }
+  await p.click("#lang");
+  assert.equal(await p.innerText("#remainingTime"),"3 days left");
+  Object.assign(profile,{plan:"1 month",serverTime:start,expiresAt:iso(45),plans});
+  await p.click("#refresh");await p.getByText("45 days left",{exact:true}).waitFor();
+  assert.equal(await p.locator("#dueSoon").isVisible(),false);
+  await advance(45*day-90*60000);
+  assert.equal(await p.innerText("#remainingTime"),"1h 30m left");
+  Object.assign(profile,{status:"Expired",vless:null,serverTime:start+45*day});
+  await advance(90*60000);
+  await p.waitForSelector("#vpnApp",{state:"detached"});
+  assert.equal(await p.locator("#remainingTime").isVisible(),false);
   assert.equal(await p.locator("#privateConfig,#actions,.openClient").count(),0);
   assert.deepEqual(errors,[]);
   console.log("Passed 200-account navigation, search, trial publication, instant activation, manual grant, IP editing, KHPAY, seven VPN apps, import handoffs and video, customer requests and responsive layout.");

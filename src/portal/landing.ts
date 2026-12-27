@@ -43,7 +43,8 @@ function pricing(portal:string,offer:TrialOffer|null) {
     const trial=plan.id==="trial", best=plan.id==="3m";
     const title=label(plan.label, plan.id==="trial"?"ឥតគិតថ្លៃ":durations[plan.id]);
     const data=trial?label(`${gb} GB of data`,`ទិន្នន័យ ${gb} GB`):label("Unlimited data","ទិន្នន័យគ្មានកំណត់");
-    const time=label(`Valid for ${daysText(plan.days)}`,`ប្រើបាន ${plan.days} ថ្ងៃ`);
+    const time=plan.id==="1m"?label("Valid for 1 calendar month","ប្រើបាន ១ ខែតាមប្រតិទិន"):
+      label(`Valid for ${daysText(plan.days)}`,`ប្រើបាន ${plan.days} ថ្ងៃ`);
     return `<article class="tier${best?" featured":""}">
       ${best?`<div class="ribbon">${label("Best value","ចំណេញបំផុត")}</div>`:""}
       <h3 id="title-${plan.id}">${icon(planIcons[plan.id])}${title}</h3>

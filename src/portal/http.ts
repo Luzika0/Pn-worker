@@ -1,6 +1,6 @@
 import {manageOffers,memberOffers,applyOffer,offersReady} from "./offers";
 import {businessReport,setCosts} from "./business";
-import {autoRenew} from "./reseller-billing";
+import {autoRenew,monthlyPeriod} from "./reseller-billing";
 import {notify,preferences,receiveTelegram,type NotificationEnv} from "./notifications";
 import {checkTraffic, trafficReport, type TrafficOptions} from "../network/traffic";
 import {sellerProfile, pendingApplications, applyForReseller, directory, resellerRoute} from "./resellers";
@@ -141,7 +141,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
     if(status==="Active"&&managed.plan_id==="trial"&&usedBytes>=trialBytes)status="Quota reached";
     if(status==="Active"){
       const cfg=await settings(db,vpnHosts(origin(env),env.VPN_CUSTOM_DOMAINS));
-      link=vlessLink(managed.uuid,cfg.host,cfg.address,managed.plan_id);
+      link=vlessLink(managed.uuid,cfg.host,cfg.address,managed.plan_id,member.display_name);
     }
   }else if(uuid&&(!managed||status==="Active")){
     try{
@@ -154,7 +154,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
         status=manual.blocked?"Disabled":manual.expires_at<=now()?"Expired":manual.quota_bytes&&manual.used>=manual.quota_bytes?"Quota reached":manual.validity_days&&!manual.first_used?"Starts on first use":"Active";
         if(liveReady(env)&&(status==="Active"||status==="Starts on first use")){
           const cfg=await settings(db,vpnHosts(origin(env),env.VPN_CUSTOM_DOMAINS));
-          link=vlessLink(uuid,cfg.host,cfg.address,member.plan_id);
+          link=vlessLink(uuid,cfg.host,cfg.address,member.plan_id,member.display_name);
         }
       }else{
       const account=(await backend(env).accounts()).find(a=>a.uuid.toLowerCase()===uuid.toLowerCase());
@@ -189,8 +189,13 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
         UNION ALL SELECT id,plan_id,amount_cents,state,created_at,environment,1,NULL
         FROM portal_orders WHERE telegram_sub=? ORDER BY created_at DESC LIMIT 10`).bind(s.subject,s.subject).all();
     });
-  return {role:"user",offers:offers?await memberOffers(db,s.subject):null,...await sellerProfile(db,s.subject),name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
-    expiresAt:expiry,status,vless:link,orders:orders.results,plans:PLANS,paymentsEnabled:controlsReady&&migrated&&paymentEnabled(env)&&!member.vpn_uuid&&!managed?.blocked,
+  // Preview a paid extension only. Trial conversions and expired plans
+  // start at verification, so there is no fixed end time to quote yet.
+  const extendFrom=managed&&managed.plan_id!=="trial"&&!managed.blocked&&managed.expires_at>now()?managed.expires_at:null;
+  const plans=extendFrom?PLANS.map(p=>({...p,extendsTo:new Date(1000*(p.id==="1m"?
+    monthlyPeriod(extendFrom).end:extendFrom+p.days*86400)).toISOString()})):PLANS;
+  return {role:"user",serverTime:Date.now(),offers:offers?await memberOffers(db,s.subject):null,...await sellerProfile(db,s.subject),name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
+    expiresAt:expiry,status,vless:link,orders:orders.results,plans,paymentsEnabled:controlsReady&&migrated&&paymentEnabled(env)&&!member.vpn_uuid&&!managed?.blocked,
     request:controls?.request_kind==="ips"?{kind:"ips",declined:!!controls.declined}:null,
     canRequestIps:controlsReady&&liveReady(env)&&!!managed&&managed.plan_id!=="trial"&&status==="Active",
     paidIpLimit:paidLimit,

@@ -99,17 +99,21 @@ it("deduplicates renewal windows, suppresses stale reminders and never sends pri
   await notify(db,config,now+300,send);
   expect(sent).toHaveLength(1);
   expect(sent[0]).toContain("expires on");
+  expect(sent[0]).toContain("3 days or less left");
+  expect(sent[0]).toContain(origin+"/portal");
   expect(sent[0]).not.toContain("private-id");
   await notify(db,config,now+172800,send);
   expect(sent).toHaveLength(2);
   await run("UPDATE portal_managed SET expires_at=expires_at+2592000");
   await notify(db,config,now+259200,send);
   expect(sent).toHaveLength(2);
+  await notify(db,config,now+2592000,send);
+  expect(sent[2]).toContain("3 days or less left");
   await notify(db,config,now+259200+2592000,send);
-  expect(sent[2]).toContain("expired on");
+  expect(sent[3]).toContain("expired on");
   await run("UPDATE portal_managed SET blocked=1,expires_at=?",now+100);
   await notify(db,config,now+90,send);
-  expect(sent).toHaveLength(3);
+  expect(sent).toHaveLength(4);
 });
 it("retries transient failures, removes blocked chats and keeps admin alerts private",async()=>{
   await run("INSERT INTO telegram_links VALUES('admin','321',?),('42','123',?)",now-100,now-100);
