@@ -6,6 +6,10 @@
 }
 {$DOMAIN} {
   @relay path /relay /health
-  reverse_proxy @relay agent:9080
-  respond 404
+  handle @relay {
+    reverse_proxy agent:9080
+  }
+  handle {
+    respond 404
+  }
 }

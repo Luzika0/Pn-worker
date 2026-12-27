@@ -3,7 +3,7 @@
 import http from "node:http";
 import {connect} from "node:net";
 import {createHmac,timingSafeEqual} from "node:crypto";
-import {readFile} from "node:fs/promises";
+import {readFile,stat} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 import os from "node:os";
 
@@ -113,6 +113,7 @@ export async function run(){
   let prev=cpu();
   async function beat(){
     try{
+      if(Date.now()-(await stat("/host/net-dev")).mtimeMs>45000)throw Error("Stale counters");
       state.ready=await checkRust();
       const stats=cpu(),memory=await readFile("/proc/meminfo","utf8");
       const available=Number(memory.match(/^MemAvailable:\s+(\d+)/m)?.[1])*1024;
@@ -122,7 +123,7 @@ export async function run(){
         ...netCounters(await readFile("/host/net-dev","utf8"))};
       prev=stats;
       await report(config,state,sample)
-    }catch{console.warn("Control unavailable. New sessions stop when the current grant expires.")}
+    }catch{state.ready=false;console.warn("Control unavailable. New sessions stop when the current grant expires.")}
     finally{setTimeout(beat,20000)}
   }
   await beat()

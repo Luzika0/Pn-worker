@@ -103,7 +103,7 @@ chmod 400 "$work/node.json" "$work/vless"
 compose "$work" config -q
 # Keep the previous image running throughout compilation.
 compose "$work" build vpn
-compose "$work" pull agent https
+compose "$work" pull agent https counters
 if ! activate "$work"; then
   if [[ -f "$old/node.env" ]]; then
     echo "Health check failed. Restoring previous release." >&2
