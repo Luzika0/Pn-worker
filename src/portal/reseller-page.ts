@@ -159,7 +159,26 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
 .term{border-top:1px solid #dce9e9;padding:16px 0;display:grid;gap:10px}
 .term:last-child{padding-bottom:0}
 #billing summary{font-size:15px;color:#00645f}
-#termsPager{margin:0}
+#terms:empty{display:none}
+#capacityPanel>.hero{padding-block:18px}
+#capacityPanel .big{line-height:1.25}
+#supervise{padding:8px 4px 0}
+#walletBuy,#buyUntil{grid-column:1/-1}
+#walletBuy{margin-top:8px;white-space:normal}
+#billing details{border-top:1px solid #dce9e9;padding-top:12px}
+#autoControls{border-top:1px solid #dce9e9;padding-top:12px}
+#autoControls small{flex:1 1 220px}
+#autoControls button{font-size:14px}
+#creditInfo{padding:7px 12px;background:#e5f8f3;border-radius:12px}
+#terms .term strong{font-size:17px}
+#terms .term input{font-variant-numeric:tabular-nums}
+#billPolicy{max-width:84ch}
+@media(min-width:760px){
+ #purchase{grid-template-columns:minmax(120px,1fr) minmax(180px,auto) minmax(198px,auto)}
+ #walletBuy{grid-column:3;grid-row:2;margin:0}
+ #quantity,#pay{grid-row:2}
+ #quote{grid-row:3}
+}
 #charges .line{padding:10px 0;border-bottom:1px solid #dce9e9}
 @media(max-width:540px){
  .billingActions>*,#fundForm>*{flex:1 1 auto}
@@ -186,25 +205,26 @@ ${supportStyles}
 <div id="people"></div><div class="line pager" id="peoplePager"></div></div></section>
 <section id="panel" hidden>
 <div id="back" hidden class="card line"><strong id="sellerName"></strong><button id="all">All resellers</button></div>
-<div class="grid"><div class="card hero"><small>IP CAPACITY</small><div><b id="remaining" class="big"></b> available</div>
-<progress id="progress" aria-label="Allocated IPs"></progress><p id="usage"></p><p id="monthlyData" hidden></p><small>Each purchase lasts one month. Enable auto-renew to pay from prepaid credit.</small></div>
-<section id="topup" class="card"><h2>Buy monthly IP slots</h2><p id="unit"></p>
+<div id="capacityPanel"><div class="card hero"><small>IP CAPACITY</small><div><b id="remaining" class="big"></b> available</div>
+<progress id="progress" aria-label="Allocated IPs"></progress><p id="usage"></p><p id="monthlyData" hidden></p><small>Monthly IPs renew together on the 1st. Unpaid slots lock on the 3rd at 00:00 in Cambodia.</small></div>
+<section id="topup" class="card"><h2>Buy more IPs</h2><p id="unit"></p>
 <form id="purchase">
 <label for="quantity">Quantity</label>
 <input type="number" id="quantity" min="1" max="10000" required value="10" aria-describedby="quote">
 <button class="primary" id="pay" type="submit"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 11v4h3v4m3-8v3m-7 4h2m4 0h2"/></svg>Pay with QR code</button>
-<output id="quote" for="quantity"></output></form></section>
-<section id="supervise" class="card" hidden><h2>Seller activity</h2><p id="sales"></p><p>Customer payments are handled by the reseller. Only the reseller can authorize renewals or add credit.</p></section></div>
+<output id="quote" for="quantity"></output>
+<button id="walletBuy" type="button">Buy with wallet</button><small id="buyUntil"></small></form></section>
+<div id="supervise" hidden><small id="sales"></small></div></div>
 <section id="billing" class="card" hidden aria-labelledby="billingTitle">
-<div class="line"><h2 id="billingTitle">Monthly renewals</h2><span id="creditInfo"></span></div>
+<div class="line"><h2 id="billingTitle">Wallet &amp; renewal</h2><span id="creditInfo"></span></div>
 <p id="billNotice" role="status" hidden></p>
 <small id="billPolicy"></small>
-<details id="funding"><summary>Add prepaid credit with QR</summary>
-<form id="fundForm"><label>IP months to prepay<input type="number" min="1" max="10000" step="1" value="10" required id="fundQty"></label>
-<button id="fundPay" type="submit">Add credit</button></form>
-<small>Credit stays in your wallet until you renew. Bonus IPs apply when you spend it.</small></details>
-<div id="terms"></div><div id="termsPager" class="line pager"></div>
-<details id="debits" hidden><summary>Credit used for renewals</summary><div id="charges"></div></details>
+<details id="funding"><summary>Top up wallet with QR</summary>
+<form id="fundForm"><label>Amount in USD<input type="number" inputmode="decimal" min="0.01" max="1000" step="0.01" value="1.50" required id="fundQty"></label>
+<button class="primary" id="fundPay" type="submit">Add money</button></form>
+<small>This adds money only. To add IPs now, choose Buy with wallet above. Unused money carries over.</small></details>
+<div id="terms"></div><div class="line" id="autoControls"></div>
+<details id="debits" hidden><summary>Wallet spending</summary><div id="charges"></div></details>
 <small id="alertHint">Get a reminder 3 days before expiry. <a href="/portal#alertsCard">Set up Telegram alerts →</a></small>
 </section>
 <section class="card"><div class="line" id="customersHeading"><h2 id="customerCount">Customers</h2><input type="search" id="search" placeholder="Search by name" aria-label="Find customer"><button class="primary" id="new">+ Add customer</button></div>
@@ -218,7 +238,7 @@ ${supportStyles}
 <small>Expired accounts restart today and need available slots. Active accounts extend from expiry. Usage stays the same.</small></form>
 <div id="customers"></div><div class="line pager" id="customerPager"></div></section>
 <details class="card" id="activity" hidden><summary>Customer activity</summary><small>Latest 50 changes · current names</small><div id="activityRows"></div></details>
-<details class="card" id="history"><summary>IP purchases</summary><div id="orders"></div></details></section>
+<details class="card" id="history"><summary>QR payments</summary><div id="orders"></div></details></section>
 <dialog id="edit" aria-labelledby="editTitle"><form id="customer"><div class="dialogHead"><h2 id="editTitle"></h2><button type="button" id="close">Close</button></div>
 <div class="dialogBody fields">
 <label>Customer name<input id="name" required maxlength="64"></label><div class="fieldPair"><label>Public IP slots<input type="number" id="limit" required min="1" max="65535"></label><label>Status<select id="status"><option value="0">Active</option><option value="1">Paused</option></select></label></div>

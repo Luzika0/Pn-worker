@@ -175,7 +175,8 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
         WHERE c.owner=? AND c.deleted_at IS NULL ORDER BY c.created_at DESC,c.uuid`).bind(owner).all(),
       db.prepare(`SELECT id,quantity,unit_cents,created_at,paid_at,expires_at,closed,transaction_id
         ${monthly?`,(SELECT CASE WHEN i.kind='renew' AND o.paid_at IS NOT NULL AND NOT EXISTS
-          (SELECT 1 FROM reseller_periods p WHERE p.id=o.id) THEN 'credit' ELSE i.kind END
+          (SELECT 1 FROM reseller_periods p WHERE p.id=o.id) AND NOT EXISTS
+          (SELECT 1 FROM reseller_debits d WHERE d.id=o.id) THEN 'credit' ELSE i.kind END
           FROM reseller_intents i WHERE i.order_id=o.id) AS kind`:""}
         FROM reseller_orders o WHERE owner=? ORDER BY created_at DESC,id LIMIT 25`).bind(owner).all(),
       price(db),resellerUsage(db,owner),activity(db,owner),monthly?billingDashboard(db,owner):null
@@ -184,7 +185,7 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
   }
   if(!admin&&method==="POST"&&path==="/billing"){
     await scope.rate();
-    if(!await billingReady(db))throw new HttpError(503,"Monthly billing upgrade required.");
+    if(!await billingReady(db))throw new HttpError(503,"Calendar billing upgrade required.");
     return billingAction(db,owner,b);
   }
   if(!admin&&method==="POST"&&path.startsWith("/orders")){

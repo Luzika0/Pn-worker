@@ -88,7 +88,7 @@ function people(){
      await api(root,"POST",{owner:m.owner,enabled:!m.enabled});await refresh()
    },m.enabled?"danger":"")];
    if(enrolled)actions.unshift(btn("Manage",async()=>{
-     owner=m.owner;recipient=m.name;termPage=0;page=0;$("customerSort").value=$("customerFilter").value=$("search").value="";
+     owner=m.owner;recipient=m.name;page=0;$("customerSort").value=$("customerFilter").value=$("search").value="";
      try{await refresh()}catch(e){owner="";throw e}
    },"primary"));
    row("people",person,tag(m.enabled?"Active":enrolled?"Suspended":m.declined_at?"Declined":"Member",!m.enabled),
@@ -96,94 +96,104 @@ function people(){
  }
  if(!list.length)$("people").append(node("p",q?"No matching Telegram members.":filter==="requests"?"No pending reseller requests.":filter==="sellers"?"No resellers yet. Enable someone from All members.":"No Telegram members yet.","empty"))
 }
-function quote(){
- const n=Number($("quantity").value),bonus=Math.floor(n/10);
- $("quote").textContent=Number.isInteger(n)&&n>0&&n<=10000?n+" + "+bonus+" bonus = "+(n+bonus)+" slots · "+usd(n*data.price.cents):"Choose 1 to 10,000 IPs"
-}
-let termPage=0;
 const slots=n=>n+Math.floor(n/10);
-async function openQR(kind,quantity,period){
- const r=await api(root+"/orders","POST",{kind,quantity,period,revision:data.price.revision});
+const localDay=t=>new Date(t*1000).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"Asia/Phnom_Penh"});
+let suggested=false;
+function quote(){
+ const n=Number($("quantity").value),rate=data.price.cents,valid=$("quantity").checkValidity();
+ $("quote").textContent=valid?n+" + "+Math.floor(n/10)+" bonus = "+slots(n)+" slots · "+usd(n*rate):"Choose 1 to 10,000 IPs";
+ $("walletBuy").disabled=admin||!valid||!data.billing||n*rate>data.billing.credit_cents;
+ $("walletBuy").textContent="Buy with wallet · "+usd(data.billing?.credit_cents??0)+" available";
+ $("buyUntil").textContent=data.billing?"Full price now. New IPs renew on "+localDay(data.billing.following)+" even if bought mid-month.":""
+}
+async function openQR(body){
+ const r=await api(root+"/orders","POST",{...body,revision:data.price.revision});
  location.assign(r.payment_url)
 }
 function fundQuote(){
- const n=Number($("fundQty").value);
- $("fundPay").textContent=$("fundQty").checkValidity()?"Add "+usd(n*data.price.cents)+" with QR":"Add credit"
+ const input=$("fundQty"),amount=Math.round(Number(input.value)*100);
+ $("fundPay").textContent=input.checkValidity()?"Add "+usd(amount)+" with QR":"Add money";
+ $("fundPay").disabled=!data.checkout||!input.checkValidity()
 }
 $("fundQty").oninput=fundQuote;
-$("fundForm").onsubmit=e=>{e.preventDefault();run(()=>openQR("credit",Number($("fundQty").value)))};
-async function payCredit(action,t,quantity){
- const total=usd((quantity||t.quantity)*data.price.cents);
- const question=action==="enable"?"Use prepaid credit every month for this purchase? Up to "+total+" at "+usd(data.price.cents)+" per IP. Charges run within 5 minutes of expiry. Low credit renews only the IPs it covers and reduces future quantities. A higher price needs new approval.":
-  action==="disable"?"Stop automatic payments for this purchase? Your paid slots remain until expiry.":
-  "Spend "+total+" of prepaid credit for "+slots(quantity)+" slots for one month?"+(quantity<t.quantity?" Unpaid slots will lock.":"");
+$("fundForm").onsubmit=e=>{e.preventDefault();run(()=>openQR({kind:"credit",amountCents:Math.round(Number($("fundQty").value)*100)}))};
+async function walletAction(action,body,question){
  if(!confirm(question))return;
- await api(root+"/billing","POST",{action,period:t.id,quantity,revision:data.price.revision});
- await refresh();notice(action==="renew"?"Renewed with prepaid credit.":action==="enable"?"Auto-renewal enabled.":"Auto-renewal stopped.")
+ await api(root+"/billing","POST",{...body,action,revision:data.price.revision,requestId:crypto.randomUUID()});
+ await refresh();
+ notice(({buy:"IPs added from your wallet.",renew:"Renewal paid from your wallet.",enable:"Full auto-renewal enabled.",disable:"Auto-renewal stopped."})[action])
 }
-function termCard(t){
+$("walletBuy").onclick=()=>run(()=>{
+ const quantity=Number($("quantity").value),until=data.billing.following;
+ return walletAction("buy",{quantity,until},"Spend "+usd(quantity*data.price.cents)+" from your wallet to add "+slots(quantity)+" slots now? They renew on "+localDay(until)+".")
+});
+function invoiceCard(v){
  const box=node("article",undefined,"term"),head=node("div",undefined,"line");
- const expired=t.ends_at<=now(),soon=t.ends_at<=now()+259200,queued=t.starts_at>now();
- const rate=data.price.cents,auto=t.max_cents!=null,changed=auto&&rate>t.max_cents;
- head.append(pair(t.quantity+" paid + "+Math.floor(t.quantity/10)+" bonus · "+usd(t.quantity*rate)+" / month",
-   "Purchased "+stamp(t.purchased_at)),tag(expired?"Expired":queued?"Renewed in advance":soon?"Due soon":"Active",soon));
- box.append(head,node("p",(queued?slots(t.previous_quantity)+" slots until "+stamp(t.starts_at)+". Then ":"")+
-   slots(t.quantity)+" slots · "+(expired?"Expired ":"Due ")+stamp(t.ends_at)));
- const controls=node("div",undefined,"line");
- controls.append(node("small",changed?"Auto-renew paused · price changed":auto?(expired?"Expired · renew manually to restart":"Auto-renew on · credit only, up to "+usd(t.max_cents)+" per IP"):"Auto-renew off"));
- if(!admin){
-   if(!expired&&(!auto||changed))controls.append(btn(changed?"Approve new price":"Enable auto-renew",()=>payCredit("enable",t)));
-   if(auto)controls.append(btn("Stop auto-renew",()=>payCredit("disable",t)));
- }
- box.append(controls);
- if(!admin&&soon){
-   const actions=node("div",undefined,"billingActions"),label=node("label","IPs to renew"),input=node("input");
-   input.type="number";input.min=1;input.max=t.quantity;input.required=true;input.value=t.quantity;
-   const fromWallet=btn("Use credit",()=>payCredit("renew",t,Number(input.value)));
+ const {observed,credit_cents}=data.billing,rate=data.price.cents,n=v.quantity-v.paid;
+ const due=v.due_at,deadline=due+172800,locked=observed>=deadline,grace=observed>=due&&!locked;
+ head.append(pair(usd(n*rate)+" · "+(locked?"Outstanding":grace?"Due now":"Due "+localDay(due)),
+   n+" paid IPs × "+usd(rate)+" · "+Math.floor(v.quantity/10)+" bonus on full renewal"),
+   tag(locked?"Unpaid slots locked":grace?"Grace period":"Upcoming",locked||grace));
+ box.append(head);
+ if(v.paid)box.append(node("small",slots(v.paid)+" slots renewed out of "+slots(v.quantity)+". The remaining IPs can be renewed separately."));
+ if(!admin&&due<=observed+259200){
+   const actions=node("div",undefined,"billingActions"),label=node("label","Paid IPs to renew"),input=node("input");
+   input.type="number";input.min=1;input.max=Math.min(n,10000);input.required=true;input.value=input.max;
+   const selected=()=>({quantity:Number(input.value),due,paid:v.paid});
+   const question=()=>{const q=selected().quantity;
+     return "Renew "+q+" IPs for "+usd(rate*q)+"?"+(q<n?" Only "+slots(v.paid+q)+" renewal slots will be funded. The unpaid portion "+(locked?"stays locked.":"locks on "+localDay(deadline)+".")+" No automatic payment will follow for this bill.":"")};
+   const fromWallet=btn("Renew with wallet",()=>walletAction("renew",selected(),question()));
    const qr=btn("Renew with QR",()=>{
-     const n=Number(input.value);
-     if(n<t.quantity&&!confirm("Renew only "+slots(n)+" slots? Unpaid slots will lock. Buy extra slots separately."))return;
-     return openQR("renew",n,t.id)
+     if(!confirm(question()))return;
+     return openQR({kind:"renew",...selected()})
    },"primary");
-   const quote=node("small");quote.setAttribute("aria-live","polite");
+   const info=node("small");info.setAttribute("aria-live","polite");
    input.oninput=()=>{
-     const n=Number(input.value),valid=input.checkValidity(),total=n*rate;
-     quote.textContent=valid?slots(n)+" slots for "+usd(total)+(expired?" · Starts on payment":" · Starts at expiry"):"Enter 1 to "+t.quantity+" IPs.";
-     fromWallet.disabled=!valid||total>data.billing.credit_cents;
-     qr.disabled=!valid||!data.checkout
+     const quantity=Number(input.value),valid=input.checkValidity(),total=quantity*rate;
+     info.textContent=valid?(slots(v.paid+quantity)-slots(v.paid))+" slots for "+usd(total)+(locked?" · Restored on payment":" · Unpaid slots lock "+localDay(deadline)):"Enter 1 to "+input.max+" IPs.";
+     fromWallet.disabled=!valid||total>credit_cents;qr.disabled=!valid||!data.checkout
    };
-   input.oninput();label.append(input);actions.append(label,qr,fromWallet);box.append(actions,quote)
+   input.oninput();label.append(input);actions.append(label,qr,fromWallet);box.append(actions,info)
  }
  return box
 }
 function billing(){
  const b=data.billing;$("billing").hidden=!b;
- if(!b){if(b===null)notice("Monthly billing is unavailable until the database is upgraded.");return}
- const {terms,credit_cents,lifetime,charges}=b,short=Math.max(0,data.allocated-data.purchased);
- const due=terms.filter(t=>t.ends_at>now()&&t.ends_at<=now()+259200);
- const total=due.reduce((sum,t)=>sum+t.quantity*data.price.cents,0);
- const warnings=[];
+ if(!b){if(b===null)notice("Apply upgrade-reseller-calendar.sql to enable billing.");return}
+ const {invoices,credit_cents,lifetime,charges,observed,max_cents}=b,rate=data.price.cents;
+ const auto=max_cents!=null,changed=auto&&max_cents<rate;
+ const current=invoices.find(v=>v.due_at<=observed&&v.quantity>v.paid);
+ const upcoming=invoices.find(v=>v.due_at>observed&&v.quantity>v.paid);
+ const invoice=current||upcoming,warnings=[];
+ const short=Math.max(0,data.allocated-data.purchased);
  if(short)warnings.push(short+" assigned IPs locked. Renew or buy slots to restore access.");
- if(total)warnings.push(due.length+" purchase(s) due within 3 days · "+usd(total)+" to renew all.");
- if(due.some(t=>t.max_cents!=null&&t.max_cents<data.price.cents))warnings.push("Approve the new price to restart auto-renewal.");
- const automatic=due.filter(t=>t.max_cents>=data.price.cents).reduce((sum,t)=>sum+t.quantity*data.price.cents,0);
- if(automatic>credit_cents)warnings.push("Add "+usd(automatic-credit_cents)+" for full automatic renewal. Only funded IPs will renew.");
+ if(current&&observed<current.due_at+172800)
+   warnings.push("Your grace period ends "+localDay(current.due_at+172800)+" at 00:00 in Cambodia. "+(b.monthly-b.confirmed)+" slots will lock unless renewed.");
+ if(changed)warnings.push("Approve the new price to restart auto-renewal.");
+ const nextDebit=invoices.find(v=>v.quantity>0&&!v.paid&&observed<v.due_at+172800);
+ if(auto&&!changed&&nextDebit&&nextDebit.quantity*rate>credit_cents)
+   warnings.push("Add "+usd(nextDebit.quantity*rate-credit_cents)+" for full renewal on "+localDay(nextDebit.due_at)+". A low wallet balance is never charged automatically.");
  $("billNotice").hidden=!warnings.length;$("billNotice").textContent=warnings.join(" ");
- $("creditInfo").textContent=usd(credit_cents)+" prepaid";
- $("billPolicy").textContent=(lifetime?lifetime+" lifetime slots. ":"")+"Renew from 3 days before expiry. Oldest customer assignments get available IPs first. Partial payment reduces the next monthly quantity.";
+ $("creditInfo").textContent=usd(credit_cents)+" in wallet";
+ $("billPolicy").textContent=(lifetime?lifetime+" lifetime slots. ":"")+"Pay one bill from 3 days before the 1st. You can renew fewer IPs manually. Oldest customer assignments stay funded first.";
  $("alertHint").hidden=$("funding").hidden=admin;
- fundQuote();$("fundPay").disabled=!data.checkout;
- $("terms").replaceChildren();
- termPage=Math.min(termPage,Math.max(0,Math.ceil(terms.length/10)-1));
- const at=now();
- const ordered=[...terms].sort((a,b)=>Number(a.ends_at<=at)-Number(b.ends_at<=at)||(a.ends_at<=at?b.ends_at-a.ends_at:a.ends_at-b.ends_at));
- for(const t of paginate(ordered,termPage,"termsPager",i=>{termPage=i;billing()}))$("terms").append(termCard(t));
- if(!terms.length)$("terms").append(node("p","No monthly purchases yet."));
+ fundQuote();
+ const terms=$("terms");terms.replaceChildren();
+ if(invoice)terms.append(invoiceCard(invoice));
+ else terms.append(node("p",b.monthly?"Renewal paid.":"No monthly IPs to renew."));
+ if(current&&upcoming)terms.append(invoiceCard(upcoming));
+ const controls=$("autoControls");controls.replaceChildren();
+ controls.append(node("small",changed?"Auto-renew paused · price changed":auto?"Auto-renew on · full balance only, up to "+usd(max_cents)+" per IP":"Auto-renew off · you can pay from your wallet or by QR."));
+ if(!admin){
+   if(!auto||changed)controls.append(btn(changed?"Approve new price":"Enable auto-renew",()=>walletAction("enable",{},
+     "Authorize full wallet payment on the 1st for all monthly IPs, including future purchases, at up to "+usd(rate)+" per IP? If funds are low, we retry through the 2nd. Partial payments are manual only.")));
+   if(auto)controls.append(btn("Stop auto-renew",()=>walletAction("disable",{},"Stop automatic renewal for all IPs?")))
+ }
  $("charges").replaceChildren();$("debits").hidden=!charges.length;
  for(const c of charges){
   const line=node("div",undefined,"line");
-  line.append(pair((c.method==="auto"?"Automatic":"Manual")+" · "+slots(c.quantity)+" slots",stamp(c.charged_at)),
-    pair(usd(c.quantity*c.unit_cents),"Until "+stamp(c.ends_at)));$("charges").append(line)
+  line.append(pair((c.method==="buy"?"Purchase":c.method==="auto"?"Auto-renew":"Renewal")+" · "+c.quantity+" paid IPs",stamp(c.charged_at)),
+    pair(usd(c.quantity*c.unit_cents),"Until "+localDay(c.ends_at)));$("charges").append(line)
  }
 }
 const selection=new Map();
@@ -320,7 +330,7 @@ $("purchase").onsubmit=e=>{e.preventDefault();run(async()=>{
 })};
 async function check(id,tx){
  const r=await api(root+"/orders/"+id+"/check","POST",{transaction_id:tx});
- await refresh();notice(r.state==="paid"?(r.kind==="credit"?usd(r.amount)+" added to prepaid credit.":(r.kind==="renew"?"Renewed ":"Payment verified. ")+(r.quantity+r.bonus)+" slots."):"Payment "+r.state+". Check IP purchases for updates.")
+ await refresh();notice(r.state==="paid"?(r.kind==="credit"?usd(r.amount)+" added to your wallet. Select a quantity and choose Buy with wallet to add IPs.":r.kind==="renew"?"Renewal payment verified.":"Payment verified. "+(r.quantity+r.bonus)+" slots added."):"Payment "+r.state+". Check QR payments for updates.")
 }
 function historyRows(){
  $("orders").replaceChildren();
@@ -331,7 +341,7 @@ function historyRows(){
      actions.push(btn("Resume",()=>location.assign("https://khpay.site/pay/"+o.transaction_id)),btn("Check",()=>check(o.id)));
      $("history").open=true
    }
-   row("orders",pair(o.kind==="credit"?"Prepaid credit":(o.kind==="renew"?"Renewal · ":"")+o.quantity+" + "+Math.floor(o.quantity/10)+" bonus",stamp(o.created_at)),pair(usd(o.quantity*o.unit_cents),usd(o.unit_cents)+" per IP"),tag(state,state!=="Paid"),...actions)
+   row("orders",pair(o.kind==="credit"?"Wallet deposit":o.kind==="renew"?"Renewal · "+o.quantity+" paid IPs":o.quantity+" + "+Math.floor(o.quantity/10)+" bonus",stamp(o.created_at)),pair(usd(o.quantity*o.unit_cents),o.kind==="credit"?"Wallet funds":usd(o.unit_cents)+" per IP"),tag(state,state!=="Paid"),...actions)
  }
  if(!data.orders.length)$("orders").append(node("p","No purchases yet.","empty"))
 }
@@ -350,13 +360,17 @@ async function refresh(){
  $("sales").textContent=data.enabled?"Reseller enabled":"Reseller suspended";
  const left=data.purchased-data.allocated;
  $("remaining").textContent=Math.max(0,left);$("progress").max=data.purchased||1;$("progress").value=data.allocated;
- $("usage").textContent=data.allocated+" assigned · "+data.purchased+" funded slots";
+ $("usage").textContent=data.allocated+" assigned · "+data.purchased+" usable slots"+(data.billing&&data.billing.monthly>data.billing.confirmed?" (includes grace)":"");
  $("monthlyData").hidden=!data.usage;
  $("monthlyData").textContent=data.usage?"Customer traffic · "+(data.usage.bytes/1e9).toFixed(2)+" GB in "+data.usage.month+" (settled since tracking began)":"";
  $("new").disabled=!data.enabled||left<1;
  $("unit").textContent=usd(data.price.cents)+" per IP per month · 1 bonus for every 10 in this order";
  $("pay").disabled=!data.checkout;
  if(!data.checkout)$("unit").textContent+=" · Checkout unavailable";
+ if(!admin&&!suggested&&data.billing){
+   suggested=true;
+   if(data.billing.credit_cents>=data.price.cents&&data.billing.credit_cents<10*data.price.cents)$("quantity").value=1
+ }
  selection.clear();quote();billing();customers();activity();historyRows()
 }
 $("refresh").onclick=()=>run(refresh);
@@ -368,7 +382,7 @@ run(async()=>{
  const params=new URLSearchParams(location.search),id=params.get("order");
  if(id&&/^rs_[a-f0-9]{20}$/.test(id)){
    history.replaceState(null,"","/reseller");$("history").open=true;
-   if(params.get("khpay")==="cancel")notice("Checkout closed. Resume a pending order in IP purchases.");
+   if(params.get("khpay")==="cancel")notice("Checkout closed. Resume a pending order in QR payments.");
    else await check(id,params.get("transaction_id")||undefined)
  }
 });

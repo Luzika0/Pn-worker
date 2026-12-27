@@ -63,16 +63,17 @@ Open **Admin → Business** for verified sales, monthly expenses, estimated prof
 
 ## Reseller renewals, discounts and referrals
 
-For an existing portal, finish the [Business upgrade](docs/business.md) first. If you already installed the reseller tools and offers, back up D1 and run only `upgrade-reseller-monthly.sql` before deploying. Always apply monthly billing last because it replaces the access and revenue views. A fresh install includes these changes in `schema.sql`.
+For an existing portal, back up D1 and finish the [Business upgrade](docs/business.md) first. Run only the missing migrations in the order below. If monthly billing is already installed, apply only `upgrade-reseller-calendar.sql` and deploy. Keep the calendar migration last because it updates VPN access and sales views. New installations use `schema.sql`.
 
 ```bash
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-reseller-tools.sql
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-offers.sql
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-reseller-monthly.sql
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-reseller-calendar.sql
 npx cf deploy --secrets-file .dev.vars.deploy
 ```
 
-- **[Monthly reseller billing](docs/resellers.md)** gives each new IP purchase its own renewal date. Resellers can renew with QR, use prepaid credit or opt in to automatic credit payments. Previous lifetime purchases keep their terms. Connect Telegram alerts in My account for a three-day reminder.
+- **[Monthly reseller billing](docs/resellers.md)** combines renewals on the 1st in Cambodia. Unpaid IPs lock at midnight at the start of the 3rd. Buy new IPs directly or use a wallet deposit. Resellers can renew any quantity manually or enable full-payment-only auto-renewal. Existing credit and paid time carry over. Connect Telegram in My account for a three-day reminder.
 - **Reseller dashboard** lets you filter and sort customers, renew up to 50 selected accounts together and review the latest 50 changes since migration. Active subscriptions extend from expiry. Expired accounts restart from today and need available IP slots. If a record changed, capacity is insufficient or a previous session is still draining on an expired account, refresh and try again. The batch preserves data usage.
 - **Admin → Business → Discount codes** lets you publish a fixed USD discount on one plan or all paid plans, with a usage cap and final valid date in Cambodia. Each member can use a code once. A pending QR reserves a use until payment or closure. Pausing a code stops new checkouts. The discounted total must be positive. Check the minimum accepted by your merchant account. Verified sales, payment history and receipts use the discounted amount.
 - **Admin → Business → Refer a friend** starts off. Set both rewards independently (1–90 days, initially 3 each) and enable new referrals. Active paying members can share a link from the customer portal. A friend opens it, signs in through Telegram in the same tab, and accepts before their first verified live VPN plan payment. The link is remembered in that tab for one hour. The first verified payment, including a discounted one, credits both members once. Trials and reseller slot purchases do not qualify. Earned days for expired inviters wait for their next paid plan. Pausing or changing the program preserves accepted invitations and their terms.

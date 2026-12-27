@@ -68,26 +68,29 @@ export async function preferences(db:D1Database,env:NotificationEnv,owner:string
 // Recompute eligibility on each tick, including retries. A renewal, suspension
 // or resolved request removes the old candidate without a cancellation job.
 const resellerAlerts=`
-   UNION ALL SELECT t.owner,'billing:'||t.id||CASE WHEN t.ends_at<=?1 THEN ':end' ELSE ':3d' END,?1,
-     (t.quantity+t.quantity/10)||' reseller IP slots '||
-       CASE WHEN t.ends_at<=?1 THEN 'expired ' ELSE 'expire ' END||
-       strftime('%d/%m/%Y at %H:%M',t.ends_at,'unixepoch','+7 hours')||
-       printf(' (Cambodia). Renew for $%.2f. ',t.quantity*coalesce(r.cents,15)/100.0)||
-       CASE WHEN t.ends_at<=?1 THEN 'Pay to restore capacity.'
-            WHEN t.max_cents IS NULL THEN 'Pay by QR or use credit.'
-            WHEN t.max_cents<coalesce(r.cents,15) THEN 'New price requires approval.'
-            ELSE printf('Auto-renew uses available credit ($%.2f).',w.credit_cents/100.0) END,'/reseller'
-     FROM reseller_terms t JOIN reseller_wallet w USING(owner) LEFT JOIN reseller_pricing r ON r.id=1
-     WHERE w.enabled=1 AND t.ends_at BETWEEN ?1-86400 AND ?1+259200
-   UNION ALL SELECT o.owner,'renewed:'||p.id,p.charged_at,
-       printf('%d IP slots renewed from credit for $%.2f.',p.quantity+p.quantity/10,p.quantity*p.unit_cents/100.0),'/reseller'
-     FROM reseller_periods p JOIN reseller_orders o ON o.id=p.root_id
-     WHERE p.method IN ('auto','credit') AND p.charged_at BETWEEN ?1-86400 AND ?1`;
+   UNION ALL SELECT v.owner,'bill:'||v.due_at||CASE WHEN ?1>=v.due_at+172800 THEN ':lock'
+       WHEN ?1>=v.due_at THEN ':due' ELSE ':3d' END,?1,
+     'Reseller renewal · '||strftime('%d/%m/%Y',v.due_at,'unixepoch','+7 hours')||
+       printf(' · %d IPs · $%.2f remaining. ',v.quantity-v.paid,(v.quantity-v.paid)*coalesce(r.cents,15)/100.0)||
+       CASE WHEN ?1>=v.due_at+172800 THEN 'Unpaid slots are locked. Renew to restore access.'
+         ELSE 'Unpaid slots lock '||strftime('%d/%m/%Y',v.due_at+172800,'unixepoch','+7 hours')||' at 00:00 Cambodia time. '||
+           CASE WHEN a.max_cents IS NULL OR v.paid>0 THEN 'Renew manually.'
+             WHEN a.max_cents<coalesce(r.cents,15) THEN 'New price requires approval.'
+             WHEN w.credit_cents<v.quantity*coalesce(r.cents,15) THEN 'Top up for full auto-renewal.'
+             ELSE 'Full wallet auto-renewal is enabled.' END END,'/reseller'
+     FROM reseller_invoices v JOIN reseller_wallet w USING(owner) LEFT JOIN reseller_pricing r ON r.id=1
+       LEFT JOIN reseller_wallet_rules a USING(owner)
+     WHERE w.enabled=1 AND v.quantity>v.paid AND v.due_at BETWEEN ?1-259199 AND ?1+259200
+   UNION ALL SELECT d.owner,'wallet:'||d.id,d.charged_at,
+       CASE WHEN d.method='buy' THEN 'Bought ' WHEN d.method='auto' THEN 'Auto-renewed ' ELSE 'Renewed ' END||
+       printf('%d IPs from wallet for $%.2f.',d.quantity,d.quantity*d.unit_cents/100.0),'/reseller'
+     FROM reseller_debits d WHERE d.method<>'qr' AND d.charged_at BETWEEN ?1-86400 AND ?1`;
 const candidates=(sales:"portal_net_sales"|"business_sales",monthly:boolean)=>`
  WITH activity(owner,event,at,message,path) AS MATERIALIZED (
    SELECT owner,'receipt:'||kind||':'||id,paid_at,
      CASE kind WHEN 'plan' THEN 'VPN payment verified · '||item ELSE
-       CASE WHEN item='credit' THEN 'Reseller credit added' ELSE slots||' IP slots credited' END END
+       CASE WHEN item='credit' THEN 'Wallet deposit received. Use Buy with wallet to add IPs'
+            WHEN item='renewal' THEN slots||' paid IPs renewed' ELSE slots||' IP slots credited' END END
        ||printf(' · $%.2f',cents/100.0),
      CASE kind WHEN 'plan' THEN '/portal' ELSE '/reseller' END
      FROM ${sales} WHERE paid_at BETWEEN ?1-86400 AND ?1

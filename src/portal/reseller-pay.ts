@@ -1,7 +1,7 @@
 import { HttpError } from "./accounts";
 import { randomHex } from "./crypto";
 import * as khpay from "./khpay";
-import {billingReady,price,renewalTarget,settlePurchase} from "./reseller-billing";
+import {billingReady,price,invoiceKey,invoiceSQL,validQuantity,settlePurchase} from "./reseller-billing";
 
 type Order={kind?:string;id:string;owner:string;quantity:number;unit_cents:number;transaction_id:string|null;
   expires_at:number;paid_at:number|null;closed:string|null};
@@ -12,36 +12,39 @@ function summary(o:Order){
 }
 
 async function find(db:D1Database,id:string,owner?:string){
-  const sql=await billingReady(db)?`SELECT o.*,CASE WHEN i.kind='renew' AND o.paid_at IS NOT NULL AND p.id IS NULL
+  const sql=await billingReady(db)?`SELECT o.*,CASE WHEN i.kind='renew' AND o.paid_at IS NOT NULL AND p.id IS NULL AND d.id IS NULL
     THEN 'credit' ELSE i.kind END AS kind FROM reseller_orders o LEFT JOIN reseller_intents i ON i.order_id=o.id
-    LEFT JOIN reseller_periods p ON p.id=o.id WHERE o.id=?`:"SELECT * FROM reseller_orders WHERE id=?";
+    LEFT JOIN reseller_periods p ON p.id=o.id LEFT JOIN reseller_debits d ON d.id=o.id WHERE o.id=?`:"SELECT * FROM reseller_orders WHERE id=?";
   const order=await db.prepare(sql).bind(id).first<Order>();
   if(!order||(owner!==undefined&&order.owner!==owner))throw new HttpError(404,"Unknown purchase");
   return order;
 }
 export async function buy(db:D1Database,key:string,base:string,owner:string,b:Record<string,unknown>){
-  const n=b.quantity;
-  if(typeof n!=="number"||!Number.isSafeInteger(n)||n<1||n>10000)throw new HttpError(400,"Choose 1 to 10,000 IPs");
-  if(!await billingReady(db))throw new HttpError(503,"Monthly billing upgrade required.");
+  if(!await billingReady(db))throw new HttpError(503,"Calendar billing upgrade required.");
   const kind=b.kind===undefined?"new":b.kind;
   if(kind!=="new"&&kind!=="renew"&&kind!=="credit")throw new HttpError(400,"Invalid order type.");
-  const previous=kind==="renew"?(await renewalTarget(db,owner,b.period,n)).id:null;
   const p=await price(db);
   if(b.revision!==p.revision)throw new HttpError(409,"Pricing changed. Refresh to see the new quote.");
+  const previous=kind==="renew"?invoiceKey(b):null;
+  const deposit=kind==="credit"&&b.amountCents!==undefined;
+  const n=deposit?1:validQuantity(b.quantity);
+  const unit=deposit?b.amountCents:p.cents;
+  if(typeof unit!=="number"||!Number.isSafeInteger(unit)||unit<1||unit>100000)
+    throw new HttpError(400,"Top up between $0.01 and $1,000.");
   const id="rs_"+randomHex(10);
   const [order]=await db.batch([db.prepare(`INSERT INTO reseller_orders(id,owner,quantity,unit_cents,created_at,expires_at)
     SELECT ?,owner,?,?,unixepoch(),unixepoch()+60 FROM portal_resellers WHERE owner=? AND enabled=1
     AND coalesce((SELECT revision FROM reseller_pricing WHERE id=1),0)=?
     AND NOT EXISTS(SELECT 1 FROM reseller_orders WHERE owner=? AND closed IS NULL AND paid_at IS NULL AND expires_at>unixepoch())
-    AND (? IS NULL OR EXISTS(SELECT 1 FROM reseller_terms WHERE id=? AND owner=? AND quantity>=?))
-    RETURNING id`).bind(id,n,p.cents,owner,p.revision,owner,previous,previous,owner,n),
+    AND (? IS NULL OR EXISTS(${invoiceSQL}))
+    RETURNING id`).bind(id,n,unit,owner,p.revision,owner,previous,owner,previous,n),
     db.prepare("INSERT INTO reseller_intents(order_id,kind,previous_id) SELECT id,?,? FROM reseller_orders WHERE id=?")
       .bind(kind,previous,id)]);
   if(!order.results.length)throw new HttpError(409,"Refresh and finish any pending payment first.");
   try{
     const status=await khpay.accountStatus(key);
     if(!status.payway_link_set||!status.aba_available)throw new HttpError(503,"ABA QR is unavailable");
-    const qr=await khpay.generate(key,base,id,{label:kind==="credit"?"Reseller renewal credit":n+" reseller IPs · 1 month",cents:n*p.cents},"/reseller");
+    const qr=await khpay.generate(key,base,id,{label:kind==="credit"?"Reseller wallet deposit":(kind==="renew"?"Renew ":"Buy ")+n+" reseller IPs",cents:n*unit},"/reseller");
     const bound=await db.prepare(`UPDATE reseller_orders SET transaction_id=?,expires_at=unixepoch()+?
       WHERE id=? AND transaction_id IS NULL AND closed IS NULL
       AND NOT EXISTS(SELECT 1 FROM portal_khpay WHERE transaction_id=?) RETURNING id`)
