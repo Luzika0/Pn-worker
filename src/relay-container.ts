@@ -1,3 +1,4 @@
+import {inspectCommand,parseCounters,pressure,type Counters} from "./fleet/pressure";
 import { RelayListener } from "./network/upgrade";
 import { DurableObject } from "cloudflare:workers";
 
@@ -34,6 +35,32 @@ export function relayLimits(maxConnections:number, env:RelayRuntimeEnv) {
 
 export class PnRelay extends DurableObject<RelayRuntimeEnv> {
   private readonly listener = new RelayListener();
+  private counters?:Counters;
+  private sampleAt=0;
+  private load=[0,0,0];
+  private underPressure(raw:string){
+    const c=this.ctx.container;
+    if(!c?.running||!/^\d{2,3},\d{2,3},\d{2,3}$/.test(raw))return false;
+    const now=Date.now(),limits=raw.split(",").map(Number);
+    if(now-this.sampleAt>20000){
+      this.sampleAt=now;
+      // Sample asynchronously once per warm object, never on the dial path.
+      this.ctx.waitUntil((async()=>{
+        try{
+          const child=await c.exec(["/bin/sh","-c",inspectCommand],{signal:AbortSignal.timeout(2000)});
+          const out=await child.output();
+          const sample=parseCounters(new TextDecoder().decode(out.stdout),Date.now());
+          if(!sample||out.exitCode)return;
+          this.load=pressure(sample,this.counters,
+            numberSetting(this.env.RELAY_VCPU,.25,.0625,8),
+            numberSetting(this.env.RELAY_MEMORY_MIB,512,256,24576,true),
+            numberSetting(this.env.RELAY_MAX_CONNECTIONS,512,1,10000,true));
+          this.counters=sample
+        }catch{ /* Some container hosts do not expose cgroup v2. */ }
+      })())
+    }
+    return !!this.counters&&now-this.counters.at<45000&&this.load.some((n,i)=>n>=limits[i])
+  }
   constructor(ctx: DurableObjectState, env: RelayRuntimeEnv) {
     super(ctx, env);
     if (ctx.container?.running) ctx.waitUntil(ctx.container.setInactivityTimeout(this.idleMs()));
@@ -89,6 +116,7 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
   }
   async fetch(request:Request):Promise<Response>{
     if(new URL(request.url).pathname!=="/udp"||request.headers.get("Upgrade")?.toLowerCase()!=="websocket")return new Response(null,{status:404});
+    if(this.underPressure(request.headers.get("X-PN-Pressure")??""))return new Response(null,{status:503});
     let r:Response;
     try { r=await this.upgrade(request.signal); }
     catch(error){

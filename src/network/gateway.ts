@@ -1,3 +1,5 @@
+import {choose,routingTable,signedOpen} from "../fleet/routing";
+import {configured,type Policy} from "../fleet/model";
 import { connect } from "cloudflare:sockets";
 import { classifyVless, type RouteDecision } from "../vless/hybrid";
 import { ipTarget, xudpChannel, xudpHeader, XUDP_HEADER_LIMIT } from "../vless/xudp";
@@ -10,7 +12,7 @@ export { addresses } from "./dns";
 import { databaseReason } from "./database";
 import { SocketFault, webChannel } from "./channel";
 export { webChannel } from "./channel";
-import { Ledger } from "./ledger";
+import { Ledger,type Shard } from "./ledger";
 import { PeerClosed, relayTcp, type ByteChannel } from "./relay";
 import type { PnRelay } from "../relay-container";
 
@@ -22,7 +24,7 @@ const policy = new Set([
 const safeReasons = new Set([
     ...policy, "Extensions unsupported", "Incomplete header", "Disable mux for hybrid transport", "Unsupported VLESS version",
     "Unsupported VLESS command", "Invalid domain encoding", "Invalid domain length", "Invalid early data",
-    "DNS unavailable", "DNS no A records", "Relay unavailable", "Relay listener unavailable",
+    "No eligible relay", "DNS unavailable", "DNS no A records", "Relay unavailable", "Relay listener unavailable",
     "invalid renewal", "Invalid port", "Unsupported address type", "header_timeout",
     "Invalid XUDP datagram", "Incomplete XUDP frame", "XUDP target limit",
     "binary_required", "receive_limit", "write_backpressure", "websocket_error", "relay_closed_early",
@@ -169,24 +171,27 @@ export function relayFrame(key: string, ip: string, port: number, command: 1 | 2
     frame.set(target,19);
     return frame;
 }
-async function containerRelay(stub: DurableObjectStub<PnRelay>, ip: string, port: number, command: 1 | 2 | 3, signal:AbortSignal) {
-    const r = await stub.fetch("https://relay.invalid/udp", { headers: { Upgrade:"websocket" }, signal });
-    if (r.status === 503) throw Error("Relay listener unavailable");
-    const key = r.headers.get("X-Relay-Key");
-    if (!r.webSocket || !key || !/^[a-f0-9]{32}$/.test(key)) throw Error("Relay unavailable");
-    const channel = webChannel(r.webSocket,true);
-    try {
-        signal.throwIfAborted();
-        await channel.write(relayFrame(key,ip,port,command));
-    } catch (e) { channel.close(); throw e; }
-    return channel;
+async function privateUpgrade(stub:DurableObjectStub<PnRelay>,signal:AbortSignal,policy?:Policy){
+    const headers=new Headers({Upgrade:"websocket"});
+    if(policy){
+        headers.set("X-PN-Pressure",[policy.cpu,policy.ram,policy.sessions].join(","));
+    }
+    const res=await stub.fetch("https://relay.invalid/udp",{headers,signal});
+    if(res.status===503)throw Error("Relay listener unavailable");
+    const key=res.headers.get("X-Relay-Key");
+    if(!res.webSocket||!key||!/^[a-f0-9]{32}$/.test(key)||signal.aborted){
+        try{res.webSocket?.accept();res.webSocket?.close(1000,"closed")}catch{}
+        throw Error("Relay unavailable")
+    }
+    return {res,key}
 }
 
-export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={}) {
+export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>) {
     const client = webChannel(ws);
     const {signal} = client;
     const timeout = setTimeout(()=>client.fail(1008,new ProtocolError("header_timeout")),10000);
-    let stage = "header", transport = "unknown";
+    let stage = "header", transport = "unknown", backend="worker";
+    if(!/^[A-Z]{3}$/.test(colo))colo="unknown";
     try {
         if (protocol && protocol !== "binary" && protocol !== "vless") client.prepend(earlyData(protocol));
         const {route, request:v, xudp} = await header(client);
@@ -194,11 +199,32 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         transport = xudp ? "xudp" : route === "container" ? "udp" : "tcp";
         stage = "admission";
         const setupStart = Date.now();
-        const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID());
+        const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),await shard?.(v.uuid));
         const lease = await ledger.admit(signal);
         function routeTraffic(kind:Transport){
             transport=kind;
             if(tuning.EGRESS_MONITOR_ENABLED!=="false")ledger.transport=kind;
+        }
+        // Keep admission, DNS policy and XUDP target pinning ahead of every
+        // backend. Only the authenticated upgrade is retried. An accepted
+        // connection is never migrated and application bytes are never replayed.
+        async function openRelay(targetIp:string,cmd:1|2|3,kind:Transport){
+            const table=configured(tuning)?await routingTable(db):null;
+            signal.throwIfAborted();
+            const {target,value}=table&&table.policy.mode!=="off"
+              ?await choose(table,v.uuid,colo,signal,(node,attempt)=>node
+                ?signedOpen(tuning,node,"relay",attempt)
+                :privateUpgrade(relay(v.uuid),attempt,table.policy))
+              :{target:null,value:await privateUpgrade(relay(v.uuid),signal)};
+            const channel=webChannel(value.res.webSocket!,true,target?"vps":"container");
+            try{
+                signal.throwIfAborted();
+                backend=target?.id??"container";
+                routeTraffic(kind);
+                if(table&&table.policy.mode!=="off")ledger.transport=target?`vps:${target.id}:${kind}`:kind;
+                await channel.write(relayFrame(value.key,targetIp,v.port,cmd));
+                return channel
+            }catch(e){channel.close();throw e}
         }
         const admitted = Date.now();
         let resolved = admitted;
@@ -219,10 +245,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
                 if (route === "container") {
                     stage = "udp-connect";
-                    const udp=()=>{
-                        routeTraffic(routeFor(v.port,xudp));
-                        return containerRelay(relay(v.uuid),ips[0],v.port,xudp?3:2,signal);
-                    };
+                    const udp=()=>openRelay(ips[0],xudp?3:2,routeFor(v.port,xudp));
                     if (!xudp) {
                         if(preferTcp(v.address,v.port,v.payload,tuning))throw Error("prefer_tcp");
                         const endpoint=v.port===53&&tuning.WORKER_DNS_ENABLED!=="false"?dohEndpoint(v.address):undefined;
@@ -251,7 +274,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     stage = "tcp-fallback";
                     routeTraffic("tcp-fallback");
                     console.info("[VPN Gateway] tcp-fallback","egress_restricted");
-                    return containerRelay(relay(v.uuid),ips[0],v.port,1,signal);
+                    return openRelay(ips[0],1,"tcp-fallback");
                 }
             };
             const pending = open();
@@ -272,9 +295,10 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             signal.throwIfAborted();
             if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
             const opened = Date.now();
-            if (opened-setupStart >= 1000) {
-                console.info("[VPN Timing] slow_setup",{
-                    transport, admissionMs:admitted-setupStart, dnsMs:resolved-admitted,
+            const slow=opened-setupStart>=1000;
+            if (slow || configured(tuning)&&Math.random()<0.01) {
+                console.info(slow?"[VPN Timing] slow_setup":"[VPN Timing] sample",{
+                    colo, backend, transport, admissionMs:admitted-setupStart, dnsMs:resolved-admitted,
                     connectMs:opened-resolved, totalMs:opened-setupStart
                 });
             }
@@ -304,9 +328,9 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             return;
         }
         if (error instanceof SocketFault) {
-            console.error("[VPN Gateway]",stage,reason,transport,error.side,error.code ?? "no_code");
+            console.error("[VPN Gateway]",stage,reason,transport,error.side,error.code ?? "no_code",colo,backend);
         } else {
-            console.error("[VPN Gateway]",stage,reason,transport);
+            console.error("[VPN Gateway]",stage,reason,transport,colo,backend);
         }
         client.fail(1011);
         throw error;

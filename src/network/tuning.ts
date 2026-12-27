@@ -1,6 +1,7 @@
+import type { FleetEnv } from "../fleet/model";
 import type { TrafficOptions } from "./traffic";
 
-export interface NetworkOptions extends TrafficOptions {
+export interface NetworkOptions extends TrafficOptions,FleetEnv {
     WORKER_DNS_ENABLED?: string;
     QUIC_POLICY?: string;
     QUIC_TCP_HOSTS?: string;

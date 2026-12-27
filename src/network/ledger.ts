@@ -4,8 +4,13 @@ import type { Transport } from "./traffic";
 // A rolling deploy can encounter the old schema. Only retry a known missing
 // view (a failed D1 batch is atomic), never an ambiguous write or timeout.
 const missingUntil=new WeakMap<D1Database,number>();
+export type Settlement={id:string;up:number;down:number;route?:string};
+export interface Shard {
+  reserve(uuid:string,ip:string,id:string):Promise<{deadline:number;budget:number}|null>;
+  settle(uuid:string,item:Settlement):Promise<void>
+}
 export class Ledger {
-  transport?:Transport;
+  transport?:Transport|`vps:${string}:${Transport}`;
   private async settled<T>(action:(monitored:boolean)=>Promise<T>){
     const monitor=!!this.transport && (missingUntil.get(this.db)??0)<=Date.now();
     try{return await action(monitor);}
@@ -15,16 +20,25 @@ export class Ledger {
       return action(false);
     }
   }
-  constructor(private db:D1Database,private uuid:string,private ip:string,private session:string){}
-  private settle(l:Lease,u:LeaseUsage,monitor:boolean){
+  constructor(private db:D1Database,private uuid:string,private ip:string,private session:string,private shard?:Shard){}
+  private total(l:Lease,u:LeaseUsage){
     const total=u.uploadedBytes+u.downloadedBytes;
     if(![u.uploadedBytes,u.downloadedBytes,total].every(n=>Number.isSafeInteger(n)&&n>=0)||total>l.byteBudget)throw Error("Invalid usage");
+    return total;
+  }
+  private settle(l:Lease,u:LeaseUsage,monitor:boolean){
+    const total=this.total(l,u);
     if(monitor&&total>0)return this.db.prepare(
       "INSERT INTO vpn_settlement(id,uuid,route,uploaded,downloaded) VALUES(?,?,?,?,?)"
     ).bind(l.id,this.uuid,this.transport!,u.uploadedBytes,u.downloadedBytes);
     return this.db.prepare("UPDATE vpn_leases SET spent=?,ip='' WHERE id=? AND uuid=? AND spent IS NULL").bind(total,l.id,this.uuid);
   }
   async release(l:Lease,u:LeaseUsage){
+    if(this.shard){
+      this.total(l,u);
+      await this.shard.settle(this.uuid,{id:l.id,up:u.uploadedBytes,down:u.downloadedBytes,route:this.transport});
+      return
+    }
     await this.settled(monitor=>this.db.batch([
       this.settle(l,u,monitor),
       this.db.prepare("UPDATE vpn_meter SET ip='' WHERE uuid=? AND ip<>'' AND NOT EXISTS (SELECT 1 FROM vpn_leases WHERE uuid=? AND spent IS NULL AND deadline>unixepoch())").bind(this.uuid,this.uuid),
@@ -69,6 +83,11 @@ export class Ledger {
   }
   async issue(previous?:{l:Lease;u:LeaseUsage}):Promise<Lease>{
     const id=crypto.randomUUID();
+    if(!previous&&this.shard){
+      const row=await this.shard.reserve(this.uuid,this.ip,id);
+      if(!row)throw Error(await this.denial());
+      return {id,sessionId:this.session,generation:1,expiresAt:row.deadline,byteBudget:row.budget}
+    }
     const insert=this.db.prepare(`INSERT INTO vpn_leases(id,uuid,epoch,revision,ip,deadline,budget)
       SELECT ?,m.uuid,m.quota_epoch,m.revision,?,min(unixepoch()+30,m.expires_at),
         CASE WHEN m.quota_bytes>0 THEN min(4194304,m.quota_bytes-coalesce(q.used,0)) ELSE 16777216 END

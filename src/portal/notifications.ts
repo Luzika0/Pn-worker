@@ -4,6 +4,7 @@ import { HttpError } from "./accounts";
 import { randomHex, sha256, sameSecret } from "./crypto";
 
 export interface NotificationEnv {
+  FLEET_KEY?:string;
   TELEGRAM_BOT_TOKEN?:string;
   TELEGRAM_BOT_USERNAME?:string;
   TELEGRAM_WEBHOOK_SECRET?:string;
@@ -92,7 +93,7 @@ const resellerAlerts=`
        CASE WHEN d.method='buy' THEN 'Bought ' WHEN d.method='auto' THEN 'Auto-renewed ' ELSE 'Renewed ' END||
        printf('%d IPs from wallet for $%.2f.',d.quantity,d.quantity*d.unit_cents/100.0),'/reseller'
      FROM reseller_debits d WHERE d.method<>'qr' AND d.charged_at BETWEEN ?1-86400 AND ?1`;
-const candidates=(sales:"portal_net_sales"|"business_sales",monthly:boolean)=>`
+const candidates=(sales:"portal_net_sales"|"business_sales",monthly:boolean,fleet:boolean)=>`
  WITH activity(owner,event,at,message,path) AS MATERIALIZED (
    SELECT owner,'receipt:'||kind||':'||id,paid_at,
      CASE kind WHEN 'plan' THEN 'VPN payment verified · '||item ELSE
@@ -138,6 +139,8 @@ const candidates=(sales:"portal_net_sales"|"business_sales",monthly:boolean)=>`
      WHERE s.enabled=1 AND c.deleted_at IS NULL AND c.blocked=0 AND c.expires_at>?1 AND c.expires_at<=?1+86400
      GROUP BY c.owner
    ${monthly?resellerAlerts:""}
+   ${fleet?`UNION ALL SELECT 'admin','fleet:'||event,at,'Infrastructure · '||message,'/admin/infrastructure'
+     FROM pn_events WHERE kind!='sample' AND at BETWEEN ?1-86400 AND ?1`:""}
    UNION ALL SELECT 'admin','traffic:'||period||':'||kind,raised,
        'Estimated container usage · '||CASE kind WHEN 'spike' THEN 'hourly spike' WHEN 'budget' THEN 'budget reached' ELSE 'budget warning' END||
        '. Check Network usage in Settings.','/admin'
@@ -160,7 +163,8 @@ export async function notify(db:D1Database,env:NotificationEnv,now:number,reques
   await db.prepare("DELETE FROM telegram_pairing WHERE expires<=?").bind(now).run();
   if(now%86400<3600)await db.prepare("DELETE FROM telegram_delivery WHERE created_at<?").bind(now-14*86400).run();
   if(!await db.prepare("SELECT 1 FROM telegram_links LIMIT 1").first())return;
-  const query=candidates(await offersReady(db)?"portal_net_sales":"business_sales",await billingReady(db));
+  const query=candidates(await offersReady(db)?"portal_net_sales":"business_sales",await billingReady(db),
+    !!env.FLEET_KEY&&!!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pn_events'").first());
   const {results}=await db.prepare(query).bind(now).all<Candidate>();
   for(const [chat,events] of Map.groupBy(results,row=>row.chat)){
     // Claim one digest atomically so overlapping scheduled runs cannot send

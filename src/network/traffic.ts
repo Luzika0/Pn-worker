@@ -52,6 +52,7 @@ export async function trafficReport(db:D1Database,env:TrafficOptions,now=Math.fl
       return {available:false,reason:"migration"} as const;
     throw e;
   }
+  const vps=rows.filter(row=>row.route.startsWith("vps:")).reduce((sum,row)=>sum+row.downloaded+row.uploaded,0);
   let container=0,worker=0,current=0,previous=0;
   const routes=(Object.keys(names) as Transport[]).map(route=>{
     const row=rows.find(r=>r.route===route);
@@ -68,7 +69,7 @@ export async function trafficReport(db:D1Database,env:TrafficOptions,now=Math.fl
   if(container*100>=warning*budget)alerts.push({kind:container>=budget?"budget":"warning",period:period.start,bytes:container});
   if(current>=spike)alerts.push({kind:"spike",period:hour,bytes:current});
   if(previous>=spike)alerts.push({kind:"spike",period:hour-3600,bytes:previous});
-  return {available:true,...period,container,worker,current,routes,budget,warning,spike,alerts} as const;
+  return {available:true,...period,container,worker,vps,current,routes,budget,warning,spike,alerts} as const;
 }
 
 export async function checkTraffic(db:D1Database,env:TrafficOptions,now:number){

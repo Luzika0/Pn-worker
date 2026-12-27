@@ -8,16 +8,25 @@ const relay = defineContainer({
   schedulingPolicy:"durable-object",
   images:{base:{dockerfile:"./Dockerfile"}},
 });
+const flags=(globalThis as {process?:{env?:Record<string,string>}}).process?.env??{};
+const fleetBindings={
+  ...(flags.PN_FLEET==="1"?{FLEET_KEY:bindings.secret()}:{}),
+  ...(flags.PN_FLEET_DNS==="1"?{FLEET_DNS_ZONE:bindings.secret(),FLEET_DNS_SUFFIX:bindings.secret(),FLEET_DNS_TOKEN:bindings.secret()}:{}),
+  ...(flags.PN_FLEET_PROVIDER==="1"?{FLEET_PROVISION_URL:bindings.secret(),FLEET_PROVISION_KEY:bindings.secret()}:{}),
+  ...(flags.PN_BATCHING==="1"?{ACCOUNT_BATCHING:bindings.text("true")}:{})
+};
 export default defineConfig({
   containers:testing?[]:[relay],
   worker: {
     name: "pn-worker",
     compatibilityDate: "2026-12-17",
     entrypoint,
-    exports:{PnRelay:exports.durableObject({storage:'sqlite',...(testing?{}:{container:relay})})},
+    exports:{AccountShard:exports.durableObject({storage:"sqlite"}),PnRelay:exports.durableObject({storage:'sqlite',...(testing?{}:{container:relay})})},
     observability: { enabled: true, logs: { enabled: true }, traces: { enabled: true, headSamplingRate: 0.05 }, issues: { enabled: true } },
     triggers: [triggers.scheduled({schedule:"*/5 * * * *"})],
     env: {
+      // The fleet and admission batching are independent, opt-in deployments.
+      ...fleetBindings,
       RELAY_VCPU: bindings.text("0.25"),
       RELAY_MEMORY_MIB: bindings.text("512"),
       RELAY_DISK_MB: bindings.text("2000"),

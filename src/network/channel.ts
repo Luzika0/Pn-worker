@@ -9,7 +9,7 @@ const DRAIN_TIMEOUT = 2000;
 
 export class SocketFault extends Error {
     constructor(reason: "receive_limit" | "write_backpressure" | "websocket_error" | "relay_closed_early",
-                readonly side: "client" | "container", readonly code?: number) {
+                readonly side: "client" | "container" | "vps", readonly code?: number) {
         super(reason);
     }
 }
@@ -56,9 +56,9 @@ class ReceiveQueue {
     }
 }
 
-export function webChannel(ws: WebSocket, upstream = false) {
+export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"container"="container") {
     const q = new ReceiveQueue();
-    const side = upstream ? "container" : "client";
+    const side = upstream ? backend : "client";
     const stop = new AbortController();
     const {signal} = stop;
     let received = false, wake: undefined | (() => void);

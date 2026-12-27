@@ -1,3 +1,7 @@
+import {type FleetEnv} from "../fleet/model";
+import {nodeEndpoint,overview,manage} from "../fleet/control";
+import {forecast} from "../fleet/monitor";
+import {fleetPage} from "../fleet/page";
 import {manageOffers,memberOffers,applyOffer,offersReady} from "./offers";
 import {businessReport,setCosts} from "./business";
 import {autoRenew,monthlyPeriod} from "./reseller-billing";
@@ -21,7 +25,7 @@ import { customerPage } from "./ui";
 import { hybridGatewayReady } from "../vless/hybrid";
 import { PAID_IP_LIMIT, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
-export interface PortalEnv extends ProvisionEnv, CheckoutEnv, TrafficOptions, NotificationEnv {
+export interface PortalEnv extends ProvisionEnv, CheckoutEnv, TrafficOptions, NotificationEnv,FleetEnv {
   GATEWAY_MODE?:string;
   VPN_CUSTOM_DOMAINS?:string;
   PORTAL_DB?:D1Database;
@@ -207,6 +211,7 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
   const url=new URL(request.url),path=url.pathname,method=request.method;
   let loginStage="";
   try{
+    if(path==="/admin/infrastructure"&&method==="GET")return fleetPage();
     if((path==="/reseller"||path==="/admin/resellers")&&method==="GET")return resellerPage(path==="/admin/resellers");
     if((path==="/admin"||path==="/admin/")&&method==="GET")return adminPage();
     if((path==="/portal"||path==="/portal/")&&method==="GET")return customerPage(await publicOffer(env.PORTAL_DB));
@@ -215,6 +220,12 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     if(!db)throw new HttpError(503,"Portal database is not configured");
     const base=origin(env);
     if(url.origin!==base)throw new HttpError(403,"Use the configured portal domain");
+    const nodePath=path.match(/^\/api\/portal\/nodes\/([a-f0-9]{24})\/(join|heartbeat|release)$/);
+    if(nodePath){
+      const [,id,action]=nodePath;
+      if(method!==(action==="release"?"GET":"POST"))throw new HttpError(405,"Invalid method");
+      return json(await nodeEndpoint(db,env,id,action,request,method==="POST"?new TextDecoder().decode(await rawBody(request)):""))
+    }
     if(path==="/api/portal/telegram/webhook"&&method==="POST"){
       return json(await receiveTelegram(db,env,request.headers.get("X-Telegram-Bot-Api-Secret-Token"),()=>readBody(request)));
     }
@@ -345,6 +356,13 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     if(adminPath){
       requireRole(s,"admin");
+      if(path==="/api/portal/admin/fleet"){
+        if(method==="GET"){
+          const view=await overview(db,env);
+          return json({...view,forecast:forecast(view.hours as unknown as {hour:number;mbps:number}[],view.now)})
+        }
+        if(method==="POST")return json(await manage(db,env,await readBody(request)))
+      }
       if(path==="/api/portal/admin/offers"){
         if(method==="GET")return json(await manageOffers(db));
         if(method==="POST")return json(await manageOffers(db,await readBody(request)));
@@ -434,6 +452,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       return json({error:"The reseller upgrade is not installed."},503);
     if(e instanceof Error&&/no such table: (?:main\.)?(business_|telegram_)/i.test(e.message))
       return json({error:"Apply upgrade-business.sql to the portal database."},503);
+    if(e instanceof Error&&/no such table: (?:main\.)?pn_/i.test(e.message))
+      return json({error:"Apply upgrade-fleet.sql to the portal database."},503);
     if(loginStage&&!(e instanceof HttpError))console.error("[Telegram Login]",loginStage);
     if(e instanceof HttpError)return json({error:e.message},e.status);
     if(e instanceof Error&&/no such table: (?:main\.)?portal_trial_/i.test(e.message))

@@ -13,6 +13,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+        env:
+          PN_FLEET: '1'
+          PN_FLEET_DNS: '1'
+          PN_FLEET_PROVIDER: '1'
+          PN_BATCHING: '1'
+      - run: BROWSER_PATH="$(command -v google-chrome)" node scripts/check-fleet.mjs
       - run: npm run test
       - run: node --test scripts/subscriptions-sqlite.mjs
       - run: node --experimental-transform-types scripts/gateway-sqlite.mjs

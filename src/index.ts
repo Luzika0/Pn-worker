@@ -1,19 +1,24 @@
+import {monitor} from "./fleet/monitor";
 import {publicOffer} from "./portal/trial-offer";
 import {landingPage} from "./portal/landing";
 import {vpnHosts} from "./portal/accounts";
 import {canonicalIp} from "./security/destination";
 import {serve} from "./network/gateway";
 import {checkDatabase, databaseReason} from "./network/database";
+import {sha256} from "./portal/crypto";
+export {AccountShard} from "./network/shard";
 export { PnRelay } from "./relay-container";
 import { handlePortal, reconcilePortal, type PortalEnv } from "./portal/http";
 
 import {relayName,type NetworkOptions} from "./network/tuning";
 
-interface Env extends PortalEnv,NetworkOptions {}
+interface Env extends PortalEnv,NetworkOptions {ACCOUNT_BATCHING?:string}
 const json=(data:object,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
 
 export default {
-  async scheduled(_controller:ScheduledController,env:Env):Promise<void>{await reconcilePortal(env);},
+  async scheduled(_controller:ScheduledController,env:Env):Promise<void>{
+    await Promise.all([reconcilePortal(env),env.PORTAL_DB?monitor(env.PORTAL_DB,env).catch(()=>console.warn("[Fleet] monitor unavailable")):undefined])
+  },
   async fetch(request:Request,env:Env,ctx?:ExecutionContext):Promise<Response>{
     const relay=(uuid:string)=>{
       if(!ctx)throw Error("Missing Worker context");
@@ -21,7 +26,7 @@ export default {
     };
     const configured=env.GATEWAY_MODE==="managed"&&!!env.PORTAL_DB&&!!env.PORTAL_ORIGIN&&!!ctx;
     const path=new URL(request.url).pathname;
-    if(path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/"))return handlePortal(request,env,async()=>{
+    if(path==="/admin/infrastructure"||path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/"))return handlePortal(request,env,async()=>{
       if(!ctx)throw Error("Missing Worker context");
       const ns=(ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay;
       return ns.getByName("pn-worker-udp-v1").probe();
@@ -56,7 +61,11 @@ export default {
         const ip=canonicalIp(request.headers.get("CF-Connecting-IP")??"");
         if(!ip)return json({error:"missing_ip"},403);
         const [client,server]=Object.values(new WebSocketPair());
-        ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay,request.headers.get("Sec-WebSocket-Protocol"),env).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
+        const shard=env.ACCOUNT_BATCHING==="true"?async(uuid:string)=>{
+          const ns=(ctx!.exports as unknown as {AccountShard:DurableObjectNamespace<import("./network/shard").AccountShard>}).AccountShard;
+          return ns.getByName(await sha256(uuid));
+        }:undefined;
+        ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay,request.headers.get("Sec-WebSocket-Protocol"),env,String(request.cf?.colo??""),shard).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
         return new Response(null,{status:101,webSocket:client});
       }
       return json({error:"gateway_unavailable",message:"Live VPN gateway remains disabled until shared admission and relay verification"},503);

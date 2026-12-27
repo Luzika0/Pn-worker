@@ -37,6 +37,8 @@ export function adminPage(){
 @font-face{font-family:Manrope;src:url("${manrope}") format("woff2");font-weight:200 800;font-display:swap}
 @font-face{font-family:Khmer;src:url("${khmer}") format("woff2");font-display:swap}
 ${adminStyles}${businessStyle}${alertsStyle}
+@media(min-width:931px) and (max-width:1000px){#views{flex-wrap:wrap}}
+@media(min-width:1001px){aside{overflow-y:auto}}
 </style></head><body>
 <div id="notice" role="status" hidden></div>
 <main id="login" hidden><section class="card">${brand}
@@ -55,6 +57,7 @@ ${adminStyles}${businessStyle}${alertsStyle}
 <a href="/admin/resellers" class="sellerEntry">${icon("shop")}<span>Resellers</span><b id="sellerBadge" hidden></b></a>
 <button aria-controls="trialsView" aria-pressed="false">${icon("gift")}<span>Free trial</span></button>
 <button aria-controls="businessView" aria-pressed="false">${icon("pulse")}<span>Business</span></button>
+<a href="/admin/infrastructure" class="sellerEntry">${icon("pulse")}<span>Servers</span></a>
 <button aria-controls="settingsView" aria-pressed="false">${icon("tune")}<span>Settings</span></button>
 </nav>
 <div class="who"><span class="avatar">A</span><div><strong>Administrator</strong><small>PN-CAM VPN</small></div></div>
@@ -136,7 +139,7 @@ ${list("requests",["Telegram member","Request","Public IPs","Requested","Status"
 ${businessPanel}
 <section id="settingsView" hidden>
 <section id="traffic" class="card formCard" aria-labelledby="trafficTitle">
-<div class="actions"><h2 id="trafficTitle">Network usage</h2><button id="reloadTraffic">Refresh</button></div>
+<div class="actions"><h2 id="trafficTitle">Network usage</h2><a class="primary" href="/admin/infrastructure">Infrastructure →</a><button id="reloadTraffic">Refresh</button></div>
 <p id="trafficPeriod" role="status">Loading usage…</p>
 <div id="trafficBody" hidden>
 <div id="trafficTotals"></div>
