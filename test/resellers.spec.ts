@@ -479,3 +479,66 @@ it("charges each seller's approved rate, pausing only the seller whose rate incr
   await ok(billing,user,{...consent,revision:changed.revision});await autoRenew(db);
   expect(await ok(route)).toMatchObject({billing:{credit_cents:10,confirmed:11,charges:[{unit_cents:14}]}});
 });
+
+const day=86400;
+async function reminders(at:number,ok=true){
+  await clock(at);
+  const messages:{text:string;chat_id:string}[]=[];
+  await telegram(db,{PORTAL_ORIGIN:base,TELEGRAM_BOT_USERNAME:"fixture_bot",
+    TELEGRAM_BOT_TOKEN:"100:"+"x".repeat(32),TELEGRAM_WEBHOOK_SECRET:"z".repeat(32)},at,
+    async(_,init)=>{messages.push(JSON.parse(String(init?.body)));return Response.json({ok});});
+  return messages.filter(m=>m.text.includes("Wallet low"));
+}
+const linkSeller=()=>db.prepare("INSERT INTO telegram_links VALUES('42','123',?),('77','456',?)").bind(feb-9*day,feb-9*day).run();
+it("warns only the linked seller at seven days and one day using their rate, excluding bonus IPs",async()=>{
+  await startJanuary();await grant("77");
+  const {revision}=await ok(ratePath,admin,{cents:13,revision:0,defaultRevision:0},"PUT");
+  await paid({quantity:10,revision});
+  await paid({kind:"credit",amountCents:129,revision});
+  await linkSeller();
+  expect((await ok("/me")).resellerProgram.walletGap).toEqual({amount_cents:130,credit_cents:129,due_at:feb});
+  expect((await ok("/me",other)).resellerProgram.walletGap).toBeUndefined();
+  expect(await reminders(feb-7*day-1)).toEqual([]);
+  const messages=await reminders(feb-7*day);
+  expect(messages).toHaveLength(1);
+  expect(messages[0].chat_id).toBe("123");
+  expect(messages[0].text).toContain("10 IPs · $1.30 remaining. Wallet $1.29. Short by $0.01.");
+  expect(messages[0].text).toContain("Renew manually.");
+  expect(messages[0].text).toContain(base+"/reseller#wallet");
+  expect(await reminders(feb-7*day+300)).toEqual([]);
+  expect(await reminders(feb-5*day)).toEqual([]);
+  expect(await reminders(feb-day)).toHaveLength(1);
+  expect(await reminders(feb-day+300)).toEqual([]);
+  expect((await ok(route)).billing.credit_cents).toBe(129);
+});
+it("skips unlinked, suspended, pending and funded wallets, and clears the portal warning after a top-up",async()=>{
+  await startJanuary();await paid({quantity:10});await deposit(149);await ok(billing,user,consent);
+  const at=feb-7*day;
+  expect(await reminders(at)).toEqual([]);
+  await linkSeller();await grant("42",false);
+  expect(await reminders(at+300)).toEqual([]);
+  await grant();
+  const message=await reminders(at+600);
+  expect(message[0].text).toContain("Top up for full auto-renewal.");
+  await clock(feb-day);await create({kind:"credit",amountCents:1});
+  expect(await reminders(feb-day)).toEqual([]);
+  expect((await ok("/me")).resellerProgram.walletGap).toBeUndefined();
+  expect((await notify()).status).toBe(200);
+  expect((await ok(route)).billing.credit_cents).toBe(150);
+  expect(await reminders(feb-day+300)).toEqual([]);
+  expect((await ok("/me")).resellerProgram.walletGap).toBeUndefined();
+  await clock(feb);await autoRenew(db);
+  expect(await ok(route)).toMatchObject({purchased:11,billing:{credit_cents:0}});
+});
+it("counts only the unpaid part, then stops the reminder if the bill is settled",async()=>{
+  await startJanuary();await paid({quantity:10});await deposit(25);await ok(billing,user,consent);
+  await linkSeller();await clock(feb-2*day);
+  await paid(renew(4));
+  expect((await ok("/me")).resellerProgram.walletGap).toEqual({amount_cents:90,credit_cents:25,due_at:feb});
+  const first=await reminders(feb-day,false);
+  expect(first[0].text).toContain("6 IPs · $0.90 remaining. Wallet $0.25. Short by $0.65.");
+  expect(first[0].text).toContain("Renew manually.");
+  await paid(renew(6,4));
+  expect(await reminders(feb-day+900)).toEqual([]);
+  expect((await ok("/me")).resellerProgram.walletGap).toBeUndefined();
+});

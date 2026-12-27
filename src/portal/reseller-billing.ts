@@ -38,6 +38,24 @@ export function nextFirst(at:number){
   return Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1)/1000-offset;
 }
 
+// Only paid IPs roll into the invoice. Keep reminders and the account card
+// on the same balance, including partial payments and individual rates.
+export const renewalBalances=`SELECT v.owner,v.due_at,v.paid,v.quantity-v.paid AS outstanding,
+    (v.quantity-v.paid)*r.cents AS amount_cents,w.credit_cents,r.cents,a.max_cents
+  FROM reseller_invoices v JOIN reseller_wallet w USING(owner) JOIN reseller_rates r USING(owner)
+  LEFT JOIN reseller_wallet_rules a USING(owner)
+  WHERE w.enabled=1 AND v.quantity>v.paid AND NOT EXISTS (
+    SELECT 1 FROM reseller_orders o JOIN reseller_intents i ON i.order_id=o.id
+    WHERE o.owner=v.owner AND o.paid_at IS NULL AND o.closed IS NULL AND o.expires_at>unixepoch()
+    AND (i.kind='credit' OR i.previous_id='bill:'||v.due_at||':'||v.paid)
+  )`;
+
+export async function upcomingShortfall(db:D1Database,owner:string){
+  return db.prepare(`SELECT due_at,amount_cents,credit_cents FROM (${renewalBalances})
+    WHERE owner=? AND due_at=(SELECT following FROM reseller_clock) AND credit_cents<amount_cents`)
+    .bind(owner).first<{due_at:number;amount_cents:number;credit_cents:number}>();
+}
+
 export async function billingDashboard(db:D1Database,owner:string){
   const [account,invoices,charges]=await db.batch<Record<string,unknown>>([
     db.prepare(`SELECT w.credit_cents,c.lifetime,c.confirmed,c.monthly,c.observed,c.first_day,k.following,r.max_cents

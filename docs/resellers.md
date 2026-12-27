@@ -47,7 +47,8 @@ The dashboard shows available IPs, wallet balance, this month's traffic and the 
 | --- | --- |
 | Pay this month’s bill | **Renew** shows the due date, paid quantity, rate, bonus and remaining charge. Top up the exact shortfall or choose a smaller quantity before confirming. |
 | Add capacity | **Buy IPs** previews the new balance and first renewal date. |
-| Deposit money | **Wallet** shows the shortfall, top-up form, spending and QR payment history. Resume or check a pending QR here. |
+| Check next month | The dashboard compares your wallet with the unpaid part of next month’s bill, even if an older bill is still open. **Top up** fills in the difference. |
+| Deposit money | **Wallet** previews the new balance and how much you would still need. Confirm the amount before generating a QR. Resume or check a pending QR here. |
 | Track traffic | **Usage** shows the last 7 or 30 days, or this month in Cambodia. Daily totals include settled transfers for this reseller. A customer's account total may include open reservations and spans its quota period. |
 | Manage accounts | **Customers** lets you filter, search, sort and extend access. Use the counters in **Usage** to find online customers, upcoming expiries or IP restrictions. |
 
@@ -84,7 +85,9 @@ All times use Cambodia time (UTC+7). A new IP purchase costs the full listed pri
 2. Choose **Renew → Enable auto-renew** to authorize monthly wallet payments for the entire account, including future purchases. The five-minute schedule starts checking on the 1st and retries through the 2nd. With $3.74 for a $3.75 bill, the system spends nothing. Top up the difference during grace for a retry or choose a smaller quantity manually. Once any partial payment is made the remaining balance for that bill must be paid manually. A price increase beyond the authorized amount requires approval. The wallet never pulls money directly from a bank.
 3. An open renewal QR defers automatic spending. If the bill changes and a delayed payment can no longer be applied, the money stays in the wallet. Confirm the result in payment history.
 4. Unpaid slots lock on the 3rd at 00:00. Oldest customer assignments retain capacity first. The last covered customer can receive fewer IPs than configured. UUIDs, usage, customer expiry dates, pauses and suspensions stay intact. New purchases during grace count independently. Only renewed quantities and new purchases roll into the following bill.
-5. In **My account → Telegram alerts**, pair the bot for reminders three days before renewal, on the due date and at lockout. The dashboard and gateway enforce the billing dates even if notifications are disabled.
+5. In **My account → Telegram alerts**, pair the bot for reminders three days before renewal, on the due date and at lockout. If your wallet is short, you can also get a reminder seven days and one day before renewal. A pending wallet deposit or a pending QR for that bill pauses these reminders. The dashboard and gateway enforce billing dates even when alerts are off.
+
+For example, 10 paid IPs and 1 bonus at $0.13 per paid IP cost $1.30 to renew. With $0.80 in your wallet, choose **Top up $0.50** to fill in the missing amount. With auto-renew off, use **Renew** to pay separately. If you buy more IPs with wallet credit, check the preview first. It includes both the money you are about to spend and the increase to next month’s bill.
 
 ## Checks
 

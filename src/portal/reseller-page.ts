@@ -201,6 +201,25 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
 #renewStrip.attention{background:#fff5e8}
 #renewStrip.attention strong{color:#823d07}
 #renewStrip button{min-width:126px}
+#walletCoverage{--ink:#075856;--fill:#087b70;display:flex;align-items:center;gap:14px;padding:14px 22px;border-top:1px solid #e2eeee;color:var(--ink);background:#f6fbfa}
+#walletCoverage.low{--ink:#873600;--fill:#db6c00;background:#fff6e8;border-color:#f2debd}
+#walletCoverage>div{min-width:0;flex:1;overflow-wrap:anywhere}
+#walletCoverage strong{display:block;font-size:15px;font-variant-numeric:tabular-nums}
+#walletCoverage small{color:var(--ink);font-weight:600}
+#coverageMeter{width:min(20%,182px);margin:0;height:8px;accent-color:var(--fill);background:#dceae8}
+#coverageMeter::-webkit-progress-bar{background:#dceae8}
+#coverageMeter::-webkit-progress-value{background:var(--fill)}
+#coverageMeter::-moz-progress-bar{background:var(--fill)}
+#coverNow{min-width:126px;background:#fff;border:1px solid #e7b875;color:var(--ink)}
+#fundForecast,#purchaseImpact{padding:10px 12px;background:#ecf9f7;color:#075856;border-radius:10px;font-weight:700;grid-column:1/-1}
+#fundForecast.low,#purchaseImpact{background:#fff5e8;color:#873600}
+#fundForecast:empty,#purchaseImpact:empty{display:none}
+@media(max-width:650px){
+ #walletCoverage{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px 12px;padding:12px 18px}
+ #walletCoverage>div{grid-column:1/-1}
+ #coverageMeter{width:100%}
+ #coverNow{font-size:14px;min-width:100px}
+}
 #supervise{padding:0}
 #rateBadge{font-size:14px;font-weight:800;color:#075856}
 #rateForm{display:flex;flex-direction:column;min-height:0;gap:0}
@@ -333,6 +352,10 @@ ${supportStyles}
 <button id="quickUsage">View usage</button></div>
 </div>
 <div id="renewStrip" class="line"><div><strong id="nextBill"></strong><small id="billHint"></small></div><button class="primary" id="billAction">Review bill</button></div>
+<div id="walletCoverage" hidden>
+<div role="status" aria-live="polite"><strong id="coverageTitle"></strong><small id="coverageDetail"></small></div>
+<progress id="coverageMeter" aria-label="Wallet coverage for renewal"></progress>
+<button id="coverNow" hidden></button></div>
 </div>
 <div id="pendingPayment" class="line" hidden><strong>QR payment pending</strong><button id="pendingAction">Check payment</button></div>
 <div id="taskNav" role="group" aria-label="Reseller tasks">
@@ -362,7 +385,7 @@ ${supportStyles}
 <input type="number" id="quantity" min="1" max="10000" required value="10" aria-describedby="quote afterBuy">
 <button class="primary" id="pay" type="submit"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 11v4h3v4m3-8v3m-7 4h2m4 0h2"/></svg>Pay with QR code</button>
 <output id="quote" for="quantity"></output><small id="afterBuy" aria-live="polite"></small>
-<button id="walletBuy" type="button">Buy with wallet</button><small id="buyUntil"></small></form></section>
+<button id="walletBuy" type="button">Buy with wallet</button><small id="buyUntil"></small><small id="purchaseImpact" aria-live="polite"></small></form></section>
 </div>
 <div data-view="renew" id="view-renew" hidden>
 <section id="billing" class="card" hidden aria-labelledby="billingTitle">
@@ -371,7 +394,7 @@ ${supportStyles}
 <div class="line" id="renewWallet"><strong id="renewFunds"></strong><button id="toWallet">Top up wallet</button></div>
 <div id="terms"></div><div class="line" id="autoControls"></div>
 <small id="billPolicy"></small>
-<small id="alertHint">Get a reminder 3 days before expiry. <a href="/portal#alertsCard">Set up Telegram alerts →</a></small>
+<small id="alertHint">Telegram can warn you 7 days and 1 day before renewal if your balance is low. <a href="/portal#alertsCard">Set up Telegram alerts →</a></small>
 </section></div>
 <div data-view="wallet" id="view-wallet" hidden>
 <section class="card"><div class="line"><h2>Wallet</h2><span id="creditInfo"></span></div>
@@ -380,6 +403,7 @@ ${supportStyles}
 <p>Add money now to cover future renewals or IP purchases.</p><button id="shortfall" hidden></button>
 <form id="fundForm"><label>Amount in USD<input type="number" inputmode="decimal" min="0.01" max="1000" step="0.01" value="1.50" required id="fundQty"></label>
 <button class="primary" id="fundPay" type="submit">Add money</button></form>
+<small id="fundForecast" aria-live="polite"></small>
 <small>A deposit adds money only. For more IPs, open Buy IPs and choose Buy with wallet. Unused funds carry over.</small></div>
 <details id="debits" hidden open><summary>Wallet spending</summary><div id="charges"></div></details>
 </section>

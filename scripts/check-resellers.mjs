@@ -120,6 +120,7 @@ try{
     const task=async key=>{await p.click('[data-tab="'+key+'"]');await p.locator("#view-"+key).waitFor();await fits()};
     await task("renew");
     assert.equal(await p.locator("#billing button:visible").count(),0);
+    assert.equal(await p.locator("#coverNow").isVisible(),false);
     await task("wallet");assert.equal(await p.locator("#funding").isVisible(),false);
     assert.equal(await p.locator('[data-tab="buy"]').isVisible(),false);
     await p.goto("https://test.invalid/reseller");
@@ -127,6 +128,14 @@ try{
     assert.equal(await p.locator("#remaining").textContent(),"8");
     assert.match(await p.innerText("#nextBill"),/1.50/);
     assert.equal(await p.locator("#view-renew").isVisible(),true);
+    assert.match(await p.innerText("#coverageTitle"),/Wallet short by \$0.75/);
+    assert.match(await p.innerText("#coverageDetail"),/Manual renewal/);
+    assert.equal(await p.locator("#coverageMeter").evaluate(el=>el.position),0.5);
+    await p.click("#coverNow");await fits();
+    assert.equal(await p.inputValue("#fundQty"),"0.75");
+    assert.match(await p.innerText("#fundForecast"),/Full renewal covered/);
+    await p.fill("#fundQty","0.74");assert.match(await p.innerText("#fundForecast"),/0.01 still needed/);
+    await p.fill("#fundQty","1.00");assert.match(await p.innerText("#fundForecast"),/0.25 left after renewal/);
     await p.click("#quickUsage");
     assert.match(await p.innerText("#monthlyData"),/2.90 GB in 2026-12/);
     assert.match(await p.innerText("#trafficSummary"),/1.90 GB/);
@@ -169,10 +178,13 @@ try{
     assert.match(await p.innerText("#quote"),/1 slot · \$0.15/);
     assert.match(await p.innerText("#afterBuy"),/11 → 12 slots · 9 available/);
     assert.equal(await p.locator("#walletBuy.primary").count(),1);
+    assert.match(await p.innerText("#purchaseImpact"),/0.60.*1.05.*1.65/);
     await p.locator("#walletBuy").click();
     await p.getByText("IPs added from your wallet.").waitFor();
     assert.equal(await p.locator("#remaining").textContent(),"9");
     assert.match(await p.innerText("#creditInfo"),/0.60/);
+    assert.match(await p.innerText("#coverageTitle"),/short by \$1.05/);
+    assert.match(await p.innerText("#coverageDetail"),/Auto-renew will wait/);
     await p.locator("#quantity").fill("10");
     assert.ok(await p.locator("#walletBuy").isDisabled());
     assert.equal(await p.locator("#pay.primary").count(),1);
@@ -213,6 +225,13 @@ try{
     await p.click("#close");
     await p.locator("#new").click();await checkDialog("name","save");
     await p.click("#close");
+    // An overdue invoice must not hide a different upcoming renewal.
+    data.billing.invoices.unshift({due_at:t-5*86400,quantity:3,paid:1});
+    await p.click("#refresh");await p.getByText(/Unpaid IPs locked · \$0.30/).waitFor();
+    await p.click("#coverNow");assert.equal(await p.inputValue("#fundQty"),"1.05");
+    data.billing.credit_cents=165;
+    await p.click("#refresh");await p.getByText(/Wallet covers \$1.65/).waitFor();
+    assert.equal(await p.locator("#coverNow").isVisible(),false);
     await task("buy");await p.locator("#quantity").fill("10");
     await pay.click();await p.waitForURL(checkout);
     assert.deepEqual(order,{quantity:10,revision:0});

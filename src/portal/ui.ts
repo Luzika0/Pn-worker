@@ -39,6 +39,8 @@ p,small{color:#45616a}small{font-size:13px}
 #sellerCard p{font-size:14px}
 #sellerCard[data-state=active]{background:linear-gradient(110deg,#0c323e,#065b5e);color:white;border-color:transparent}
 #sellerCard[data-state=active] p{color:#d3f6f4}
+#sellerCard .lowWallet{display:block;color:#ffcf8b;font-weight:800;margin-top:5px}
+#sellerCard .lowWallet a{color:inherit;text-decoration:underline;display:inline-block}
 #sellerCard[data-state=active]>svg{color:#ffc265;background:#ffffff18}
 #sellerCard[data-state=pending]{background:#fffaef;border-color:#ffda9d}
 #sellerCard .btn{font-weight:800;text-align:center}
@@ -438,6 +440,13 @@ function renderSeller(p){
   if(state==="active"){
     title.textContent=t("Reseller account","គណនីអ្នកលក់បន្ត");
     info.textContent=t("Buy monthly IP slots and manage your customers.","ទិញ IP ប្រចាំខែ និងគ្រប់គ្រងអតិថិជនរបស់អ្នក។");
+    const gap=p.resellerProgram?.walletGap;
+    if(gap){
+      const message=element("span",t("Wallet short by ","កាបូបខ្វះ ")+money(gap.amount_cents-gap.credit_cents)+
+        t(" for renewal on "," សម្រាប់ការបន្តនៅថ្ងៃ ")+date(gap.due_at*1000)+". ","lowWallet");
+      const link=element("a",t("Top up wallet →","បញ្ចូលប្រាក់ →"));link.href="/reseller#wallet";
+      message.append(link);info.append(message)
+    }
   }else if(state==="pending"){
     title.textContent=t("Reseller request pending","កំពុងរង់ចាំការអនុម័ត");
     info.textContent=t("Your request is with the admin. Refresh here to check the decision.","សំណើរបស់អ្នកបានផ្ញើទៅអ្នកគ្រប់គ្រង។ សូមផ្ទុកឡើងវិញដើម្បីពិនិត្យលទ្ធផល។");
@@ -460,7 +469,15 @@ function render(p){
   if(profile!==p)clockOffset=Number.isFinite(p.serverTime)?p.serverTime-Date.now():0;
   clearPrivate();profile=p;
   renderSeller(p);
-  void loadAlerts();
+  void loadAlerts().then(()=>{
+    if(profile!==p||location.hash!=="#alertsCard")return;
+    history.replaceState(history.state,"",location.pathname+location.search);
+    if($("alertsCard").hidden){
+      notice(t("Telegram alerts are unavailable. Check your balance in the reseller dashboard.","មិនអាចប្រើការជូនដំណឹងតាម Telegram បានទេ។ សូមពិនិត្យសមតុល្យក្នុងផ្ទាំងអ្នកលក់បន្ត។"));
+      return;
+    }
+    $("alertsCard").scrollIntoView({block:"center"});
+  });
   document.body.classList.remove("guest");
   $("signin").hidden=true;$("member").hidden=$("logout").hidden=false;
   $("greeting").textContent=t("Hello, ","សួស្តី ")+p.name;

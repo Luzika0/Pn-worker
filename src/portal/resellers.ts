@@ -3,7 +3,7 @@ import qr from "qrcode-generator";
 import {HttpError,settings} from "./accounts";
 import {UUID,vlessLink} from "./plans";
 import {buy,checkPurchase} from "./reseller-pay";
-import {billingAction,billingDashboard,billingReady,price,sellerPrice} from "./reseller-billing";
+import {billingAction,billingDashboard,billingReady,price,sellerPrice,upcomingShortfall} from "./reseller-billing";
 
 type Body=Record<string,unknown>;
 type Balance={owner:string;enabled:number;purchased:number;allocated:number};
@@ -37,7 +37,8 @@ export async function sellerProfile(db:D1Database,owner:string){
       .bind(owner).first<{enabled:number|null;requested_at:number|null;declined_at:number|null;cents:number}>();
     if(!row)return {reseller:false};
     const state=row.enabled===1?"active":row.enabled===0?"suspended":row.declined_at?"declined":row.requested_at?"pending":"eligible";
-    return {reseller:state==="active",resellerProgram:{state,cents:row.cents}};
+    const walletGap=state==="active"?await upcomingShortfall(db,owner):null;
+    return {reseller:state==="active",resellerProgram:{state,cents:row.cents,...(walletGap?{walletGap}:{})}};
   }catch(e){
     // Preserve existing dashboards during a staged schema rollout.
     if(missingApplications(e)||/no such table: (main\.)?reseller_rates/i.test(String(e))){

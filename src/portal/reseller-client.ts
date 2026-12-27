@@ -155,15 +155,66 @@ function showTask(name,scroll=false){
  }
 }
 for(const tab of tasks)tab.onclick=()=>showTask(tab.dataset.tab,true);
-$("quickWallet").onclick=()=>showTask("wallet",true);
 $("quickUsage").onclick=()=>showTask("usage",true);
 $("pendingAction").onclick=()=>{showTask("wallet",true);$("history").scrollIntoView({block:"start"})};
+// The first outstanding invoice may already be overdue. For next month's
+// warning use the Cambodia month boundary from D1, never the device date.
+function nextInvoice(){
+ const b=data.billing;
+ return b?.invoices.find(v=>v.due_at===b.following&&v.quantity>v.paid)
+}
+function balanceFor(v){
+ const amount=(v.quantity-v.paid)*data.price.cents;
+ return {amount,missing:Math.max(0,amount-data.billing.credit_cents)}
+}
+let depositBill;
+function depositFor(v,prefill){
+ const input=$("fundQty"),b=data.billing;
+ if(!b)return;
+ depositBill=v;
+ const {amount,missing}=v?balanceFor(v):{amount:0,missing:0};
+ const manual=v&&(v.paid>0||b.observed>=v.due_at+172800||b.max_cents==null);
+ const guidance=manual?"Choose Renew to pay this bill.":b.max_cents<data.price.cents?
+   "Approve the new price to resume auto-renew.":"Auto-renew needs the full balance.";
+ $("walletHint").textContent=v?(missing?"Add "+usd(missing)+" to cover ":"Your wallet covers ")+
+   usd(amount)+" due "+localDay(v.due_at)+". "+guidance:"Unused funds carry over each month.";
+ const chunk=Math.min(100000,missing);
+ if(prefill||(!input.matches(":focus")&&!input.dataset.edited)){
+   input.value=chunk?(chunk/100).toFixed(2):Math.min(1000,data.price.cents/10).toFixed(2);
+   delete input.dataset.edited
+ }
+ $("shortfall").hidden=!missing;
+ $("shortfall").textContent=chunk<missing?"Add up to $1,000 per payment":"Fill the difference · "+usd(missing);
+ $("shortfall").onclick=()=>{input.value=(chunk/100).toFixed(2);fundQuote();input.focus()};
+ fundQuote()
+}
+function showCoverage(bill){
+ const b=data.billing,next=nextInvoice();
+ const v=next||(bill&&bill.due_at<=b.observed?bill:null);
+ const bar=$("walletCoverage"),pay=$("coverNow");
+ bar.hidden=!v||!data.enabled;
+ if(bar.hidden)return;
+ const {amount,missing}=balanceFor(v);
+ const credit=b.credit_cents,when=localDay(v.due_at);
+ const title=missing?"Wallet short by "+usd(missing):"Wallet covers "+usd(amount);
+ const status=v.paid||b.max_cents==null||b.observed>=v.due_at+172800?"Manual renewal":
+   b.max_cents<data.price.cents?"Price approval required":missing?"Auto-renew will wait":"Auto-renew ready";
+ bar.classList.toggle("low",missing>0);
+ $("coverageTitle").textContent=title+" · "+when;
+ $("coverageDetail").textContent=usd(credit)+" in wallet · "+usd(amount)+" due · "+status;
+ const meter=$("coverageMeter");
+ meter.max=amount;meter.value=Math.min(credit,amount);
+ meter.setAttribute("aria-valuetext",usd(meter.value)+" of "+usd(amount));
+ pay.hidden=admin||!missing||!data.checkout||!$("pendingPayment").hidden;
+ pay.textContent="Top up "+usd(Math.min(missing,100000));
+ pay.onclick=()=>{depositFor(v,true);showTask("wallet",true)}
+}
 function overview(){
  const b=data.billing,rate=data.price.cents;
  const bill=b?.invoices.find(v=>v.quantity>v.paid);
  const due=bill?.due_at,open=bill&&due<=b.observed+259200;
  const locked=bill&&b.observed>=due+172800,grace=bill&&b.observed>=due&&!locked;
- const amount=bill?(bill.quantity-bill.paid)*rate:0,shortfall=Math.max(0,amount-(b?.credit_cents??0));
+ const {amount,missing:shortfall}=bill?balanceFor(bill):{amount:0,missing:0};
  const auto=bill&&b.max_cents>=rate&&!bill.paid&&!locked;
  $("walletTotal").textContent=b?usd(b.credit_cents):"—";
  $("quickWallet").textContent=admin?"Wallet details":"Top up wallet";
@@ -174,28 +225,19 @@ function overview(){
  $("renewStrip").classList.toggle("attention",!!(locked||grace||open&&(!auto||shortfall)));
  $("toWallet").hidden=admin;
  $("toWallet").textContent=shortfall&&shortfall<=100000?"Top up "+usd(shortfall):"Top up wallet";
- $("toWallet").onclick=()=>{
-   if(shortfall&&shortfall<=100000){$("fundQty").value=(shortfall/100).toFixed(2);fundQuote()}
-   showTask("wallet",true)
- };
+ $("toWallet").onclick=()=>{depositFor(bill,true);showTask("wallet",true)};
  $("pendingPayment").hidden=admin||!data.orders.some(o=>!o.paid_at&&!o.closed&&o.transaction_id&&o.expires_at>now());
  const label=locked?"Unpaid IPs locked":grace?"Payment due":"Next renewal";
  $("nextBill").textContent=bill?label+" · "+usd(amount):data.purchased?"No payment due":"No active IPs";
  const hint=bill?(locked?"Restore your slots":grace?"Pay before "+localDay(due+172800):localDay(due))+" · "+ipCount(bill.quantity-bill.paid):"";
- const status=locked||bill?.paid?"Manual renewal":auto?(shortfall?"Add "+usd(shortfall)+" to auto-renew":"Auto-renew on"):b?.max_cents!=null&&b.max_cents<rate?"Approve price change":"Auto-renew off";
+ const status=locked||bill?.paid?"Manual renewal":auto?"Auto-renew on":b?.max_cents!=null&&b.max_cents<rate?"Approve price change":"Auto-renew off";
  $("billHint").textContent=bill?hint+" · "+status:data.purchased?"No outstanding monthly bill.":admin?"The reseller can buy IPs to get started.":"Buy IPs before adding your first customer.";
  $("billAction").textContent=!bill&&!admin?"Buy IPs":admin?"View billing":locked?"Restore IPs":open?"Renew IPs":"Review bill";
  $("billAction").onclick=()=>showTask(!bill&&!admin?"buy":"renew",true);
- $("walletHint").textContent=!bill?"Unused funds carry over each month.":shortfall?
-   "Add "+usd(shortfall)+" to cover the "+usd(amount)+" bill. "+(auto?"Auto-renew requires the full amount.":"Choose Renew to pay this bill."):
-   "The wallet covers the "+usd(amount)+" bill. "+(auto?"Auto-renew is on.":"Choose Renew to pay this bill.");
- if(!$("fundQty").matches(":focus")&&!$("fundQty").dataset.edited){
-   $("fundQty").value=(shortfall&&shortfall<=100000?shortfall/100:Math.min(1000,rate/10)).toFixed(2);
-   fundQuote()
- }
- $("shortfall").hidden=!shortfall||shortfall>100000;
- $("shortfall").textContent="Fill the difference · "+usd(shortfall);
- $("shortfall").onclick=()=>{$("fundQty").value=(shortfall/100).toFixed(2);fundQuote();$("fundQty").focus()};
+ const target=nextInvoice()||bill;
+ showCoverage(bill);
+ depositFor(target,false);
+ $("quickWallet").onclick=()=>{depositFor(target,true);showTask("wallet",true)};
  for(const t of tasks)t.hidden=(admin&&t.dataset.tab==="buy")||(!b&&["buy","wallet","renew"].includes(t.dataset.tab));
  $("taskNav").classList.toggle("adminTasks",admin);
  $("quickWallet").hidden=$("billAction").hidden=!b;
@@ -270,6 +312,11 @@ function quote(){
  $("afterBuy").textContent=valid?"Capacity after purchase · "+data.purchased+" → "+slotCount(data.purchased+slots(n))+
    " · "+Math.max(0,data.purchased+slots(n)-data.allocated)+" available":"";
  $("walletBuy").disabled=admin||!valid||!data.billing||n*rate>data.billing.credit_cents;
+ const next=nextInvoice(),purchase=n*rate;
+ const newBill=(next?balanceFor(next).amount:0)+purchase;
+ const gap=data.billing?newBill+purchase-data.billing.credit_cents:0;
+ $("purchaseImpact").textContent=!$("walletBuy").disabled&&gap>0?
+   "Buying with the wallet leaves "+usd(data.billing.credit_cents-purchase)+". You’ll need "+usd(gap)+" more for the "+usd(newBill)+" renewal on "+localDay(data.billing.following)+".":"";
  $("walletBuy").classList.toggle("primary",!$("walletBuy").disabled);
  $("pay").classList.toggle("primary",$("walletBuy").disabled);
  $("walletBuy").textContent="Buy with wallet · "+usd(data.billing?.credit_cents??0)+" available";
@@ -282,7 +329,13 @@ async function openQR(body){
 function fundQuote(){
  const input=$("fundQty"),amount=Math.round(Number(input.value)*100);
  $("fundPay").textContent=input.checkValidity()?"Add "+usd(amount)+" with QR":"Add money";
- $("fundPay").disabled=!data.checkout||!input.checkValidity()
+ $("fundPay").disabled=!data.checkout||!input.checkValidity();
+ const preview=$("fundForecast");
+ preview.textContent="";
+ if(!input.checkValidity()||!data.billing||!depositBill)return;
+ const balance=data.billing.credit_cents+amount,left=balance-balanceFor(depositBill).amount;
+ preview.classList.toggle("low",left<0);
+ preview.textContent="After top-up · "+usd(balance)+" in wallet · "+(left<0?usd(-left)+" still needed":left===0?"Full renewal covered":usd(left)+" left after renewal")
 }
 $("fundQty").oninput=()=>{$("fundQty").dataset.edited="1";fundQuote()};
 $("fundForm").onsubmit=e=>{e.preventDefault();run(()=>openQR({kind:"credit",amountCents:Math.round(Number($("fundQty").value)*100)}))};
@@ -345,14 +398,13 @@ function billing(){
  if(current&&observed<current.due_at+172800)
    warnings.push("Your grace period ends "+localDay(current.due_at+172800)+" at 00:00 in Cambodia. "+slotCount(b.monthly-b.confirmed)+" will lock unless renewed.");
  if(changed)warnings.push("Approve the new price to restart auto-renewal.");
- const nextDebit=invoices.find(v=>v.quantity>0&&!v.paid&&observed<v.due_at+172800);
- if(auto&&!changed&&nextDebit&&nextDebit.quantity*rate>credit_cents)
-   warnings.push("Add "+usd(nextDebit.quantity*rate-credit_cents)+" for full renewal on "+localDay(nextDebit.due_at)+". A low wallet balance is never charged automatically.");
+ const nextDebit=current&&observed<current.due_at+172800?current:nextInvoice();
+ if(nextDebit&&balanceFor(nextDebit).missing)
+   warnings.push("Add "+usd(balanceFor(nextDebit).missing)+" for full renewal on "+localDay(nextDebit.due_at)+". "+(auto&&!changed&&!nextDebit.paid?"A low wallet balance is never charged automatically.":"You can renew manually."));
  $("billNotice").hidden=!warnings.length;$("billNotice").textContent=warnings.join(" ");
  $("creditInfo").textContent=usd(credit_cents)+" in wallet";
  $("billPolicy").textContent=(lifetime?lifetime+" lifetime slots. ":"")+"Payment opens 3 days before the 1st. Unpaid IPs lock at 00:00 on the 3rd in Cambodia. Partial renewals keep the oldest assignments funded first.";
  $("alertHint").hidden=$("funding").hidden=admin;
- fundQuote();
  const terms=$("terms");terms.replaceChildren();
  if(invoice)terms.append(invoiceCard(invoice));
  else terms.append(node("p",b.monthly?"Renewal paid.":"No monthly IPs to renew."));

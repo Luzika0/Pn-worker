@@ -1,4 +1,4 @@
-import {billingReady} from "./reseller-billing";
+import {billingReady,renewalBalances} from "./reseller-billing";
 import {offersReady} from "./offers";
 import { HttpError } from "./accounts";
 import { randomHex, sha256, sameSecret } from "./crypto";
@@ -67,20 +67,27 @@ export async function preferences(db:D1Database,env:NotificationEnv,owner:string
 
 // Recompute eligibility on each tick, including retries. A renewal, suspension
 // or resolved request removes the old candidate without a cancellation job.
+// Send extra reminders only during the 7th and final days before the bill,
+// and only while short. Each stage has a separate per-seller delivery key.
 const resellerAlerts=`
-   UNION ALL SELECT v.owner,'bill:'||v.due_at||CASE WHEN ?1>=v.due_at+172800 THEN ':lock'
-       WHEN ?1>=v.due_at THEN ':due' ELSE ':3d' END,?1,
-     'Reseller renewal · '||strftime('%d/%m/%Y',v.due_at,'unixepoch','+7 hours')||
-       printf(' · %d IPs · $%.2f remaining. ',v.quantity-v.paid,(v.quantity-v.paid)*r.cents/100.0)||
-       CASE WHEN ?1>=v.due_at+172800 THEN 'Unpaid slots are locked. Renew to restore access.'
-         ELSE 'Unpaid slots lock '||strftime('%d/%m/%Y',v.due_at+172800,'unixepoch','+7 hours')||' at 00:00 Cambodia time. '||
-           CASE WHEN a.max_cents IS NULL OR v.paid>0 THEN 'Renew manually.'
-             WHEN a.max_cents<r.cents THEN 'New price requires approval.'
-             WHEN w.credit_cents<v.quantity*r.cents THEN 'Top up for full auto-renewal.'
-             ELSE 'Full wallet auto-renewal is enabled.' END END,'/reseller'
-     FROM reseller_invoices v JOIN reseller_wallet w USING(owner) JOIN reseller_rates r USING(owner)
-       LEFT JOIN reseller_wallet_rules a USING(owner)
-     WHERE w.enabled=1 AND v.quantity>v.paid AND v.due_at BETWEEN ?1-259199 AND ?1+259200
+   UNION ALL SELECT owner,'bill:'||due_at||CASE WHEN ?1>=due_at+172800 THEN ':lock'
+       WHEN ?1>=due_at THEN ':due' WHEN due_at<=?1+86400 THEN ':wallet1d'
+       WHEN due_at<=?1+259200 THEN ':3d' ELSE ':wallet7d' END,?1,
+     CASE WHEN credit_cents<amount_cents AND due_at>?1 THEN 'Wallet low · ' ELSE 'Reseller renewal · ' END||
+       strftime('%d/%m/%Y',due_at,'unixepoch','+7 hours')||
+       printf(' · %d IP%s · $%.2f remaining. Wallet $%.2f. ',outstanding,CASE WHEN outstanding=1 THEN '' ELSE 's' END,
+         amount_cents/100.0,credit_cents/100.0)||
+       CASE WHEN credit_cents<amount_cents THEN printf('Short by $%.2f. ',(amount_cents-credit_cents)/100.0) ELSE '' END||
+       CASE WHEN ?1>=due_at+172800 THEN 'Unpaid slots are locked. Renew to restore access.'
+         ELSE 'Unpaid slots lock '||strftime('%d/%m/%Y',due_at+172800,'unixepoch','+7 hours')||' at 00:00 Cambodia time. '||
+           CASE WHEN max_cents IS NULL OR paid>0 THEN 'Renew manually.'
+             WHEN max_cents<cents THEN 'New price requires approval.'
+             WHEN credit_cents<amount_cents THEN 'Top up for full auto-renewal.'
+             ELSE 'Full wallet auto-renewal is enabled.' END END,
+     CASE WHEN credit_cents<amount_cents AND due_at>?1 THEN '/reseller#wallet' ELSE '/reseller#renew' END
+     FROM (${renewalBalances} AND v.due_at BETWEEN ?1-259199 AND ?1+604800)
+     WHERE due_at<=?1 OR (due_at>?1+86400 AND due_at<=?1+259200)
+       OR ((due_at>?1+518400 OR due_at<=?1+86400) AND credit_cents<amount_cents)
    UNION ALL SELECT d.owner,'wallet:'||d.id,d.charged_at,
        CASE WHEN d.method='buy' THEN 'Bought ' WHEN d.method='auto' THEN 'Auto-renewed ' ELSE 'Renewed ' END||
        printf('%d IPs from wallet for $%.2f.',d.quantity,d.quantity*d.unit_cents/100.0),'/reseller'

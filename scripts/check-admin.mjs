@@ -235,7 +235,9 @@ try{
   assert.equal(await p.locator(".promo").count(),0);
   await fit("hidden trial");
   guest=false;offer.published=true;
-  await p.goto(base+"/portal");
+  await p.goto(base+"/portal#alertsCard");
+  await p.waitForFunction(()=>!location.hash&&!document.getElementById("alertsCard").hidden);
+  assert.ok(await p.locator("#alertsCard").evaluate(el=>el.getBoundingClientRect().top<innerHeight));
   await p.getByText("New Year special",{exact:true}).last().waitFor();
   await p.getByText(/12.5 GB · 5 days · 1 public IP/).waitFor();
   await p.waitForSelector("#pairBot");await p.fill("#pairCode","1234567812345678");await p.click("#enableAlerts");
@@ -256,6 +258,12 @@ try{
   profile.resellerProgram.state="active";profile.reseller=true;
   await p.click("#refresh");await p.locator("#resellerAccess").waitFor();
   assert.equal(await p.locator("#resellerAccess").getAttribute("href"),"/reseller");
+  profile.resellerProgram.walletGap={amount_cents:130,credit_cents:42,due_at:1801414800};
+  await p.click("#refresh");await p.locator("#sellerInfo .lowWallet").waitFor();
+  assert.match(await p.innerText("#sellerInfo"),/0.88/);
+  assert.equal(await p.locator("#sellerInfo a").getAttribute("href"),"/reseller#wallet");
+  delete profile.resellerProgram.walletGap;
+  await p.click("#refresh");await p.locator("#sellerInfo .lowWallet").waitFor({state:"detached"});
   await p.getByText("Start free trial",{exact:true}).click();
   await p.waitForSelector("#vpnApp");
   await p.selectOption("#vpnApp","happ");
