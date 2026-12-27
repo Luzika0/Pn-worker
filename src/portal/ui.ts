@@ -1,3 +1,4 @@
+import { supportLink, supportStyles } from "./support";
 import {offerCards,offerStyles,offerClient} from "./offer-client";
 import {alertsCard,alertsClient,alertsStyle} from "./alerts-ui";
 import { defaultOffer, type TrialOffer } from "./trial-offer";
@@ -105,12 +106,12 @@ export function customerPage(offer:TrialOffer|null=defaultOffer){
   const nonce=randomHex(24);
   const html=`<!doctype html><html lang="en"><head><meta charset="utf-8">${favicon}
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}${offerStyles}${alertsStyle}${horizonStyles}${signInStyles}</style></head><body class="guest">
+<title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}${offerStyles}${alertsStyle}${horizonStyles}${signInStyles}${supportStyles}</style></head><body class="guest">
 <header><nav><a href="/" class="brand">${brandIcon}PN-CAM</a>
 <button id="lang"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg><span>ភាសាខ្មែរ</span></button><a id="viewPlans" href="/#plan" data-km="មើលគម្រោង">View plans</a><button hidden id="logout" data-km="ចាកចេញ">Sign out</button></nav></header>
 <main><div hidden id="notice" role="status"></div><p id="loading" data-km="កំពុងផ្ទុក…">Loading your account…</p>
 ${signInPanel(offer)}
-<section id="member" hidden><div class="row spread"><h1 id="greeting"></h1><button class="soft" id="refresh" data-km="ផ្ទុកឡើងវិញ">Refresh</button></div>
+<section id="member" hidden><div class="row spread"><h1 id="greeting"></h1><div class="support-actions">${supportLink}<button class="soft" id="refresh" data-km="ផ្ទុកឡើងវិញ">Refresh</button></div></div>
 <section id="sellerCard" hidden aria-labelledby="sellerTitle">
 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10l2-6h14l2 6a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0ZM5 13v7h14v-7M10 20v-5h4v5"/></svg>
 <div aria-live="polite"><h2 id="sellerTitle"></h2><p id="sellerInfo"></p></div>

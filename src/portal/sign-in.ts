@@ -1,7 +1,6 @@
 import { escapeCopy, type TrialOffer } from "./trial-offer";
 import { horizon } from "./horizon";
-
-const plane = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21.5 3.3 2.3 10.8c-1.4.5-1.4 1.3-.25 1.65l4.95 1.5 11.45-7.2c.5-.28.94-.12.56.22L9.7 15.4l-.35 4.91c.51 0 .76-.24 1.04-.51l2.48-2.4 5.14 3.8c.94.52 1.6.24 1.83-.87l3.08-15.51c.32-1.38-.5-1.98-1.42-1.52Z"/></svg>`;
+import { plane, supportLink } from "./support";
 
 export const signInStyles = `
 body.guest{background:var(--azure)}
@@ -140,6 +139,7 @@ ${horizon}
     </div>
     <a class="btn" href="/api/portal/login/telegram">${plane}<span data-km="បន្តតាម Telegram">Continue with Telegram</span></a>
     <small class="sign-help" data-km="បើមានគម្រោងរួចហើយ សូមប្រើគណនី Telegram ដដែល។">Already have a plan? Use the same Telegram account you signed up with.</small>
+    ${supportLink}
   </div>
 </section>`;
 }

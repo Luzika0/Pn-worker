@@ -1,3 +1,4 @@
+import { supportLink, supportStyles } from "./support";
 import {brandIcon,favicon} from "./brand";
 import {randomHex} from "./crypto";
 import manrope from "./fonts/manrope.woff2?inline";
@@ -148,8 +149,9 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
 #activityRows{max-height:380px;overflow:auto}
 #activityRows .line{border-top:1px solid #d6e7e7;padding:12px 0;overflow-wrap:anywhere}
 @media(max-width:480px){#tools>*{flex-basis:100%}#customers .row{grid-template-columns:minmax(0,1fr) minmax(0,auto)}}
+${supportStyles}
 </style></head><body data-admin="${Number(admin)}"><nav><div><a class="brand" href="${home}">${brandIcon}PN-CAM</a><a href="${home}">← ${admin?"Admin":"My account"}</a></div></nav>
-<main><div class="line"><h1>${admin?"Resellers":"Reseller dashboard"}</h1><button id="refresh">Refresh</button></div>
+<main><div class="line"><h1>${admin?"Resellers":"Reseller dashboard"}</h1><div${admin?"":' class="support-actions"'}>${admin?"":supportLink}<button id="refresh">Refresh</button></div></div>
 <p id="note" role="status">Loading your dashboard…</p>
 <section id="directory" hidden>
 <div class="card hero" id="program">

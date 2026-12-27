@@ -1,3 +1,4 @@
+import { supportLink, supportStyles } from "./support";
 import { brandIcon, favicon } from "./brand";
 import { PLANS } from "./plans";
 import { defaultOffer, escapeCopy, type TrialOffer } from "./trial-offer";
@@ -109,7 +110,7 @@ export function landingPage(origin?: string, head=false,offer:TrialOffer|null=de
 <meta charset="utf-8">${favicon}<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PN-CAM VPN · Plans${offer?" and free trial":""}</title>
 <meta name="description" content="Explore PN-CAM VPN for your phone or computer. Compare plans and connect with a VLESS app.">
-<style nonce="${nonce}">${horizonStyles}${pageStyles}</style></head>
+<style nonce="${nonce}">${horizonStyles}${pageStyles}${supportStyles}</style></head>
 <body id="home">
 <header><div class="wrap top">
   ${brand}
@@ -136,6 +137,7 @@ export function landingPage(origin?: string, head=false,offer:TrialOffer|null=de
     ${networkScene("")}
     <h2 id="plans-heading">${label("Choose your VPN plan","ជ្រើសរើសគម្រោង VPN")}</h2>
   <p>${label("Pay once, with no auto-renewal.","បង់ប្រាក់តែម្ដង ដោយគ្មានការបន្តស្វ័យប្រវត្តិ។")}</p>
+  ${supportLink}
   </div>
   ${offer&&promotion?`<a class="promo" href="${portal}?plan=trial">${icon("gift")}<div><strong>${promotion}</strong><small>${offer.bytes/1e9} GB · ${label(daysText(offer.days),offer.days+" ថ្ងៃ")} · ${label("Start instantly","ចាប់ផ្ដើមភ្លាមៗ")}</small></div>${icon("arrow")}</a>`:""}
   <div class="tiers${offer?"":" paid-only"}">${pricing(portal,offer)}</div>
@@ -151,6 +153,7 @@ export function landingPage(origin?: string, head=false,offer:TrialOffer|null=de
 <section id="faq" class="wrap section">
   <h2>${label("Frequently asked questions","សំណួរដែលសួរញឹកញាប់")}</h2>
   ${questions(offer).map(([en,km,answer,translation],i)=>`<details${i===0?' id="provider" open':""}><summary>${label(en,km)}${icon("plus")}</summary><p>${label(answer,translation)}</p></details>`).join("")}
+  ${supportLink}
 </section>
 </main>
 <footer><div class="wrap">${brand}<a href="#plan">${label("Plans","គម្រោង")}</a><a href="#faq">${label("FAQ","សំណួរញឹកញាប់")}</a>

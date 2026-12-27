@@ -72,6 +72,21 @@ it("bundles the same network artwork and fonts for Telegram and the customer ove
   expect(html).toContain("prefers-reduced-motion");
 });
 
+it("keeps Telegram support separate from login and sends no customer data in the link",async()=>{
+  for(const [path,count] of [["/",2],["/portal",2],["/reseller",1],["/admin/resellers",0],["/admin",0]] as const){
+    const r=await exports.default.fetch("https://example.com"+path);
+    expect(r.status).toBe(200);
+    const html=await r.text();
+    const links=html.match(/<a class="tg-support"[^>]*>/g)??[];
+    expect(links).toHaveLength(count);
+    for(const link of links){
+      expect(link).toContain('href="https://t.me/mengleangpanha"');
+      expect(link).toContain('rel="noopener noreferrer"');
+      expect(link).toContain('referrerpolicy="no-referrer"');
+    }
+  }
+});
+
 it("provides a same-origin, on-demand Happ guide and a private in-app handoff",async()=>{
   const r=await exports.default.fetch("https://example.com/portal");
   expect(r.headers.get("Content-Security-Policy")).toContain("media-src 'self'");

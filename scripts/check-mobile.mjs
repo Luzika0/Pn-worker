@@ -51,6 +51,8 @@ try {
       if (await page.locator("html").getAttribute("lang") !== locale) {
         await page.locator(path === "/" ? "#language" : "#lang").tap();
       }
+      const contact=page.locator(path === "/" ? "#plan .tg-support" : "#signin .tg-support");
+      assert.equal(await contact.innerText(),locale==="km"?"ជំនួយតាម Telegram":"Telegram support");
       for (const [width, height] of viewports) {
         await page.setViewportSize({ width, height });
         await settle();
@@ -59,6 +61,9 @@ try {
           const issues = [];
           if (document.documentElement.scrollWidth > w + 1) issues.push("horizontal scroll");
           const header = rect("header");
+          const support=rect(location.pathname === "/" ? "#plan .tg-support" : "#signin .tg-support");
+          if(support.height<44 || support.left<0 || support.right>w+1) issues.push("support tap target");
+          if(location.pathname==="/" && support.bottom>rect(".tiers").top) issues.push("support overlaps plans");
           for (const el of document.querySelectorAll("header a, header button, .tier, .sign-card")) {
             const box = el.getBoundingClientRect();
             if (!box.width) continue;
