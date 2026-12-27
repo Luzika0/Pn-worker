@@ -26,6 +26,7 @@ test("heartbeat signs the exact body, expires admission and ignores docker netwo
   const state={};
   const counters=netCounters("eth0: 10 0 0 0 0 0 0 0 20\nveth0: 99 0 0 0 0 0 0 0 99");
   assert.deepEqual(counters,{rx:10,tx:20});
+  assert.throws(()=>netCounters("lo: 0 0 0 0 0 0 0 0 0"));
   await report(config,state,counters,async(url,init)=>{
     assert.equal(init.headers["X-PN-Auth"],mac(config.key,"beat:"+config.id+":"+init.headers["X-PN-Time"]+":"+init.body));
     return Response.json({max:200,accept:true})

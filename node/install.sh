@@ -69,10 +69,11 @@ docker compose version >/dev/null
 mkdir "$work/src"
 curl --proto '=https' --proto-redir '=https' -fsSL --max-time 120 "https://codeload.github.com/Luzika0/Pn-worker/tar.gz/$release" |
   tar -xz --strip-components=1 --no-same-owner -C "$work/src"
-chmod 644 "$work/src/node/agent.mjs" "$work/src/node/Caddyfile"
+chmod 644 "$work/src/node/agent.mjs" "$work/src/node/Caddyfile" "$work/src/container_src/trojan-rs.toml.template"
 if [[ $1 == --update ]]; then
   cp current/node.json "$work/config.json"
   cp current/vless "$work/vless"
+  chmod 600 "$work/config.json"
 else
   printf '{"token":"%s"}' "$token" | curl --proto '=https' -fsS --max-time 30 \
     -H 'Content-Type: application/json' --data-binary @- \

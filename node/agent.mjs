@@ -68,14 +68,15 @@ export function proxy(config,state,upstream={hostname:"vpn",port:8080}){
   return server
 }
 export function netCounters(raw){
-  let tx=0,rx=0;
+  let tx=0,rx=0,interfaces=0;
   for(const line of raw.trim().split("\n")){
     if(!line.includes(":"))continue;
     const [iface,fields]=line.split(":");
     if(!/^(?:en|eth|em|ens|eno|bond|venet|vtnet)/.test(iface.trim()))continue;
     const values=fields.trim().split(/\s+/).map(Number);
-    rx+=values[0];tx+=values[8]
+    rx+=values[0];tx+=values[8];interfaces++
   }
+  if(!interfaces||!Number.isSafeInteger(tx)||!Number.isSafeInteger(rx))throw Error("Missing interface counters");
   return {tx,rx}
 }
 function checkRust(){
@@ -117,7 +118,7 @@ export async function run(){
       const available=Number(memory.match(/^MemAvailable:\s+(\d+)/m)?.[1])*1024;
       const sample={ready:state.ready,sessions:state.sessions,version:config.version,
         cpu:Math.min(100,Math.max(0,Math.round(100*(1-(stats.idle-prev.idle)/Math.max(1,stats.total-prev.total))))),
-        ram:Math.round(100*(1-(available||os.freemem())/os.totalmem())),
+        ram:Math.min(100,Math.max(0,Math.round(100*(1-(available||os.freemem())/os.totalmem())))),
         ...netCounters(await readFile("/host/net-dev","utf8"))};
       prev=stats;
       await report(config,state,sample)
