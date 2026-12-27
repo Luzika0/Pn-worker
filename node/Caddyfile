@@ -1,0 +1,11 @@
+{
+  admin off
+  servers {
+    protocols h1 h2
+  }
+}
+{$DOMAIN} {
+  @relay path /relay /health
+  reverse_proxy @relay agent:9080
+  respond 404
+}

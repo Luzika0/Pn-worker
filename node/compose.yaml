@@ -1,0 +1,48 @@
+name: pn-relay
+services:
+  vpn:
+    image: pncam-rust:${RELEASE:?}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777,size=4m"]
+    environment:
+      VLESS_UUIDS_FILE: /run/secrets/vless
+      PNCAM_SERVER_MAX_CONNECTIONS: ${LIMIT}
+      PNCAM_SERVER_MAX_CONNECTIONS_PER_IP: ${LIMIT}
+    volumes: ["${STATE}/vless:/run/secrets/vless:ro"]
+    ulimits:
+      nofile: {soft: 65536, hard: 65536}
+  agent:
+    image: node:24-alpine
+    command: ["node","/app/agent.mjs"]
+    user: "65532:65532"
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    depends_on: [vpn]
+    volumes:
+      - ./agent.mjs:/app/agent.mjs:ro
+      - ${STATE}/node.json:/run/secrets/node.json:ro
+      - /proc/1/net/dev:/host/net-dev:ro
+    ulimits:
+      nofile: {soft: 65536, hard: 65536}
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80/tcp","443:443/tcp"]
+    depends_on: [agent]
+    environment:
+      DOMAIN: ${DOMAIN:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certs:/data
+      - config:/config
+volumes:
+  certs:
+  config:
