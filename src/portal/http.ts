@@ -1,5 +1,6 @@
 import {manageOffers,memberOffers,applyOffer,offersReady} from "./offers";
 import {businessReport,setCosts} from "./business";
+import {autoRenew} from "./reseller-billing";
 import {notify,preferences,receiveTelegram,type NotificationEnv} from "./notifications";
 import {checkTraffic, trafficReport, type TrafficOptions} from "../network/traffic";
 import {sellerProfile, pendingApplications, applyForReseller, directory, resellerRoute} from "./resellers";
@@ -98,7 +99,8 @@ export async function reconcilePortal(env:PortalEnv):Promise<void>{
   const t=now();
   if(liveReady(env))await sweepLeases(db);
   else await reconcileManaged(db,env,t);
-  await reconcilePayments(db,env);
+  await reconcilePayments(db,env).catch(()=>console.warn("[KHPAY] reconciliation_failed"));
+  await autoRenew(db).catch(()=>console.warn("[Reseller billing] renewal_failed"));
   if(liveReady(env))await checkTraffic(db,env,t).catch(()=>console.warn("[VPN Egress] monitor_unavailable"));
   await notify(db,env,t).catch(()=>console.warn("[Telegram alerts] monitor_unavailable"));
 }

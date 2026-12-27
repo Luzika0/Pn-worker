@@ -88,7 +88,7 @@ function people(){
      await api(root,"POST",{owner:m.owner,enabled:!m.enabled});await refresh()
    },m.enabled?"danger":"")];
    if(enrolled)actions.unshift(btn("Manage",async()=>{
-     owner=m.owner;recipient=m.name;page=0;$("customerSort").value=$("customerFilter").value=$("search").value="";
+     owner=m.owner;recipient=m.name;termPage=0;page=0;$("customerSort").value=$("customerFilter").value=$("search").value="";
      try{await refresh()}catch(e){owner="";throw e}
    },"primary"));
    row("people",person,tag(m.enabled?"Active":enrolled?"Suspended":m.declined_at?"Declined":"Member",!m.enabled),
@@ -99,6 +99,92 @@ function people(){
 function quote(){
  const n=Number($("quantity").value),bonus=Math.floor(n/10);
  $("quote").textContent=Number.isInteger(n)&&n>0&&n<=10000?n+" + "+bonus+" bonus = "+(n+bonus)+" slots · "+usd(n*data.price.cents):"Choose 1 to 10,000 IPs"
+}
+let termPage=0;
+const slots=n=>n+Math.floor(n/10);
+async function openQR(kind,quantity,period){
+ const r=await api(root+"/orders","POST",{kind,quantity,period,revision:data.price.revision});
+ location.assign(r.payment_url)
+}
+function fundQuote(){
+ const n=Number($("fundQty").value);
+ $("fundPay").textContent=$("fundQty").checkValidity()?"Add "+usd(n*data.price.cents)+" with QR":"Add credit"
+}
+$("fundQty").oninput=fundQuote;
+$("fundForm").onsubmit=e=>{e.preventDefault();run(()=>openQR("credit",Number($("fundQty").value)))};
+async function payCredit(action,t,quantity){
+ const total=usd((quantity||t.quantity)*data.price.cents);
+ const question=action==="enable"?"Use prepaid credit every month for this purchase? Up to "+total+" at "+usd(data.price.cents)+" per IP. Charges run within 5 minutes of expiry. Low credit renews only the IPs it covers and reduces future quantities. A higher price needs new approval.":
+  action==="disable"?"Stop automatic payments for this purchase? Your paid slots remain until expiry.":
+  "Spend "+total+" of prepaid credit for "+slots(quantity)+" slots for one month?"+(quantity<t.quantity?" Unpaid slots will lock.":"");
+ if(!confirm(question))return;
+ await api(root+"/billing","POST",{action,period:t.id,quantity,revision:data.price.revision});
+ await refresh();notice(action==="renew"?"Renewed with prepaid credit.":action==="enable"?"Auto-renewal enabled.":"Auto-renewal stopped.")
+}
+function termCard(t){
+ const box=node("article",undefined,"term"),head=node("div",undefined,"line");
+ const expired=t.ends_at<=now(),soon=t.ends_at<=now()+259200,queued=t.starts_at>now();
+ const rate=data.price.cents,auto=t.max_cents!=null,changed=auto&&rate>t.max_cents;
+ head.append(pair(t.quantity+" paid + "+Math.floor(t.quantity/10)+" bonus · "+usd(t.quantity*rate)+" / month",
+   "Purchased "+stamp(t.purchased_at)),tag(expired?"Expired":queued?"Renewed in advance":soon?"Due soon":"Active",soon));
+ box.append(head,node("p",(queued?slots(t.previous_quantity)+" slots until "+stamp(t.starts_at)+". Then ":"")+
+   slots(t.quantity)+" slots · "+(expired?"Expired ":"Due ")+stamp(t.ends_at)));
+ const controls=node("div",undefined,"line");
+ controls.append(node("small",changed?"Auto-renew paused · price changed":auto?(expired?"Expired · renew manually to restart":"Auto-renew on · credit only, up to "+usd(t.max_cents)+" per IP"):"Auto-renew off"));
+ if(!admin){
+   if(!expired&&(!auto||changed))controls.append(btn(changed?"Approve new price":"Enable auto-renew",()=>payCredit("enable",t)));
+   if(auto)controls.append(btn("Stop auto-renew",()=>payCredit("disable",t)));
+ }
+ box.append(controls);
+ if(!admin&&soon){
+   const actions=node("div",undefined,"billingActions"),label=node("label","IPs to renew"),input=node("input");
+   input.type="number";input.min=1;input.max=t.quantity;input.required=true;input.value=t.quantity;
+   const fromWallet=btn("Use credit",()=>payCredit("renew",t,Number(input.value)));
+   const qr=btn("Renew with QR",()=>{
+     const n=Number(input.value);
+     if(n<t.quantity&&!confirm("Renew only "+slots(n)+" slots? Unpaid slots will lock. Buy extra slots separately."))return;
+     return openQR("renew",n,t.id)
+   },"primary");
+   const quote=node("small");quote.setAttribute("aria-live","polite");
+   input.oninput=()=>{
+     const n=Number(input.value),valid=input.checkValidity(),total=n*rate;
+     quote.textContent=valid?slots(n)+" slots for "+usd(total)+(expired?" · Starts on payment":" · Starts at expiry"):"Enter 1 to "+t.quantity+" IPs.";
+     fromWallet.disabled=!valid||total>data.billing.credit_cents;
+     qr.disabled=!valid||!data.checkout
+   };
+   input.oninput();label.append(input);actions.append(label,qr,fromWallet);box.append(actions,quote)
+ }
+ return box
+}
+function billing(){
+ const b=data.billing;$("billing").hidden=!b;
+ if(!b){if(b===null)notice("Monthly billing is unavailable until the database is upgraded.");return}
+ const {terms,credit_cents,lifetime,charges}=b,short=Math.max(0,data.allocated-data.purchased);
+ const due=terms.filter(t=>t.ends_at>now()&&t.ends_at<=now()+259200);
+ const total=due.reduce((sum,t)=>sum+t.quantity*data.price.cents,0);
+ const warnings=[];
+ if(short)warnings.push(short+" assigned IPs locked. Renew or buy slots to restore access.");
+ if(total)warnings.push(due.length+" purchase(s) due within 3 days · "+usd(total)+" to renew all.");
+ if(due.some(t=>t.max_cents!=null&&t.max_cents<data.price.cents))warnings.push("Approve the new price to restart auto-renewal.");
+ const automatic=due.filter(t=>t.max_cents>=data.price.cents).reduce((sum,t)=>sum+t.quantity*data.price.cents,0);
+ if(automatic>credit_cents)warnings.push("Add "+usd(automatic-credit_cents)+" for full automatic renewal. Only funded IPs will renew.");
+ $("billNotice").hidden=!warnings.length;$("billNotice").textContent=warnings.join(" ");
+ $("creditInfo").textContent=usd(credit_cents)+" prepaid";
+ $("billPolicy").textContent=(lifetime?lifetime+" lifetime slots. ":"")+"Renew from 3 days before expiry. Oldest customer assignments get available IPs first. Partial payment reduces the next monthly quantity.";
+ $("alertHint").hidden=$("funding").hidden=admin;
+ fundQuote();$("fundPay").disabled=!data.checkout;
+ $("terms").replaceChildren();
+ termPage=Math.min(termPage,Math.max(0,Math.ceil(terms.length/10)-1));
+ const at=now();
+ const ordered=[...terms].sort((a,b)=>Number(a.ends_at<=at)-Number(b.ends_at<=at)||(a.ends_at<=at?b.ends_at-a.ends_at:a.ends_at-b.ends_at));
+ for(const t of paginate(ordered,termPage,"termsPager",i=>{termPage=i;billing()}))$("terms").append(termCard(t));
+ if(!terms.length)$("terms").append(node("p","No monthly purchases yet."));
+ $("charges").replaceChildren();$("debits").hidden=!charges.length;
+ for(const c of charges){
+  const line=node("div",undefined,"line");
+  line.append(pair((c.method==="auto"?"Automatic":"Manual")+" · "+slots(c.quantity)+" slots",stamp(c.charged_at)),
+    pair(usd(c.quantity*c.unit_cents),"Until "+stamp(c.ends_at)));$("charges").append(line)
+ }
 }
 const selection=new Map();
 const renewable=c=>!!data.enabled&&!c.blocked&&!!c.expires_at;
@@ -111,7 +197,8 @@ function customers(){
  const list=data.customers.filter(c=>{
   if(!c.name.toLowerCase().includes(q))return false;
   const expired=!!c.expires_at&&c.expires_at<=now(),quota=!!c.quota_bytes&&c.used>=c.quota_bytes;
-  const active=data.enabled&&!c.blocked&&!expired&&!quota;
+  const active=data.enabled&&!c.blocked&&!expired&&!quota&&c.funded!==0;
+  if(filter==="billing")return !expired&&c.funded<c.ip_limit;
   return !filter||{online:c.live>0,active,soon:!c.blocked&&!expired&&!!c.expires_at&&c.expires_at<=now()+604800,
     expired,paused:!!c.blocked,quota}[filter]
  });
@@ -129,7 +216,7 @@ function customers(){
  };
  bulkState();
  for(const c of visible){
-  const state=!data.enabled?"Seller paused":c.blocked?"Paused":c.expires_at&&c.expires_at<=now()?"Expired":c.quota_bytes&&c.used>=c.quota_bytes?"Quota reached":"Active";
+  const state=!data.enabled?"Seller paused":c.blocked?"Paused":c.expires_at&&c.expires_at<=now()?"Expired":c.quota_bytes&&c.used>=c.quota_bytes?"Quota reached":c.funded===0?"Billing locked":c.funded<c.ip_limit?"Reduced IPs":"Active";
   const label=node("label",undefined,"choose"),pick=node("input");
   pick.type="checkbox";pick.disabled=!renewable(c);pick.checked=selection.has(c.handle);
   pick.setAttribute("aria-label","Select "+c.name);
@@ -139,8 +226,8 @@ function customers(){
    else selection.set(c.handle,c);
    bulkState()
   };
-  label.append(pick,pair(c.name,stamp(c.expires_at)));
-  row("customers",label,pair(c.live+" / "+c.ip_limit+" IPs",(c.used/1e9).toFixed(2)+" / "+(c.quota_bytes?c.quota_bytes/1e9:"∞")+" GB"),
+  label.append(pick,pair(c.name,stamp(c.expires_at)+(c.funded<c.ip_limit&&state!=="Expired"?" · "+c.ip_limit+" assigned":"")));
+  row("customers",label,pair(c.live+" / "+(c.funded??c.ip_limit)+" IPs",(c.used/1e9).toFixed(2)+" / "+(c.quota_bytes?c.quota_bytes/1e9:"∞")+" GB"),
    tag(state,state!=="Active"),btn("Link & QR",()=>showLink(c.handle)),btn("Edit",()=>edit(c)))
  }
  if(!list.length)$("customers").append(node("p",q||filter?"No matching customers.":"Add a customer to generate a VLESS link.","empty"))
@@ -225,7 +312,7 @@ function setEditor(open){
 $("editPrice").onclick=()=>setEditor($("priceForm").hidden);
 $("priceForm").onsubmit=e=>{e.preventDefault();run(async()=>{
  await api(root,"PUT",{cents:Math.round(Number($("price").value)*100),revision:book.price.revision});
- await refresh();setEditor(false);notice("New price saved. Existing orders keep their original price.")
+ await refresh();setEditor(false);notice("Price saved. Paid periods stay unchanged. Renewals use the new price.")
 })};
 $("purchase").onsubmit=e=>{e.preventDefault();run(async()=>{
  const r=await api(root+"/orders","POST",{quantity:Number($("quantity").value),revision:data.price.revision});
@@ -233,7 +320,7 @@ $("purchase").onsubmit=e=>{e.preventDefault();run(async()=>{
 })};
 async function check(id,tx){
  const r=await api(root+"/orders/"+id+"/check","POST",{transaction_id:tx});
- await refresh();notice(r.state==="paid"?"Payment verified. "+(r.quantity+r.bonus)+" slots credited.":"Payment "+r.state+". Check IP purchases for updates.")
+ await refresh();notice(r.state==="paid"?(r.kind==="credit"?usd(r.amount)+" added to prepaid credit.":(r.kind==="renew"?"Renewed ":"Payment verified. ")+(r.quantity+r.bonus)+" slots."):"Payment "+r.state+". Check IP purchases for updates.")
 }
 function historyRows(){
  $("orders").replaceChildren();
@@ -244,7 +331,7 @@ function historyRows(){
      actions.push(btn("Resume",()=>location.assign("https://khpay.site/pay/"+o.transaction_id)),btn("Check",()=>check(o.id)));
      $("history").open=true
    }
-   row("orders",pair(o.quantity+" + "+Math.floor(o.quantity/10)+" bonus",stamp(o.created_at)),pair(usd(o.quantity*o.unit_cents),usd(o.unit_cents)+" per IP"),tag(state,state!=="Paid"),...actions)
+   row("orders",pair(o.kind==="credit"?"Prepaid credit":(o.kind==="renew"?"Renewal · ":"")+o.quantity+" + "+Math.floor(o.quantity/10)+" bonus",stamp(o.created_at)),pair(usd(o.quantity*o.unit_cents),usd(o.unit_cents)+" per IP"),tag(state,state!=="Paid"),...actions)
  }
  if(!data.orders.length)$("orders").append(node("p","No purchases yet.","empty"))
 }
@@ -262,15 +349,15 @@ async function refresh(){
  $("sellerName").textContent=recipient+" · "+owner;
  $("sales").textContent=data.enabled?"Reseller enabled":"Reseller suspended";
  const left=data.purchased-data.allocated;
- $("remaining").textContent=left;$("progress").max=data.purchased||1;$("progress").value=data.allocated;
- $("usage").textContent=data.allocated+" allocated out of "+data.purchased+" purchased and bonus slots";
+ $("remaining").textContent=Math.max(0,left);$("progress").max=data.purchased||1;$("progress").value=data.allocated;
+ $("usage").textContent=data.allocated+" assigned · "+data.purchased+" funded slots";
  $("monthlyData").hidden=!data.usage;
  $("monthlyData").textContent=data.usage?"Customer traffic · "+(data.usage.bytes/1e9).toFixed(2)+" GB in "+data.usage.month+" (settled since tracking began)":"";
  $("new").disabled=!data.enabled||left<1;
- $("unit").textContent=usd(data.price.cents)+" per IP · 1 bonus for every 10 in this order";
+ $("unit").textContent=usd(data.price.cents)+" per IP per month · 1 bonus for every 10 in this order";
  $("pay").disabled=!data.checkout;
  if(!data.checkout)$("unit").textContent+=" · Checkout unavailable";
- selection.clear();quote();customers();activity();historyRows()
+ selection.clear();quote();billing();customers();activity();historyRows()
 }
 $("refresh").onclick=()=>run(refresh);
 $("all").onclick=()=>run(async()=>{owner="";await refresh()});

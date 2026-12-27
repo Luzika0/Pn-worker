@@ -5,21 +5,25 @@ import {hex,sha256} from "../src/portal/crypto";
 import {Ledger} from "../src/network/ledger";
 import schema from "../schema.sql?raw";
 import requests from "../upgrade-reseller-requests.sql?raw";
+import monthly from "../upgrade-reseller-monthly.sql?raw";
+import {monthlyPeriod,autoRenew} from "../src/portal/reseller-billing";
+import {notify as telegram} from "../src/portal/notifications";
 import upgrade from "../upgrade-resellers.sql?raw";
 
 const db=env.PORTAL_DB,base="https://worker.kh-host.site";
 const config={PORTAL_DB:db,PORTAL_ORIGIN:base,GATEWAY_MODE:"managed",KHPAY_MODE:"live",KHPAY_API_KEY:"fixture",KHPAY_WEBHOOK_SECRET:"fixture-secret"};
 const user="a".repeat(64),other="b".repeat(64),admin="c".repeat(64);
 const route="/reseller",list="/admin/resellers";
-const tx="txn_reseller";
+let tx="txn_reseller";
 let generated:{amount:number;success_url:string;metadata:{order_id:string}},approved:boolean,amount:number|undefined;
 async function migrate(sql:string){
   const parts=sql.replace(/^--.*$/gm,"").trim().split(/;\s*(?=CREATE\s|DROP VIEW|$)/).filter(Boolean);
   await db.batch(parts.map(x=>db.prepare(x)));
 }
-beforeAll(async()=>{await migrate(schema);await migrate(upgrade);await migrate(upgrade);await migrate(requests);await migrate(requests)});
+beforeAll(async()=>{await migrate(schema);await migrate(upgrade);await migrate(upgrade);await migrate(requests);await migrate(requests);await migrate(monthly);await migrate(monthly)});
 beforeEach(async()=>{
-  for(const t of ["vpn_leases","vpn_meter","reseller_customers","reseller_orders","reseller_applications","portal_resellers","portal_managed","portal_member_controls","reseller_pricing","portal_members","portal_sessions","portal_login_limits"])
+  tx="txn_reseller";
+  for(const t of ["telegram_links","telegram_delivery","vpn_leases","vpn_meter","reseller_customers","reseller_orders","reseller_applications","portal_resellers","portal_managed","portal_member_controls","reseller_pricing","portal_members","portal_sessions","portal_login_limits"])
     await db.prepare("DELETE FROM "+t).run();
   for(const [token,subject] of [[user,"42"],[other,"77"],[admin,"admin"]]){
     if(token!==admin)await db.prepare("INSERT INTO portal_members VALUES(?, 'Sample', NULL,NULL,unixepoch())").bind(subject).run();
@@ -223,4 +227,157 @@ it("renews a selection atomically, leaves quota intact and prevents stale cross-
   expect(profile.history[2]).toMatchObject({action:"Deleted",name:null});
   expect(profile.history[0]).not.toHaveProperty("uuid");
   expect((await ok(route,other)).history).toEqual([]);
+});
+
+const seconds=(date:string)=>Date.parse(date+"T09:30:00+07:00")/1000;
+it("keeps independent Phnom Penh monthly anniversaries and clamps a short month without drift",()=>{
+  for(const day of ["01","05"]){
+    const period=monthlyPeriod(seconds("2027-01-"+day));
+    expect(period.end).toBe(seconds("2027-02-"+day));
+  }
+  const jan=monthlyPeriod(seconds("2027-01-31"));
+  expect(jan.end).toBe(seconds("2027-02-28"));
+  const previous={ends_at:jan.end,anchor_day:jan.day};
+  expect(monthlyPeriod(seconds("2027-02-26"),previous)).toEqual({start:jan.end,end:seconds("2027-03-31"),day:31});
+  expect(monthlyPeriod(seconds("2027-03-05"),previous).end).toBe(seconds("2027-04-05"));
+  expect(monthlyPeriod(seconds("2028-01-31")).end).toBe(seconds("2028-02-29"));
+  const midnight=Date.parse("2026-12-31T17:00:00Z")/1000;
+  expect(monthlyPeriod(midnight).day).toBe(1);
+});
+const billing=route+"/billing";
+const adjust=(id:string,remaining:number)=>db.prepare(`UPDATE reseller_periods SET starts_at=unixepoch()-2592000,
+  ends_at=unixepoch()+? WHERE id=?`).bind(remaining,id).run();
+async function purchase(quantity:number,kind="new",period?:string){
+  tx="txn_"+crypto.randomUUID().replaceAll("-","");
+  const order=await ok(route+"/orders",user,{quantity,revision:0,kind,period});
+  expect((await notify()).status).toBe(200);
+  return order.id as string;
+}
+it("locks only unfunded capacity and restores a partial QR renewal once, keeping UUIDs, limits and pauses",async()=>{
+  await grant();
+  const a=await purchase(10),b=await purchase(15);
+  expect(generated.amount).toBe(2.25);
+  expect((await ok(route)).purchased).toBe(27);
+  await ok(route+"/customers",user,{name:"First",ipLimit:18,gb:5});
+  await ok(route+"/customers",user,{name:"Second",ipLimit:9});
+  const users=await db.prepare("SELECT uuid FROM reseller_customers ORDER BY rowid").all<{uuid:string}>();
+  const ledger=new Ledger(db,users.results[0].uuid,"192.0.2.1","a");
+  const second=new Ledger(db,users.results[1].uuid,"192.0.2.2","b");
+  await adjust(a,12);
+  const lease=await ledger.issue();
+  expect(lease.expiresAt).toBeLessThanOrEqual(Math.floor(Date.now()/1000)+12);
+  await ledger.release(lease,{uploadedBytes:2,downloadedBytes:3});
+  await adjust(a,-1);
+  const view=await ok(route);
+  expect(view).toMatchObject({purchased:16,allocated:27});
+  expect(view.customers.find((c:any)=>c.name==="First").funded).toBe(16);
+  await expect(second.issue()).rejects.toThrow("blocked");
+  expect((await call(route+"/customers",user,{name:"No",ipLimit:1})).status).toBe(409);
+  await adjust(b,-1);
+  await expect(ledger.issue()).rejects.toThrow("blocked");
+  await purchase(5,"renew",a);
+  expect(generated.amount).toBe(0.75);
+  expect((await notify()).status).toBe(200);
+  expect(await ok(route)).toMatchObject({purchased:5,billing:{credit_cents:0}});
+  const access=await db.prepare("SELECT ip_limit,blocked FROM vpn_access WHERE uuid=?").bind(users.results[0].uuid).first();
+  expect(access).toMatchObject({ip_limit:5,blocked:0});
+  expect((await call(route+"/orders",user,{kind:"renew",quantity:5,period:a,revision:0})).status).toBe(409);
+  await expect(second.issue()).rejects.toThrow("blocked");
+  const item=route+"/customers/"+view.customers.find((c:any)=>c.name==="First").handle;
+  await ok(item,user,{revision:1,ipLimit:4,blocked:true},"PATCH");
+  await expect(ledger.issue()).rejects.toThrow("blocked");
+  expect((await ok(route)).customers.find((c:any)=>c.name==="First")).toMatchObject({used:5,ip_limit:4,blocked:1});
+  expect((await second.issue()).byteBudget).toBeGreaterThan(0);
+  await expect(new Ledger(db,users.results[1].uuid,"192.0.2.3","c").issue()).rejects.toThrow("ip_mismatch");
+});
+it("does not shorten a covered customer's session when a different package expires",async()=>{
+  await grant();
+  const soon=await purchase(10);
+  await purchase(15);
+  await ok(route+"/customers",user,{name:"Covered",ipLimit:16});
+  await ok(route+"/customers",user,{name:"Unfunded soon",ipLimit:11});
+  await adjust(soon,10);
+  const rows=await db.prepare(`SELECT c.name,v.expires_at-unixepoch() AS remaining,v.ip_limit FROM vpn_access v
+    JOIN reseller_customers c USING(uuid) ORDER BY c.rowid`).all<{name:string;remaining:number;ip_limit:number}>();
+  expect(rows.results[0].remaining).toBeGreaterThan(30);
+  expect(rows.results[1].remaining).toBeLessThanOrEqual(10);
+  await adjust(soon,-1);
+  expect(await db.prepare("SELECT count(*) n FROM vpn_access WHERE blocked=0 AND ip_limit=16").first("n")).toBe(1);
+  expect(await db.prepare("SELECT count(*) n FROM vpn_access WHERE blocked=1").first("n")).toBe(1);
+});
+it("renews oldest due purchases first, never overdraws, and counts only external cash as sales",async()=>{
+  await grant();
+  const a=await purchase(10),b=await purchase(15);
+  await purchase(14,"credit");
+  expect(await ok(route)).toMatchObject({purchased:27,billing:{credit_cents:210}});
+  for(const period of [a,b])await ok(billing,user,{period,action:"enable",revision:0});
+  await adjust(a,60);await adjust(b,120);
+  await Promise.all([autoRenew(db),autoRenew(db)]);
+  const result=await ok(route);
+  expect(result).toMatchObject({purchased:27,billing:{credit_cents:0}});
+  expect(result.billing.terms.map((t:any)=>t.quantity)).toEqual([10,4]);
+  expect(result.billing.charges).toHaveLength(2);
+  expect(await db.prepare("SELECT sum(cents) AS total FROM business_sales").first("total")).toBe(585);
+  expect(await db.prepare("SELECT count(*) AS n FROM business_sales WHERE item='credit' AND slots=0").first("n")).toBe(1);
+  await db.prepare("UPDATE reseller_periods SET ends_at=unixepoch()-1 WHERE previous_id IS NULL").run();
+  await db.prepare("UPDATE reseller_periods SET starts_at=unixepoch()-1 WHERE previous_id IS NOT NULL").run();
+  expect((await ok(route)).purchased).toBe(15);
+});
+it("requires consent, checks price ceilings, respects suspensions and protects another seller's wallet",async()=>{
+  await grant();await grant("77");
+  const id=await purchase(10);await purchase(10,"credit");await adjust(id,180);
+  const enable={action:"enable",period:id,revision:0};
+  expect((await call(billing,other,enable)).status).toBe(409);
+  expect((await call(list+"/42/billing",admin,enable)).status).toBe(404);
+  await autoRenew(db);
+  expect((await ok(route)).billing.credit_cents).toBe(150);
+  await ok(billing,user,enable);
+  await grant("42",false);await autoRenew(db);await grant();
+  await ok(list,admin,{cents:20,revision:0},"PUT");
+  await autoRenew(db);
+  expect((await ok(route)).billing.credit_cents).toBe(150);
+  await ok(billing,user,{action:"disable",period:id});
+  expect((await call(billing,user,enable)).status).toBe(409);
+  const spend={action:"renew",quantity:5,revision:1,period:id};
+  expect((await call(billing,other,spend)).status).toBe(409);
+  expect((await call(billing,user,{...spend,quantity:9})).status).toBe(409);
+  const result=await Promise.all([call(billing,user,spend),call(billing,user,spend)]);
+  expect(result.map(r=>r.status).sort()).toEqual([200,409]);
+  expect(await ok(route)).toMatchObject({purchased:11,billing:{credit_cents:50}});
+});
+it("keeps lifetime purchases, ignores pending QRs and credits late duplicate renewal payments without stacking months",async()=>{
+  await grant();
+  await db.prepare(`INSERT INTO reseller_orders(id,owner,quantity,unit_cents,created_at,expires_at,transaction_id,paid_at)
+    VALUES('legacy','42',10,15,1,2,'legacy_payment',3)`).run();
+  const id=await purchase(10);await purchase(10,"credit");
+  await ok(billing,user,{action:"enable",period:id,revision:0});
+  await adjust(id,120);
+  tx="txn_delayed";
+  const order=await ok(route+"/orders",user,{kind:"renew",quantity:7,period:id,revision:0});
+  await autoRenew(db);
+  expect(await ok(route)).toMatchObject({purchased:22,billing:{lifetime:11,credit_cents:150}});
+  await db.prepare("UPDATE reseller_orders SET expires_at=unixepoch()-1 WHERE id=?").bind(order.id).run();
+  await autoRenew(db);
+  expect((await notify()).status).toBe(200);
+  const result=await ok(route+"/orders/"+order.id+"/check",user,{});
+  expect(result.kind).toBe("credit");
+  expect(await ok(route)).toMatchObject({purchased:22,billing:{credit_cents:105}});
+  expect(await db.prepare("SELECT count(*) AS n FROM reseller_periods").first("n")).toBe(2);
+});
+it("sends a three-day alert once to the linked seller and a separate expiry notice",async()=>{
+  await grant();
+  const id=await purchase(10);
+  const t=Math.floor(Date.now()/1000)+3600;
+  await db.prepare("INSERT INTO telegram_links VALUES('42','123',?),('77','456',?)").bind(t-5,t-5).run();
+  await db.prepare("UPDATE reseller_periods SET ends_at=? WHERE id=?").bind(t+259200,id).run();
+  const messages:string[]=[];
+  const tick=(at:number)=>telegram(db,{PORTAL_ORIGIN:base,TELEGRAM_BOT_USERNAME:"fixture_bot",
+    TELEGRAM_BOT_TOKEN:"100:"+"x".repeat(32),TELEGRAM_WEBHOOK_SECRET:"z".repeat(32)},at,
+    async(_,init)=>{messages.push(String(init?.body));return Response.json({ok:true});});
+  await tick(t-1);expect(messages).toHaveLength(0);
+  await tick(t);await tick(t+300);expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain("11 reseller IP slots expire ");
+  expect(messages[0]).toContain("$1.50");expect(messages[0]).toContain('"chat_id":"123"');
+  await tick(t+259200);expect(messages).toHaveLength(2);
+  expect(messages[1]).toContain("expired");
 });

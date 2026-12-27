@@ -2,7 +2,8 @@ import {resellerUsage} from "./business";
 import qr from "qrcode-generator";
 import {HttpError,settings} from "./accounts";
 import {UUID,vlessLink} from "./plans";
-import {buy,checkPurchase,price} from "./reseller-pay";
+import {buy,checkPurchase} from "./reseller-pay";
+import {billingAction,billingDashboard,billingReady,price} from "./reseller-billing";
 
 type Body=Record<string,unknown>;
 type Balance={owner:string;enabled:number;purchased:number;allocated:number};
@@ -150,7 +151,7 @@ async function renewCustomers(db:D1Database,owner:string,b:Body){
         SELECT 1 FROM vpn_leases WHERE uuid=c.uuid AND spent IS NULL AND deadline>unixepoch()))
   ), approved AS MATERIALIZED (
     SELECT handle FROM targets WHERE (SELECT count(*) FROM targets)=?4 AND EXISTS(
-      SELECT 1 FROM reseller_balance WHERE owner=?2 AND enabled=1 AND purchased-allocated>=
+      SELECT 1 FROM reseller_balance WHERE owner=?2 AND enabled=1 AND max(0,purchased-allocated)>=
         (SELECT coalesce(sum(ip_limit),0) FROM targets WHERE expires_at<=unixepoch()))
   ) UPDATE reseller_customers SET expires_at=max(expires_at,unixepoch())+?3,revision=revision+1
     WHERE owner=?2 AND handle IN (SELECT handle FROM approved) RETURNING handle`)
@@ -165,16 +166,26 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
   const balance=await db.prepare("SELECT * FROM reseller_balance WHERE owner=?").bind(owner).first<Balance>();
   if(!balance||(!admin&&!balance.enabled))throw new HttpError(403,"Reseller access is disabled");
   if(!path&&method==="GET"){
-    const [customers,orders,pricing,usage,history]=await Promise.all([
+    const monthly=await billingReady(db);
+    const [customers,orders,pricing,usage,history,billing]=await Promise.all([
       db.prepare(`SELECT c.handle,c.name,c.ip_limit,c.quota_bytes,c.expires_at,c.revision,c.blocked,
-        coalesce(q.used,0) AS used,
+        coalesce(q.used,0) AS used,${monthly?"c.funded,":""}
         (SELECT count(DISTINCT ip) FROM vpn_leases WHERE uuid=c.uuid AND spent IS NULL AND deadline>unixepoch()) AS live
-        FROM reseller_customers c LEFT JOIN vpn_meter q ON q.uuid=c.uuid AND q.epoch=1
+        FROM ${monthly?"reseller_funding":"reseller_customers"} c LEFT JOIN vpn_meter q ON q.uuid=c.uuid AND q.epoch=1
         WHERE c.owner=? AND c.deleted_at IS NULL ORDER BY c.created_at DESC,c.uuid`).bind(owner).all(),
       db.prepare(`SELECT id,quantity,unit_cents,created_at,paid_at,expires_at,closed,transaction_id
-        FROM reseller_orders WHERE owner=? ORDER BY created_at DESC,id LIMIT 25`).bind(owner).all(),price(db),resellerUsage(db,owner),activity(db,owner)
+        ${monthly?`,(SELECT CASE WHEN i.kind='renew' AND o.paid_at IS NOT NULL AND NOT EXISTS
+          (SELECT 1 FROM reseller_periods p WHERE p.id=o.id) THEN 'credit' ELSE i.kind END
+          FROM reseller_intents i WHERE i.order_id=o.id) AS kind`:""}
+        FROM reseller_orders o WHERE owner=? ORDER BY created_at DESC,id LIMIT 25`).bind(owner).all(),
+      price(db),resellerUsage(db,owner),activity(db,owner),monthly?billingDashboard(db,owner):null
     ]);
-    return {...balance,usage,history,price:pricing,checkout:!admin&&!!key,customers:customers.results,orders:orders.results};
+    return {...balance,billing,usage,history,price:pricing,checkout:monthly&&!admin&&!!key,customers:customers.results,orders:orders.results};
+  }
+  if(!admin&&method==="POST"&&path==="/billing"){
+    await scope.rate();
+    if(!await billingReady(db))throw new HttpError(503,"Monthly billing upgrade required.");
+    return billingAction(db,owner,b);
   }
   if(!admin&&method==="POST"&&path.startsWith("/orders")){
     if(!key)throw new HttpError(503,"Purchases are currently disabled");
@@ -226,7 +237,7 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
   const saved=await db.prepare(`UPDATE reseller_customers SET name=?,ip_limit=?,quota_bytes=?,expires_at=?,blocked=?,revision=revision+1
     WHERE owner=? AND uuid=? AND revision=? AND deleted_at IS NULL
       AND EXISTS (SELECT 1 FROM reseller_balance r WHERE r.owner=reseller_customers.owner AND (r.enabled=1 OR ?=1)
-      AND r.purchased-r.allocated+CASE WHEN expires_at IS NULL OR expires_at>unixepoch() THEN ip_limit ELSE 0 END
+      AND max(0,r.purchased-r.allocated)+CASE WHEN expires_at IS NULL OR expires_at>unixepoch() THEN ip_limit ELSE 0 END
       >= CASE WHEN ? IS NULL OR ?>unixepoch() THEN ? ELSE 0 END)
       AND (SELECT count(DISTINCT ip) FROM vpn_leases WHERE uuid=? AND spent IS NULL AND deadline>unixepoch())
       <= CASE WHEN ? IS NULL OR ?>unixepoch() THEN ? ELSE 0 END RETURNING handle`)

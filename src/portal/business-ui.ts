@@ -9,7 +9,7 @@ export const businessPanel=`<section id="businessView" hidden aria-label="Busine
 <div class="bizGrid">
 <div class="card"><span>Verified revenue</span><strong id="bizRevenue"></strong><small id="bizSales"></small></div>
 <div class="card"><span>VPN plans</span><strong id="bizPlans"></strong><small>Direct payments</small></div>
-<div class="card"><span>Reseller purchases</span><strong id="bizSlots"></strong><small>IP slots sold</small></div>
+<div class="card"><span>Reseller purchases</span><strong id="bizSlots"></strong><small>Monthly IPs and prepaid credit</small></div>
 <div class="card"><span>Estimated profit</span><strong id="bizProfit"></strong><small id="bizCosts"></small></div>
 </div>
 <div class="bizSplit">
@@ -77,7 +77,7 @@ function showSellers(){
     const row=el("div",null,"bizSeller");
     const cell=(text,hint)=>{const wrap=el("div");wrap.append(el("strong",text),el("small",hint));row.append(wrap)};
     cell(s.name,(s.enabled?"ID ":"Suspended · ")+s.owner);
-    cell(trafficSize(s.bytes),"Traffic");cell(dollars(s.cents),"IP purchases");cell(s.allocated+" / "+s.purchased,"Slots allocated");
+    cell(trafficSize(s.bytes),"Traffic");cell(dollars(s.cents),"Reseller payments");cell(s.allocated+" / "+s.purchased,"Slots allocated");
     box.append(row);
   }
   $("bizRange").textContent=list.length?(start+1)+"–"+Math.min(start+pageSize,list.length)+" of "+list.length:"No resellers";

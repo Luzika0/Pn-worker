@@ -149,6 +149,23 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
 #activityRows{max-height:380px;overflow:auto}
 #activityRows .line{border-top:1px solid #d6e7e7;padding:12px 0;overflow-wrap:anywhere}
 @media(max-width:480px){#tools>*{flex-basis:100%}#customers .row{grid-template-columns:minmax(0,1fr) minmax(0,auto)}}
+#billing{display:grid;gap:12px;overflow-wrap:anywhere}
+#billing>*,.term>*,.billingActions>*{min-width:0}
+#creditInfo{font-size:16px;font-weight:800;color:#00645f}
+#billNotice{background:#fff4e5;color:#7a3500;padding:12px 16px;border-radius:12px}
+#fundForm,.billingActions{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+#fundForm{margin-top:14px}#fundForm label,.billingActions label{flex:1 1 112px;max-width:200px}
+.billingActions button,#fundForm button{font-size:14px}
+.term{border-top:1px solid #dce9e9;padding:16px 0;display:grid;gap:10px}
+.term:last-child{padding-bottom:0}
+#billing summary{font-size:15px;color:#00645f}
+#termsPager{margin:0}
+#charges .line{padding:10px 0;border-bottom:1px solid #dce9e9}
+@media(max-width:540px){
+ .billingActions>*,#fundForm>*{flex:1 1 auto}
+ .billingActions label,#fundForm label{max-width:none;flex-basis:100%}
+ .billingActions button{padding-inline:10px}
+}
 ${supportStyles}
 </style></head><body data-admin="${Number(admin)}"><nav><div><a class="brand" href="${home}">${brandIcon}PN-CAM</a><a href="${home}">← ${admin?"Admin":"My account"}</a></div></nav>
 <main><div class="line"><h1>${admin?"Resellers":"Reseller dashboard"}</h1><div${admin?"":' class="support-actions"'}>${admin?"":supportLink}<button id="refresh">Refresh</button></div></div>
@@ -157,9 +174,9 @@ ${supportStyles}
 <div class="card hero" id="program">
 <div class="line"><div class="figures">
 <div><small>Active resellers</small><strong id="sellerCount"></strong></div>
-<div><small>Price per IP</small><strong id="priceLabel"></strong></div>
+<div><small>Monthly price per IP</small><strong id="priceLabel"></strong></div>
 </div><button id="editPrice" aria-controls="priceForm" aria-expanded="false">Edit price</button></div>
-<form id="priceForm" hidden><label>Price per IP in USD<input id="price" type="number" required step=".01" min=".01" max="1000"></label><button class="primary">Save price</button><small>One bonus slot per 10 IPs in a purchase. Price changes apply to new orders only.</small></form></div>
+<form id="priceForm" hidden><label>Monthly price per IP in USD<input id="price" type="number" required step=".01" min=".01" max="1000"></label><button class="primary">Save price</button><small>One bonus slot per 10 IPs in a purchase. New purchases and renewals use this price. A higher rate pauses auto-renewal until approved.</small></form></div>
 <div class="card"><div class="line"><h2>Manage resellers</h2><input id="peopleSearch" type="search" placeholder="Search by name or Telegram ID" aria-label="Find member"></div>
 <div id="sellerFilters" role="group" aria-label="Show members">
 <button data-list="requests">Requests <b id="requestCount">0</b></button>
@@ -170,18 +187,30 @@ ${supportStyles}
 <section id="panel" hidden>
 <div id="back" hidden class="card line"><strong id="sellerName"></strong><button id="all">All resellers</button></div>
 <div class="grid"><div class="card hero"><small>IP CAPACITY</small><div><b id="remaining" class="big"></b> available</div>
-<progress id="progress" aria-label="Allocated IPs"></progress><p id="usage"></p><p id="monthlyData" hidden></p><small>Reusable slots never expire.</small></div>
-<section id="topup" class="card"><h2>Buy IP slots</h2><p id="unit"></p>
+<progress id="progress" aria-label="Allocated IPs"></progress><p id="usage"></p><p id="monthlyData" hidden></p><small>Each purchase lasts one month. Enable auto-renew to pay from prepaid credit.</small></div>
+<section id="topup" class="card"><h2>Buy monthly IP slots</h2><p id="unit"></p>
 <form id="purchase">
 <label for="quantity">Quantity</label>
 <input type="number" id="quantity" min="1" max="10000" required value="10" aria-describedby="quote">
 <button class="primary" id="pay" type="submit"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 11v4h3v4m3-8v3m-7 4h2m4 0h2"/></svg>Pay with QR code</button>
 <output id="quote" for="quantity"></output></form></section>
-<section id="supervise" class="card" hidden><h2>Seller activity</h2><p id="sales"></p><p>Customer payments are handled by the reseller. Only IP purchases go through KHPAY.</p></section></div>
+<section id="supervise" class="card" hidden><h2>Seller activity</h2><p id="sales"></p><p>Customer payments are handled by the reseller. Only the reseller can authorize renewals or add credit.</p></section></div>
+<section id="billing" class="card" hidden aria-labelledby="billingTitle">
+<div class="line"><h2 id="billingTitle">Monthly renewals</h2><span id="creditInfo"></span></div>
+<p id="billNotice" role="status" hidden></p>
+<small id="billPolicy"></small>
+<details id="funding"><summary>Add prepaid credit with QR</summary>
+<form id="fundForm"><label>IP months to prepay<input type="number" min="1" max="10000" step="1" value="10" required id="fundQty"></label>
+<button id="fundPay" type="submit">Add credit</button></form>
+<small>Credit stays in your wallet until you renew. Bonus IPs apply when you spend it.</small></details>
+<div id="terms"></div><div id="termsPager" class="line pager"></div>
+<details id="debits" hidden><summary>Credit used for renewals</summary><div id="charges"></div></details>
+<small id="alertHint">Get a reminder 3 days before expiry. <a href="/portal#alertsCard">Set up Telegram alerts →</a></small>
+</section>
 <section class="card"><div class="line" id="customersHeading"><h2 id="customerCount">Customers</h2><input type="search" id="search" placeholder="Search by name" aria-label="Find customer"><button class="primary" id="new">+ Add customer</button></div>
 <small>Expired or deleted accounts return their slots when any open connections finish. Paused accounts keep theirs.</small>
 <div id="tools">
-<label>Show customers<select id="customerFilter"><option value="">All customers</option><option value="online">Online</option><option value="active">Active</option><option value="soon">Expires in 7 days</option><option value="expired">Expired</option><option value="paused">Paused</option><option value="quota">Quota reached</option></select></label>
+<label>Show customers<select id="customerFilter"><option value="">All customers</option><option value="online">Online</option><option value="active">Active</option><option value="soon">Expires in 7 days</option><option value="expired">Expired</option><option value="paused">Paused</option><option value="billing">Billing lock or reduced IPs</option><option value="quota">Quota reached</option></select></label>
 <label>Sort by<select id="customerSort"><option value="">Newest</option><option value="expiry">Earliest expiry</option><option value="name">Name</option><option value="usage">Highest usage</option></select></label>
 <button id="selectPage">Select this page</button></div>
 <form id="bulkForm" hidden><label>Extend by days<input type="number" required min="1" max="365" step="1" id="extendDays" value="30"></label>

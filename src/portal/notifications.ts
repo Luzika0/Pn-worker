@@ -1,3 +1,4 @@
+import {billingReady} from "./reseller-billing";
 import {offersReady} from "./offers";
 import { HttpError } from "./accounts";
 import { randomHex, sha256, sameSecret } from "./crypto";
@@ -66,15 +67,32 @@ export async function preferences(db:D1Database,env:NotificationEnv,owner:string
 
 // Recompute eligibility on each tick, including retries. A renewal, suspension
 // or resolved request removes the old candidate without a cancellation job.
-const candidates=(sales:"portal_net_sales"|"business_sales")=>`
+const resellerAlerts=`
+   UNION ALL SELECT t.owner,'billing:'||t.id||CASE WHEN t.ends_at<=?1 THEN ':end' ELSE ':3d' END,?1,
+     (t.quantity+t.quantity/10)||' reseller IP slots '||
+       CASE WHEN t.ends_at<=?1 THEN 'expired ' ELSE 'expire ' END||
+       strftime('%d/%m/%Y at %H:%M',t.ends_at,'unixepoch','+7 hours')||
+       printf(' (Cambodia). Renew for $%.2f. ',t.quantity*coalesce(r.cents,15)/100.0)||
+       CASE WHEN t.ends_at<=?1 THEN 'Pay to restore capacity.'
+            WHEN t.max_cents IS NULL THEN 'Pay by QR or use credit.'
+            WHEN t.max_cents<coalesce(r.cents,15) THEN 'New price requires approval.'
+            ELSE printf('Auto-renew uses available credit ($%.2f).',w.credit_cents/100.0) END,'/reseller'
+     FROM reseller_terms t JOIN reseller_wallet w USING(owner) LEFT JOIN reseller_pricing r ON r.id=1
+     WHERE w.enabled=1 AND t.ends_at BETWEEN ?1-86400 AND ?1+259200
+   UNION ALL SELECT o.owner,'renewed:'||p.id,p.charged_at,
+       printf('%d IP slots renewed from credit for $%.2f.',p.quantity+p.quantity/10,p.quantity*p.unit_cents/100.0),'/reseller'
+     FROM reseller_periods p JOIN reseller_orders o ON o.id=p.root_id
+     WHERE p.method IN ('auto','credit') AND p.charged_at BETWEEN ?1-86400 AND ?1`;
+const candidates=(sales:"portal_net_sales"|"business_sales",monthly:boolean)=>`
  WITH activity(owner,event,at,message,path) AS MATERIALIZED (
    SELECT owner,'receipt:'||kind||':'||id,paid_at,
-     CASE kind WHEN 'plan' THEN 'VPN payment verified · '||item ELSE slots||' IP slots credited' END
+     CASE kind WHEN 'plan' THEN 'VPN payment verified · '||item ELSE
+       CASE WHEN item='credit' THEN 'Reseller credit added' ELSE slots||' IP slots credited' END END
        ||printf(' · $%.2f',cents/100.0),
      CASE kind WHEN 'plan' THEN '/portal' ELSE '/reseller' END
      FROM ${sales} WHERE paid_at BETWEEN ?1-86400 AND ?1
    UNION ALL SELECT 'admin','sale:'||kind||':'||id,paid_at,
-     CASE kind WHEN 'plan' THEN 'VPN subscription' ELSE 'Reseller IP purchase' END
+     CASE kind WHEN 'plan' THEN 'VPN subscription' ELSE CASE WHEN item='credit' THEN 'Reseller credit' ELSE 'Reseller IP purchase' END END
        ||printf(' · $%.2f verified',cents/100.0),'/admin'
      FROM ${sales} WHERE paid_at BETWEEN ?1-86400 AND ?1
    UNION ALL SELECT 'admin','signup:'||telegram_sub,created_at,'A new Telegram member joined.','/admin'
@@ -105,6 +123,7 @@ const candidates=(sales:"portal_net_sales"|"business_sales")=>`
      FROM reseller_customers c JOIN portal_resellers s ON c.owner=s.owner
      WHERE s.enabled=1 AND c.deleted_at IS NULL AND c.blocked=0 AND c.expires_at>?1 AND c.expires_at<=?1+86400
      GROUP BY c.owner
+   ${monthly?resellerAlerts:""}
    UNION ALL SELECT 'admin','traffic:'||period||':'||kind,raised,
        'Estimated container usage · '||CASE kind WHEN 'spike' THEN 'hourly spike' WHEN 'budget' THEN 'budget reached' ELSE 'budget warning' END||
        '. Check Network usage in Settings.','/admin'
@@ -127,7 +146,7 @@ export async function notify(db:D1Database,env:NotificationEnv,now:number,reques
   await db.prepare("DELETE FROM telegram_pairing WHERE expires<=?").bind(now).run();
   if(now%86400<3600)await db.prepare("DELETE FROM telegram_delivery WHERE created_at<?").bind(now-14*86400).run();
   if(!await db.prepare("SELECT 1 FROM telegram_links LIMIT 1").first())return;
-  const query=candidates(await offersReady(db)?"portal_net_sales":"business_sales");
+  const query=candidates(await offersReady(db)?"portal_net_sales":"business_sales",await billingReady(db));
   const {results}=await db.prepare(query).bind(now).all<Candidate>();
   for(const [chat,events] of Map.groupBy(results,row=>row.chat)){
     // Claim one digest atomically so overlapping scheduled runs cannot send

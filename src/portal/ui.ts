@@ -388,7 +388,7 @@ function renderSeller(p){
   card.dataset.state=state;
   if(state==="active"){
     title.textContent=t("Reseller account","គណនីអ្នកលក់បន្ត");
-    info.textContent=t("Buy IP slots and manage your customers.","ទិញចំនួន IP និងគ្រប់គ្រងអតិថិជនរបស់អ្នក។");
+    info.textContent=t("Buy monthly IP slots and manage your customers.","ទិញ IP ប្រចាំខែ និងគ្រប់គ្រងអតិថិជនរបស់អ្នក។");
   }else if(state==="pending"){
     title.textContent=t("Reseller request pending","កំពុងរង់ចាំការអនុម័ត");
     info.textContent=t("Your request is with the admin. Refresh here to check the decision.","សំណើរបស់អ្នកបានផ្ញើទៅអ្នកគ្រប់គ្រង។ សូមផ្ទុកឡើងវិញដើម្បីពិនិត្យលទ្ធផល។");
@@ -398,7 +398,7 @@ function renderSeller(p){
   }else{
     const declined=state==="declined";
     title.textContent=declined?t("Reseller request declined","សំណើលក់បន្តត្រូវបានបដិសេធ"):t("Become a reseller","ក្លាយជាអ្នកលក់បន្ត");
-    info.textContent=t("Sell PN-CAM VPN to your customers. ","លក់ VPN របស់ PN-CAM ទៅអតិថិជនរបស់អ្នក។ ")+money(p.resellerProgram.cents)+t(" per IP, plus 1 free for every 10."," ក្នុងមួយ IP ទិញ ១០ ថែម ១។");
+    info.textContent=t("Sell PN-CAM VPN to your customers. ","លក់ VPN របស់ PN-CAM ទៅអតិថិជនរបស់អ្នក។ ")+money(p.resellerProgram.cents)+t(" per IP per month, plus 1 free for every 10."," ក្នុងមួយ IP ក្នុងមួយខែ ទិញ ១០ ថែម ១។");
     const apply=button(declined?t("Apply again","ស្នើម្ដងទៀត"):t("Request reseller access","ស្នើសុំសិទ្ធិលក់បន្ត"),async()=>{
       if(!confirm(t("Send a reseller request to the admin? Applying is free.","ផ្ញើសំណើលក់បន្តទៅអ្នកគ្រប់គ្រង? ការស្នើសុំគឺឥតគិតថ្លៃ។")))return;
       try{render(await api("/reseller-request","POST",{}))}

@@ -22,6 +22,10 @@ try{
     directory.members.push({name:"Applicant",owner:"240",enabled:null,request_id:"request-1",requested_at:1798086600});
     directory.members.push({name:"Another member",owner:"241",enabled:null,request_id:"request-2",requested_at:1798086700});
     const data={...directory,usage:{month:"2026-12",bytes:2.9e9},enabled:1,purchased:11,allocated:3,checkout:true,orders:[],history:[{action:"Created",name:"Sok Dara",ip_limit:3,occurred_at:1798086600}],customers:[{expires_at:Math.floor(Date.now()/1000)+3600,name:"Sok Dara",handle:"11111111-1111-4111-8111-111111111111",blocked:0,ip_limit:3,quota_bytes:5000000000,used:0,live:2,revision:1}]};
+    const t=Math.floor(Date.now()/1000);
+    data.billing={credit_cents:75,lifetime:0,terms:[{id:"first",purchased_at:t-2600000,starts_at:t-2600000,
+      ends_at:t+86400,max_cents:null,quantity:10},{id:"second",purchased_at:t-3600000,starts_at:t-3600000,
+      ends_at:t-3600,max_cents:null,quantity:15}],charges:[{quantity:5,charged_at:t-300,ends_at:t+86400,unit_cents:15,method:"auto"}]};
     await p.route("**/*",async route=>{
       const r=route.request(),path=new URL(r.url()).pathname;
       if(r.url()===checkout)return route.fulfill({contentType:"text/html",body:"Mock QR checkout"});
@@ -32,6 +36,12 @@ try{
       if(path==="/admin/resellers"||path==="/reseller"){
         const response=resellerPage(path.startsWith("/admin"));
         return route.fulfill({body:await response.text(),headers:Object.fromEntries(response.headers)});
+      }
+      if(path==="/api/portal/reseller/billing"){
+        const b=r.postDataJSON();
+        assert.deepEqual(b,{action:"enable",period:"first",revision:0});
+        data.billing.terms[0].max_cents=15;
+        return route.fulfill({json:{enabled:true}})
       }
       if(path.endsWith("/customers/renew")){
         assert.deepEqual(r.postDataJSON(),{days:30,customers:[{handle:data.customers[0].handle,revision:1}]});
@@ -88,11 +98,25 @@ try{
     await p.locator("#peopleSearch").fill("Dara 99");
     await p.getByText("Manage",{exact:true}).click();
     await p.locator("#supervise").waitFor();await fits();
+    assert.equal(await p.locator("#billing button:visible").count(),0);
     await p.goto("https://test.invalid/reseller");
     await p.locator("#remaining").waitFor();await fits();
     assert.equal(await p.locator("#remaining").textContent(),"8");
     assert.match(await p.innerText("#monthlyData"),/2.90 GB in 2026-12/);
     await p.evaluate(()=>document.fonts.ready);
+    await p.locator("#funding summary").click();await fits();
+    assert.match(await p.innerText("#fundPay"),/1.50/);
+    await p.locator("#fundQty").fill("15");
+    assert.match(await p.innerText("#fundPay"),/2.25/);
+    await p.getByText("Enable auto-renew",{exact:true}).click();
+    await p.getByText("Stop auto-renew").waitFor();await fits();
+    assert.match(await p.innerText("#billNotice"),/Add \$0.75/);
+    const term=p.locator(".term").first();
+    assert.ok(await term.getByText("Use credit").isDisabled());
+    await term.locator("input").fill("5");
+    assert.ok(await term.getByText("Use credit").isEnabled());
+    assert.match(await term.innerText(),/5 slots for \$0.75/);
+    await fits();
     const pay=p.getByRole("button",{name:"Pay with QR code",exact:true});
     const inputBox=await p.locator("#quantity").boundingBox(),payBox=await pay.boundingBox();
     assert.equal(payBox.height,inputBox.height);
