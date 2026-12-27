@@ -64,16 +64,16 @@ const setup = (visible:boolean) => [
     visible?"Start your free trial or buy a plan. Your VPN link appears in your account right away.":"Choose a plan. Your VPN link appears after payment.",
     visible?"ចាប់ផ្ដើមសាកល្បងឥតគិតថ្លៃ ឬទិញគម្រោង។ តំណ VPN នឹងបង្ហាញភ្លាមៗក្នុងគណនីរបស់អ្នក។":"ជ្រើសរើសគម្រោង។ តំណ VPN របស់អ្នកនឹងបង្ហាញបន្ទាប់ពីបង់ប្រាក់។"],
   ["profile","Import and connect","នាំចូល និងភ្ជាប់",
-    "Copy your link or scan the QR code in a VLESS app. Select PN-CAM and tap Connect.",
-    "ចម្លងតំណ ឬស្កេនកូដ QR ក្នុងកម្មវិធី VLESS។ ជ្រើស PN-CAM រួចចុចភ្ជាប់។"]
+    "Choose your VPN app in the dashboard. Follow its import steps, select PN-CAM and connect.",
+    "ជ្រើសកម្មវិធី VPN ក្នុងផ្ទាំងគណនី។ ធ្វើតាមជំហាននាំចូល រួចជ្រើស PN-CAM និងភ្ជាប់។"]
 ] as const;
 const questions = (offer:TrialOffer|null) => [
   ["Who provides this VPN?","តើអ្នកណាផ្តល់សេវា VPN នេះ?",
     "PN-CAM runs the VPN and manages your account. We use Cloudflare Workers for web traffic and a Cloudflare Container for UDP traffic such as calls. Some TCP connections also use the container.",
     "PN-CAM ផ្តល់សេវា VPN និងគ្រប់គ្រងគណនីរបស់អ្នក។ យើងប្រើ Cloudflare Workers សម្រាប់ចរាចរណ៍វេប និង Cloudflare Container សម្រាប់ចរាចរណ៍ UDP ដូចជាការហៅទូរសព្ទ និងការភ្ជាប់ TCP មួយចំនួន។"],
   ["Which devices can I use?","តើខ្ញុំអាចប្រើឧបករណ៍អ្វីខ្លះ?",
-    "Use a VLESS app that supports WebSocket and TLS on your phone or computer. For example, import your link in v2rayNG on Android or v2rayN on Windows.",
-    "ប្រើកម្មវិធី VLESS ដែលគាំទ្រ WebSocket និង TLS លើទូរសព្ទ ឬកុំព្យូទ័រ។ ឧទាហរណ៍ នាំចូលតំណក្នុង v2rayNG លើ Android ឬ v2rayN លើ Windows។"],
+    "For iPhone or iPad, try Happ, V2Box, V2Box Pro or Shadowrocket. On Android, use v2rayNG, V2Box or NetMod. For Windows, macOS or Linux, use v2rayN. Other VLESS apps can use the private link if they support WebSocket and TLS.",
+    "លើ iPhone ឬ iPad ប្រើ Happ, V2Box, V2Box Pro ឬ Shadowrocket។ លើ Android ប្រើ v2rayNG, V2Box ឬ NetMod។ លើ Windows, macOS ឬ Linux ប្រើ v2rayN។ កម្មវិធី VLESS ផ្សេងទៀតអាចប្រើតំណឯកជនបាន បើគាំទ្រ WebSocket និង TLS។"],
   ["How many devices can I use?","តើខ្ញុំអាចប្រើបានប៉ុន្មានឧបករណ៍?",
     "Paid plans include three public IPs at once. Devices sharing a public IP count as one. To request more, select Ask admin for more IPs in your account.",
     "គម្រោងបង់ប្រាក់អនុញ្ញាតឱ្យប្រើ IP សាធារណៈបីក្នុងពេលតែមួយ។ ឧបករណ៍ដែលមាន IP ដូចគ្នារាប់តែមួយ។ អ្នកអាចស្នើសុំបន្ថែម IP ពីគណនីរបស់អ្នក។"],

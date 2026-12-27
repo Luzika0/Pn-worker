@@ -12,11 +12,29 @@ The public page and customer portal bundle their SVG artwork and variable fonts 
 
 Use `/health` for JSON health checks and `/ready` to check gateway readiness. A GET request to `/` with `Accept: application/json` also returns the health response.
 
+### Connect a VPN app
+
+In **My VPN → Connect your device**, choose an installed app. The portal suggests v2rayNG on Android, Happ on iPhone and iPad, and v2rayN on desktop. A manual selection wins and saves only the app ID on this browser. The English and Khmer setup steps, download links and import actions follow that selection.
+
+| App | Setup |
+| --- | --- |
+| Happ | Open in Happ, or use the iPhone video below. |
+| V2Box | Open in V2Box or choose Configs → + → Import config from Clipboard. |
+| V2Box Pro | Copy the link into Configs on iOS or use a QR code. |
+| Shadowrocket | Copy the link and allow paste when prompted, or scan the QR from another screen. |
+| v2rayNG | Open in v2rayNG or use the Android clipboard import. |
+| v2rayN | Copy and paste into the desktop window with Ctrl + V or ⌘ + V. Set PN-CAM as active and enable system proxy or TUN as needed. |
+| NetMod | Import the VLESS link in the V2Ray section, or use the Android QR scanner. |
+
+Only a tap on an app handoff button constructs an app URL. [V2Box](https://v2box.app/developers/url-schemes) uses an encoded single configuration. [v2rayNG](https://github.com/2dust/v2rayNG/blob/master/V2rayNG/app/src/main/java/com/v2ray/ang/vm/UrlSchemeViewModel.kt) accepts a Base64url profile through its configuration importer. Both use `install-config`. Copy and QR always use the original VLESS link. Keep these credentials private. Download links contain no customer data.
+
+Run `node scripts/check-admin.mjs` with Playwright Chromium installed to exercise the picker and inspect simulated handoffs. On real devices, confirm the installed client imports the profile, selects PN-CAM and connects. Older apps and embedded browsers may require copy or QR.
+
 ### Happ setup for iPhone
 
 After signing in at `/portal`, choose **Watch the Happ setup guide** for a 44-second walkthrough in English and Khmer. The App Store link opens Happ – Proxy Utility. The guide uses example screens with private identifiers removed. The MP4 lives at `public/tutorial/pn-cam-happ-v1.mp4`. Vite includes it as a same-origin static asset and the browser requests it only when the customer opens the player. No external video service, D1 change or new binding is required.
 
-Customers with a usable configuration see **Open in Happ** first. The browser sends the full VLESS link directly to the installed app using the `happ://add/` scheme on a tap. Avoid logging or sharing this URL. Browser and app support varies. If the profile does not appear, use **Copy link** and then **+ → Import from clipboard** in Happ. To import from a second screen, choose **QR code** on the dashboard and **+ → QR-Code** in Happ.
+Select **Happ** to see **Open in Happ** with an active configuration. The browser sends the full VLESS link directly to the installed app using the `happ://add/` scheme on a tap. Avoid logging or sharing this URL. Browser and app support varies. If the profile does not appear, use **Copy link** and then **+ → Import from clipboard** in Happ. To import from a second screen, choose **QR code** on the dashboard and **+ → QR-Code** in Happ.
 
 Select the PN-CAM server, tap the power button and allow the iOS VPN configuration if prompted. Notifications are optional. Confirm that the connection timer starts. Test the app handoff and paste permissions on an iPhone after deployment. Run `node scripts/check-admin.mjs` for local browser checks with a synthetic account.
 

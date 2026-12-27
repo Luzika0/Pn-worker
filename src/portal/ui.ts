@@ -1,3 +1,4 @@
+import { clientScript, clientStyles } from "./vpn-apps";
 import { supportLink, supportStyles } from "./support";
 import {offerCards,offerStyles,offerClient} from "./offer-client";
 import {alertsCard,alertsClient,alertsStyle} from "./alerts-ui";
@@ -56,9 +57,9 @@ p,small{color:#45616a}small{font-size:13px}
 progress{display:block;width:100%;height:7px;border:none;border-radius:8px;overflow:hidden;margin-top:9px;background:#d7eaeb}
 progress::-webkit-progress-bar{background:#d7eaeb}progress::-webkit-progress-value{background:#06877f}
 #task{overflow-wrap:anywhere;display:flex;flex-direction:column;justify-content:center;gap:14px;min-width:0}
-#openHapp{width:100%;justify-content:center;font-weight:750}
-#openHapp::after,#happHelp a::after{content:"";display:block;background:currentColor;width:16px;height:16px;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 19 19 5M5 5h14v14' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat}
-#happTip{font-size:14px;color:#265b64;background:#ecf9fa;border-radius:10px;padding:11px 13px}
+${clientStyles}
+.appMeta a::after,.openClient::after,#happHelp a::after{content:"";display:block;background:currentColor;width:16px;height:16px;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 19 19 5M5 5h14v14' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat}
+.appMeta a::after{width:12px;height:12px;margin-left:4px}
 #happHelp{display:flex;align-items:center;gap:15px;flex-wrap:wrap;background:#0b303e;color:white;border-radius:20px;padding:17px 22px;margin:-14px 0 32px}
 #watchHapp{flex:1 1 235px;justify-content:flex-start;color:#f0ffff;gap:15px;text-align:left;padding:0;background:none}
 #watchHapp strong,#watchHapp small{display:block}
@@ -216,7 +217,7 @@ function language(){
 }
 function clearPrivate(){
   $("qr").close(); $("code").removeAttribute("src");
-  $("task").replaceChildren();
+  $("task").replaceChildren();$("happHelp").hidden=false;
 }
 function signedOut(){
   clearAlerts();clearDeals();
@@ -244,38 +245,85 @@ async function run(b,fn){
 function button(label,fn,cls){
   const b=element("button",label,cls);b.onclick=()=>run(b,fn);return b;
 }
+${clientScript}
 function setup(task,link){
-  const open=element("button",t("Open in Happ","បើកក្នុង Happ"));
-  open.id="openHapp";
-  const tip=element("p",t("If Happ doesn’t import your plan, tap Copy link. In Happ, tap + and choose Import from clipboard.","បើ Happ មិនបាននាំចូលគម្រោង សូមចុច ចម្លងតំណ។ បើក Happ ចុច + រួចជ្រើស Import from clipboard។"));
-  tip.id="happTip";tip.hidden=true;tip.setAttribute("role","status");
-  open.onclick=()=>{
-    if(!link.startsWith("vless://")||link!==profile?.vless)return;
-    tip.hidden=false;
-    // Hand the complete URI to the installed app only on a customer tap.
-    try{location.assign("happ://add/"+link)}catch{ /* Clipboard and QR remain available. */ }
+  const app=vpnApps.find(a=>a.id===preferredApp);
+  const direct=["happ","v2box","v2rayng"].includes(app.id);
+  const current=()=>task.contains(select)&&profile?.vless===link&&link.startsWith("vless://");
+  $("happHelp").hidden=app.id!=="happ";
+  const picker=element("div",undefined,"appPicker");
+  const label=element("label",t("VPN app","កម្មវិធី VPN"));
+  const select=element("select");
+  label.htmlFor=select.id="vpnApp";
+  for(const client of vpnApps)select.add(new Option(client.name,client.id));
+  select.value=app.id;
+  select.onchange=()=>{
+    if(busy||!current()||!select.value){select.value=app.id;return}
+    preferredApp=select.value;
+    try{localStorage.setItem("pn-vpn-app",preferredApp)}catch{}
+    notice();clearPrivate();setup(task,link);
+    $("vpnApp").focus({preventScroll:true});
   };
+  const meta=element("div",undefined,"appMeta"),downloads=element("div");
+  for(const [store,url] of app.downloads){
+    const a=element("a",store);
+    a.href=url;a.target="_blank";a.rel="noopener noreferrer";
+    a.setAttribute("aria-label",t("Get "+app.name+" · ","ទាញយក "+app.name+" · ")+store);
+    downloads.append(a);
+  }
+  meta.append(element("small",app.platforms),downloads);
+  picker.append(label,select,meta);
+  task.append(element("h2",t("Connect your device","ភ្ជាប់ឧបករណ៍របស់អ្នក")),picker);
+
+  const guide=element("details"),steps=element("ol");
+  guide.id="appHelp";guide.open=!direct;
+  for(const step of instructions(app.id))steps.append(element("li",step));
+  guide.append(element("summary",t("How to connect","របៀបភ្ជាប់")+" · "+app.name),steps);
+
+  const tip=element("p",undefined,"connectTip");
+  tip.id=app.id==="happ"?"happTip":"importTip";
+  tip.hidden=true;tip.setAttribute("role","status");
+  function hint(message){tip.textContent=message;tip.hidden=false}
+  if(direct){
+    const open=element("button",t("Open in ","បើកក្នុង ")+app.name,"openClient");
+    open.id=app.id==="happ"?"openHapp":"openClient";
+    open.onclick=()=>{
+      if(!current()||busy)return;
+      hint(t("If "+app.name+" doesn’t open, copy the link and follow the steps below.","បើ "+app.name+" មិនបើក សូមចម្លងតំណ ហើយធ្វើតាមជំហានខាងក្រោម។"));
+      guide.open=true;
+      try{launchClient(app.id,link)}catch{ /* Manual import remains available. */ }
+    };
+    task.append(open);
+  }
+
   const controls=element("div",undefined,"row");controls.id="actions";
   const details=element("details"),raw=element("textarea");
+  details.id="privateConfig";
   raw.readOnly=true;raw.rows=4;raw.setAttribute("aria-label","VLESS");
   details.append(element("summary",t("Show private link","បង្ហាញតំណឯកជន")),raw);
-  details.ontoggle=()=>{raw.value=details.open?link:""};
-  controls.append(button(t("Copy link","ចម្លងតំណ"),async()=>{
-    try{await navigator.clipboard.writeText(link);notice(t("Copied. Import from clipboard in your VPN app.","បានចម្លង។ សូមនាំចូលពីក្តារតម្បៀតខ្ទាស់ក្នុងកម្មវិធី VPN។"))}
-    catch{details.open=true;raw.value=link;raw.focus();raw.select();notice(t("Select and copy the link below.","សូមចម្លងតំណខាងក្រោម។"))}
-  },"soft"),button(t("QR code","កូដ QR"),async()=>{
+  details.ontoggle=()=>{raw.value=details.open&&current()?link:""};
+  const copy=button(t("Copy link","ចម្លងតំណ"),async()=>{
+    if(!current())return;
+    try{
+      await navigator.clipboard.writeText(link);
+      if(!current())return;
+      hint(t("Copied. Open "+app.name+" to import it.","បានចម្លង។ បើក "+app.name+" ដើម្បីនាំចូលតំណ។"));
+      guide.open=true;
+    }catch{
+      if(!current())return;
+      details.open=true;raw.value=link;raw.focus();raw.select();
+      hint(t("Copy the selected link below.","សូមចម្លងតំណដែលបានជ្រើសខាងក្រោម។"));
+    }
+  },direct?"soft":"");
+  const qr=button(t("QR code","កូដ QR"),async()=>{
+    if(!current())return;
     const result=await api("/config-qr");
+    if(!current())return;
+    $("scan").textContent=t("Scan with "+app.name,"ស្កេនដោយប្រើ "+app.name);
     $("code").src=result.image;$("qr").showModal();
-  },"soft"));
-  const guide=element("details"),steps=element("ol");
-  for(const step of [
-    t("Install Happ and open it. Notifications are optional.","ដំឡើង និងបើក Happ។ អ្នកអាចជ្រើសរើសទទួល ឬមិនទទួលការជូនដំណឹង។"),
-    t("Tap Open in Happ above. If PN-CAM appears in the server list, skip to the last step.","ចុច បើកក្នុង Happ។ បើឃើញ PN-CAM ក្នុងបញ្ជីម៉ាស៊ីនមេ សូមទៅជំហានចុងក្រោយ។"),
-    t("Otherwise tap Copy link, open Happ and tap + → Import from clipboard. Choose Allow Paste if asked. You can also scan the QR code on a second screen.","បើមិនឃើញ សូមចុច ចម្លងតំណ។ បើក Happ ចុច + រួចជ្រើស Import from clipboard និង Allow Paste បើមានសំណើ។ អ្នកក៏អាចស្កេនកូដ QR ពីអេក្រង់ផ្សេងបានដែរ។"),
-    t("Select PN-CAM, tap the power button and allow the VPN configuration if prompted. Look for CONNECTED.","ជ្រើស PN-CAM ចុចប៊ូតុងភ្ជាប់ រួចចុច Allow បើមានសំណើបន្ថែមការកំណត់ VPN។ ពិនិត្យពាក្យ CONNECTED។")
-  ])steps.append(element("li",step));
-  guide.append(element("summary",t("How to connect","របៀបភ្ជាប់")),steps);
-  task.append(element("h2",t("Connect your device","ភ្ជាប់ឧបករណ៍របស់អ្នក")),element("p",t("Import your private link into a VLESS app. Keep it secret.","នាំចូលតំណឯកជនទៅក្នុងកម្មវិធី VLESS។ កុំចែករំលែកតំណនេះ។")),open,tip,controls,guide,details);
+  },"soft");
+  controls.append(copy,qr);
+  task.append(tip,controls,guide,details,element("small",t("Keep your link and QR code private.","សូមរក្សាតំណ និងកូដ QR ជាសម្ងាត់។")));
 }
 function planName(plan){
   return km?({"14d":"១៤ ថ្ងៃ","1m":"១ ខែ","3m":"៣ ខែ"}[plan.id]||plan.label):plan.label;

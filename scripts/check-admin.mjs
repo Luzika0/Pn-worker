@@ -21,7 +21,7 @@ try{
   let mediaRequests=0,appNavigation="";
   const cdp=await p.context().newCDPSession(p);
   await cdp.send("Page.enable");
-  cdp.on("Page.frameRequestedNavigation",e=>{if(e.url.startsWith("happ:"))appNavigation=e.url});
+  cdp.on("Page.frameRequestedNavigation",e=>{if(/^(?:happ|v2box|v2rayng):/.test(e.url))appNavigation=e.url});
   p.on("pageerror",e=>{errors.push(e.message);console.error(e.message)});
   p.on("dialog",d=>d.accept());
   const plans=[{id:"14d",label:"14 days",days:14,cents:89},{id:"1m",label:"1 month",days:30,cents:149},{id:"3m",label:"3 months",days:90,cents:399}];
@@ -241,7 +241,7 @@ try{
   await p.waitForSelector("#pairBot");await p.fill("#pairCode","1234567812345678");await p.click("#enableAlerts");
   await p.waitForSelector("#stopAlerts");await p.click("#stopAlerts");await p.waitForSelector("#pairBot");
   assert.ok(!paired.has("alerts")&&paired.has("admin/alerts"));
-  assert.equal(await p.locator("#openHapp").count(),0);
+  assert.equal(await p.locator("#openHapp,#vpnApp").count(),0);
   assert.equal(mediaRequests,0);
   await p.click("#lang");
   await p.getByText("ចាប់ផ្ដើមសាកល្បងឥតគិតថ្លៃ",{exact:true}).waitFor();
@@ -257,6 +257,8 @@ try{
   await p.click("#refresh");await p.locator("#resellerAccess").waitFor();
   assert.equal(await p.locator("#resellerAccess").getAttribute("href"),"/reseller");
   await p.getByText("Start free trial",{exact:true}).click();
+  await p.waitForSelector("#vpnApp");
+  await p.selectOption("#vpnApp","happ");
   await p.waitForSelector("#openHapp");
   assert.equal(await p.innerText("#status"),"Active");
   assert.equal(await p.innerText("#currentPlan"),"Free trial");
@@ -279,6 +281,59 @@ try{
   await p.getByText("QR code",{exact:true}).click();
   await p.waitForSelector("#qr[open]");
   await p.click("#close");
+  const options=await p.locator("#vpnApp option").allTextContents();
+  assert.deepEqual(options,["Happ","V2Box","V2Box Pro","Shadowrocket","v2rayNG","v2rayN","NetMod"]);
+  const stores={
+    v2box:["apps.apple.com","play.google.com"],v2boxpro:["apps.apple.com"],shadowrocket:["apps.apple.com"],
+    v2rayng:["github.com"],v2rayn:["github.com"],netmod:["play.google.com","sourceforge.net"]
+  };
+  for(const [id,hosts] of Object.entries(stores)){
+    appNavigation="";
+    await p.selectOption("#vpnApp",id);
+    assert.equal(appNavigation,"");
+    assert.ok(await p.locator("#happHelp").isHidden());
+    assert.equal(await p.locator("#privateConfig textarea").inputValue(),"");
+    assert.equal(await p.evaluate(()=>document.body.innerHTML.includes(window.testCopy)),false);
+    assert.deepEqual(await p.locator(".appMeta a").evaluateAll(links=>links.map(a=>new URL(a.href).hostname)),hosts);
+    for(const width of [280,375,810,1440]){
+      await p.setViewportSize({width,height:812});await fit(id+" "+width);
+      if(process.env.SCREEN_DIR&&width===375)await p.locator("#task").screenshot({path:process.env.SCREEN_DIR+"/"+id+".png"});
+    }
+    await p.setViewportSize({width:375,height:812});
+    if(id==="v2box"||id==="v2rayng"){
+      await p.click("#openClient");
+      await p.waitForSelector("#importTip");
+      const uri=new URL(appNavigation);
+      assert.equal(uri.protocol,id+":");assert.equal(uri.host,"install-config");
+      assert.equal(uri.hash,"");
+      const data=uri.searchParams.get("url");
+      assert.equal(id==="v2box"?data:Buffer.from(decodeURIComponent(data),"base64url").toString("utf8"),profile.vless);
+    }else{
+      assert.equal(await p.locator(".openClient").count(),0);
+      assert.ok(await p.locator("#appHelp[open]").isVisible());
+    }
+    await p.evaluate(()=>{window.testCopy=""});
+    await p.getByText("Copy link",{exact:true}).click();
+    assert.equal(await p.evaluate(()=>window.testCopy),profile.vless);
+    await p.getByText("QR code",{exact:true}).click();
+    await p.waitForSelector("#qr[open]");
+    assert.ok((await p.innerText("#scan")).includes(await p.locator("#vpnApp option:checked").textContent()));
+    await p.click("#close");
+    assert.equal(await p.evaluate(()=>localStorage.getItem("pn-vpn-app")),id);
+    assert.equal(await p.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes("vless://")),false);
+  }
+  await p.reload();await p.waitForSelector("#vpnApp");
+  assert.equal(await p.inputValue("#vpnApp"),"netmod");
+  await p.click("#lang");
+  assert.equal(await p.inputValue("#vpnApp"),"netmod");
+  assert.match(await p.innerText("#appHelp"),/នាំចូល/);
+  await p.click("#lang");
+  await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async()=>{throw Error("test denied")}}}));
+  await p.getByText("Copy link",{exact:true}).click();
+  await p.waitForSelector("#privateConfig[open]");
+  assert.equal(await p.inputValue("#privateConfig textarea"),profile.vless);
+  await p.selectOption("#vpnApp","happ");
+  assert.equal(await p.inputValue("#privateConfig textarea"),"");
   await p.click("#watchHapp");
   await p.waitForSelector("#happPlayer[open]");
   await p.waitForFunction(()=>document.querySelector("#happVideo").readyState>=2||!document.querySelector("#videoError").hidden);
@@ -321,6 +376,16 @@ try{
   for(const width of [280,320,375,768,1024]){
     await p.setViewportSize({width,height:844});await fit("invitation "+width);
   }
+  for(const [agent,id] of [["iPhone","happ"],["Android","v2rayng"],["Windows NT 10.0","v2rayn"]]){
+    await cdp.send("Network.setUserAgentOverride",{userAgent:"Mozilla/5.0 ("+agent+")"});
+    await p.evaluate(()=>localStorage.removeItem("pn-vpn-app"));
+    await p.reload();await p.waitForSelector("#vpnApp");
+    assert.equal(await p.inputValue("#vpnApp"),id);
+  }
+  const expired={status:"Expired",vless:null};
+  Object.assign(profile,expired);
+  await p.click("#refresh");await p.waitForSelector("#vpnApp",{state:"detached"});
+  assert.equal(await p.locator("#privateConfig,#actions,.openClient").count(),0);
   assert.deepEqual(errors,[]);
-  console.log("Passed 200-account navigation, search, trial publication, instant activation, manual grant, IP editing, KHPAY, Happ handoff and video, customer requests and responsive layout.");
+  console.log("Passed 200-account navigation, search, trial publication, instant activation, manual grant, IP editing, KHPAY, seven VPN apps, import handoffs and video, customer requests and responsive layout.");
 }finally{await browser.close()}

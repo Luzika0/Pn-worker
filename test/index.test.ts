@@ -98,5 +98,11 @@ it("provides a same-origin, on-demand Happ guide and a private in-app handoff",a
   expect(body).not.toMatch(/<video[^>]*\ssrc=/);
   expect(body).toContain("/tutorial/pn-cam-happ-v1.mp4");
   expect(body).toContain('location.assign("happ://add/"+link)');
-  expect(body).toContain('open,tip,controls,guide,details');
+  expect(body).toContain('tip,controls,guide,details');
+  expect(body).toContain('v2box://install-config?url=');
+  expect(body).toContain('v2rayng://install-config?url=');
+  for(const name of ["Happ","V2Box","V2Box Pro","Shadowrocket","v2rayN","v2rayNG","NetMod"]){
+    expect(body).toContain('"name":"'+name+'"');
+  }
+  expect(body).not.toMatch(/href="(?:happ|v2box|v2rayng|vless):/);
 });
