@@ -77,6 +77,9 @@ try{
     if(path==="ip-request")profile.request={kind:"ips",declined:false};
     const json={
       "admin/me":{ok:true},"admin/accounts":{accounts},"admin/members":{members,plans,managed:true,resellerRequests:2},"admin/live":{live},
+      "admin/traffic":{available:true,start:1796083200,end:1798761600,budget:500e9,warning:80,spike:2e9,
+        container:410e9,worker:1e12,current:2.7e9,alerts:[{kind:"spike"}],
+        routes:["Worker TCP","Worker DNS","TCP fallback","UDP · other","UDP · 443","UDP · DNS port","XUDP · other","XUDP · 443"].map(label=>({label,uploaded:1234567,downloaded:55555555}))},
       "admin/settings":{address:"104.18.36.89",host:"pn-cam.invalid",hosts:["pn-cam.invalid"]},
       "admin/khpay":{usage:{},payway_link_set:true,aba_available:true,webhookConfigured:true,migrated:true,live:true,callback:base},
       "config-qr":{image:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"},me:profile,trial:profile,"ip-request":profile
@@ -146,7 +149,15 @@ try{
   await p.check("#trialPublished");await p.click("#saveTrial");
   await p.getByText(/Trial published/).waitFor();
   assert.equal(calls.at(-1)[1].revision,1);
-  await p.click('[aria-controls="settingsView"]');await fit("settings");
+  await p.locator("#trafficAlert").click();await fit("settings");
+  assert.match(await p.textContent("#trafficTotals"),/410 GB/);
+  assert.match(await p.textContent("#trafficAlert"),/82%.*High hourly/);
+  await p.click("#traffic summary");
+  assert.equal(await p.locator("#trafficRoutes .trafficRow").count(),8);
+  for(const width of [320,390,768,1280]){
+    await p.setViewportSize({width,height:850});await fit("traffic "+width);
+    if(process.env.SCREEN_DIR)await p.locator("#traffic").screenshot({path:process.env.SCREEN_DIR+"/traffic-"+width+".png"});
+  }
   await p.click("#checkKhpay");await p.getByText(/Live checkout enabled/).waitFor();
   await p.setViewportSize({width:375,height:812});
   guest=true;

@@ -1,3 +1,4 @@
+import {checkTraffic, trafficReport, type TrafficOptions} from "../network/traffic";
 import {sellerProfile, pendingApplications, applyForReseller, directory, resellerRoute} from "./resellers";
 import {resellerPage} from "./reseller-page";
 import {sweepLeases} from "../network/database";
@@ -16,7 +17,7 @@ import { customerPage } from "./ui";
 import { hybridGatewayReady } from "../vless/hybrid";
 import { PAID_IP_LIMIT, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
-export interface PortalEnv extends ProvisionEnv, CheckoutEnv {
+export interface PortalEnv extends ProvisionEnv, CheckoutEnv, TrafficOptions {
   GATEWAY_MODE?:string;
   VPN_CUSTOM_DOMAINS?:string;
   PORTAL_DB?:D1Database;
@@ -95,6 +96,7 @@ export async function reconcilePortal(env:PortalEnv):Promise<void>{
   if(liveReady(env))await sweepLeases(db);
   else await reconcileManaged(db,env,t);
   await reconcilePayments(db,env);
+  if(liveReady(env))await checkTraffic(db,env,t).catch(()=>console.warn("[VPN Egress] monitor_unavailable"));
 }
 async function profile(db:D1Database,env:PortalEnv,s:Session){
   const member=await db.prepare("SELECT * FROM portal_members WHERE telegram_sub=?").bind(s.subject).first<Member>();
@@ -313,6 +315,7 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     if(adminPath){
       requireRole(s,"admin");
+      if(path==="/api/portal/admin/traffic"&&method==="GET")return json(await trafficReport(db,env));
       if(path==="/api/portal/admin/trial-offer"){
         if(method==="GET")return json(await getOffer(db));
         if(method==="PUT")return json(await saveOffer(db,await readBody(request)));

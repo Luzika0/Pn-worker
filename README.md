@@ -43,7 +43,7 @@ The checks exercise English and Khmer layouts, portrait and landscape rotation, 
 
 For the managed gateway use VLESS v0 over TLS WebSocket at `/ws`, with ordinary TCP, native VLESS UDP or single-session XUDP. Keep general Mux disabled. [Xray](https://github.com/XTLS/Xray-core/blob/main/proxy/vless/outbound/outbound.go) can use XUDP automatically on call ports even when a DNS request on port 53 uses native UDP. Standard domain, IPv4 and IPv6 destinations are supported. Public IPv6 still requires upstream IPv6 connectivity. The Worker checks both transports before reserving a slot, resolves names to validated addresses and uses AAAA only if A is empty. Private, local, reserved, ambiguous and port 25 destinations remain blocked.
 
-- `[VPN Policy]` identifies a refused destination, invalid account, expired subscription or exhausted limit. A session can use many WebSockets. The internal safety limit is 64 streams. The dashboard counts distinct active public IPs, one for a trial and three by default for a paid plan. On a full slot or IP limit the gateway retries twice, after 160–239 ms and another 400–479 ms. The same D1 checks run each time. Manual limits still come from the account. After a lost network connection, the last unreleased reservation expires within 30 seconds of issue or renewal.
+- `[VPN Policy]` identifies a refused destination, invalid account, expired subscription or exhausted limit. A session can use many WebSockets. Managed VPN admission no longer caps streams per account. The dashboard counts distinct active public IPs, one for a trial and three by default for a paid plan. When all public IP slots are occupied the gateway retries twice, after 160–239 ms and another 400–479 ms. The same D1 checks run each time. Manual accounts and reseller customers use their configured IP limits. After a lost network connection, the last unreleased reservation expires within 30 seconds of issue or renewal.
 - `[VPN Client]` identifies a partial, malformed or unsupported request. Empty disconnects are ignored. A mux warning means the client sent an unsupported frame. Only single-session XUDP (session zero, UDP New then Keep) is accepted inside command 3. The Worker validates changed destinations and pins up to 16 public host and port pairs per session. TCP Mux and additional session IDs are rejected.
 - `[VPN Gateway]` reports transport, DNS, backpressure, database and other operational failures. Early Container closure and WebSocket errors are distinct from a normal close. The gateway never prints the incoming header or the original exception text. Socket errors identify the route, the client or container side and a close code when available. A client network drop and a container failure need different investigation.
 
@@ -71,7 +71,41 @@ npx wrangler d1 execute pn-worker-portal --remote --command="SELECT 1 AS ok FROM
 - `scripts/check-gateway.mjs` reports sequential intervals for opening the WebSocket, receiving the VLESS header, and receiving a valid HTTP or DNS response. The last interval can be zero when the header and reply arrive together. Compare the first run with another on the same network.
 - Run `npx wrangler tail pn-worker --format pretty` while opening the affected app. Successful gateway setups taking at least one second log `[VPN Timing] slow_setup` with admission (including slot retries), DNS and connection times. For container routes the connection time measures the private handoff. The remote server may respond later. `[PnRelay] starting` records a start attempt and `runtime_config_changed` precedes a planned restart.
 
-Each Worker isolate may reuse up to 512 validated public IPv4 DNS answers for at most 30 seconds, respecting shorter TTLs. When two validated IPs exist, the second TCP attempt starts after 250 ms or immediately after an earlier failure. Only the winning socket receives data. The gateway never caches account or quota decisions.
+Each Worker isolate may reuse up to 512 validated public IPv4 DNS answers for at most 30 seconds, respecting shorter TTLs. When two validated IPs exist, the second TCP attempt starts after 250 ms or immediately after an earlier failure. If both fail and a Worker egress restriction was reported, a third validated address gets up to 750 ms before TCP fallback. Only the winning socket receives data. The gateway never caches account or quota decisions.
+
+### Container traffic and alerts
+
+For an existing portal, apply the additive migration once before deploying. It can be applied again safely. New installations include this migration in `schema.sql`. Keep the deployment's existing D1 ID, secrets and `GATEWAY_MODE=managed`.
+
+```bash
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-egress.sql
+npx cf deploy --secrets-file .dev.vars.deploy
+```
+
+Open **Admin → Settings → Network usage** and expand **Traffic by route**. Refresh after traffic settles. The new counters start at deployment and have no historical backfill. The estimate sums upload and download bytes on container routes. Worker TCP and Worker DNS are separate. The same D1 settlement that refunds quota increments the hourly counter once, including on lease renewal. Only totals per route are kept for about 70 days. Missing monitoring tables on a staged rollout leave admission and normal settlement available.
+
+Cloudflare measures billable egress separately. Compare the estimates with the Containers billing panel. They exclude connection and transport overhead and lost settlements, may include attempted writes, and classify XUDP by the first destination port. A lease switching from DoH to UDP counts toward the relay. The 443 category includes non-web applications. A budget alert never blocks a customer.
+
+Defaults below apply when these optional Worker text variables are absent. To override, add the relevant entries under `worker.env` in `cloudflare.config.ts`, for example `EGRESS_BILLING_DAY: bindings.text("15"),`. Set the day to match the account's actual billing cycle.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `EGRESS_MONITOR_ENABLED` | `true` | Set to `false` to disable reporting and hourly counter updates. Customer quotas still apply. |
+| `EGRESS_MONTHLY_BUDGET_GB` | `500` | Estimated monthly container budget, decimal GB. |
+| `EGRESS_BILLING_DAY` | `1` | Start day in UTC, 1–31, clamped to month end. |
+| `EGRESS_WARNING_PERCENT` | `80` | Monthly warning percentage, with an additional alert at 100%. |
+| `EGRESS_HOURLY_ALERT_GB` | `2` | Flag unusually high total container usage in a UTC clock hour. |
+| `WORKER_DNS_ENABLED` | `true` | Set to `false` to restore UDP relay for all client DNS. |
+| `QUIC_POLICY` | `allow` | Optional `prefer-tcp` for tested hostnames only. |
+| `QUIC_TCP_HOSTS` | empty | Comma-separated exact hostnames with known TCP support. No wildcards. |
+
+The existing five-minute job writes a deduplicated `[VPN Egress]` warning for each threshold. The admin page checks monthly usage and the current and previous hour when loaded or refreshed. Alerts appear in the dashboard and Worker logs only.
+
+Native UDP port 53 queries to the standard Cloudflare and Google public resolver IPs use their corresponding HTTPS endpoints. A failed or unsupported query switches that session back to the original resolver over UDP. Custom resolvers, other ports and XUDP keep their existing relay. The DNS probe in `scripts/check-gateway.mjs` can therefore pass without starting the container. Use both call probes below to verify the actual relay.
+
+For a controlled TCP preference test, set `QUIC_POLICY` to `prefer-tcp` and add a tested web hostname to `QUIC_TCP_HOSTS`. For that exact name only, a complete QUIC v1/v2 Initial in the initial native UDP/443 payload is refused so a compatible HTTP client can retry using TCP. This cannot convert an existing UDP stream or guarantee an app retries. IP literals, incomplete initial packets and XUDP continue over UDP. Keep call services off this list. Compare total relay usage and app startup times before expanding. Revert to `allow` if an app stalls.
+
+Legacy `connection_limit` database fields are retained for compatibility and ignored by managed admission. Public IP limits count distinct live IPs. Multiple devices behind one NAT can share a slot. Expiry, data quotas, administrative blocks, relay-wide capacity and queue protections remain active.
 
 ### Checking calls
 
@@ -91,7 +125,7 @@ The first check uses native UDP. The second uses the Xray single-session XUDP fo
 
 - `listener_timeout` means cold readiness failed. Check the container startup logs and effective runtime settings. `warm_upgrade_failed` means a previously ready listener failed its bounded upgrade retries. Inspect relay load and private TCP peer limits.
 - `receive_limit` indicates the 1 MiB byte queue filled. Small WebSocket messages are packed together under load, preserving length-prefixed UDP. `write_backpressure` means the send buffer stayed congested for two seconds. The two directions can write independently.
-- `connection_limit` counts streams, including background apps, while `ip_mismatch` counts live public IPs. Disconnect old sessions and check active IPs in the admin dashboard. Private or reserved destinations remain blocked.
+- `ip_mismatch` means the account is already using its allowed public IPs. Opening more streams on an admitted public IP does not consume additional IP slots. Disconnect old sessions and check active IPs in the admin dashboard. Private or reserved destinations remain blocked.
 - The relay uses one UDP destination per native VLESS stream. This setup cannot guarantee peer-to-peer connectivity or eliminate delays caused by loss on the underlying WebSocket connection.
 
 For offline checks, run `node --test scripts/check-call-local.mjs` and `npm test -- test/call-transport.spec.ts test/udp-call.spec.ts test/xudp.spec.ts`. The latter uses local D1 and an in-memory echo peer.
@@ -108,10 +142,10 @@ Set these as plain-text Worker variables in the Cloudflare dashboard under **Wor
 | `RELAY_IDLE_TIMEOUT_SECONDS` | `900` | `60` to `21600` seconds, whole numbers |
 | `RELAY_MAX_CONNECTIONS` | `512` | `1` to `10000`, whole numbers |
 | `RELAY_MAX_TLS_HANDSHAKES` | `32` | `1` to the connection limit |
-| `RELAY_MAX_CONNECTIONS_PER_IP` | `auto` | `auto` uses the global relay limit. A number from `1` to that limit sets a separate cap. |
+| `RELAY_MAX_CONNECTIONS_PER_IP` | `auto` | Legacy compatibility only. The managed relay always uses its global capacity for its private peer. |
 | `RELAY_SHUTDOWN_TIMEOUT_SECONDS` | `25` | `1` to `300` seconds, whole numbers |
 
-The Rust listener counts incoming TCP peers. Many users can share a private peer, so the old value of 48 could restrict the whole relay. Use `auto` unless you intentionally need a lower private peer limit. The Worker still enforces D1 limits on customer public IPs.
+The Rust listener counts incoming TCP peers. Many users can share a private peer, so the old value of 48 could restrict the whole relay. Numeric private-peer caps are ignored. Leave this at `auto`. The Worker still enforces D1 limits on customer public IPs.
 
 A setting outside its allowed range falls back to the default. Resource maxima are also subject to your Cloudflare account limits. After you change variables and deploy the Worker, the relay adopts the new values on its next relay request. A change in effective runtime configuration, including switching from 48 to `auto`, restarts the relay and interrupts existing container sessions. Deploy during a quiet period.
 

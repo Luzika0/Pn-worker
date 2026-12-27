@@ -29,6 +29,7 @@ function notice(message){
 }
 function signOut(){
   savedOffer=null;$("trialEditor").reset();$("trialFields").disabled=true;
+  trafficVersion++;$("trafficBody").hidden=$("trafficAlert").hidden=true;
   active=false;loadVersion++;liveVersion++;accounts=[];members=[];ips.clear();
   $("drawer").close();$("config").close();
   for(const id of ["accounts","members","requests","detail"])$(id).replaceChildren();
@@ -143,6 +144,7 @@ function showView(id,filter=""){
   $("title").textContent=titles[id];$("directory").hidden=["settings","create","trials"].includes(id);
   $("filter").querySelector('[value="eligible"]').hidden=id==="accounts";
   $("sort").options[0].text=id==="requests"?"Oldest first":"Newest first";
+  if(id==="settings")void loadTraffic();
   if(id==="trials"&&!savedOffer)loadTrial().catch(error);
   render();window.scrollTo(0,0);
 }
@@ -174,6 +176,52 @@ function group(list){
   ips=new Map(Array.from(groups,([key,values])=>[key,[...values]]));
   renderIps();
 }
+let trafficVersion=0;
+function trafficSize(n){
+  if(n===0)return "0 B";
+  if(n<1000)return n+" B";
+  if(n<1e6)return Number((n/1e3).toFixed(1))+" KB";
+  if(n<1e9)return Number((n/1e6).toFixed(2))+" MB";
+  return gb(n)
+}
+async function loadTraffic(){
+  const version=++trafficVersion;
+  const report=await api("admin/traffic").catch(()=>null);
+  if(!active||version!==trafficVersion)return;
+  $("trafficBody").hidden=$("trafficAlert").hidden=true;
+  if(!report?.available){
+    $("trafficPeriod").textContent=report?.reason==="migration"?"Apply upgrade-egress.sql to start tracking usage.":
+      report?.reason==="disabled"?"Traffic monitoring is off.":"Traffic data unavailable. Try Refresh.";
+    return
+  }
+  const {container,worker,current,budget,warning,spike,routes,alerts}=report;
+  const stamp=t=>new Date(t*1000).toISOString().slice(0,10);
+  $("trafficPeriod").textContent="Cycle started "+stamp(report.start)+" UTC · Resets "+stamp(report.end);
+  const totals=$("trafficTotals");totals.replaceChildren();
+  for(const [label,value] of [["Container",container],["Worker",worker],["Remaining",Math.max(0,budget-container)],["This hour · relay",current]]){
+    const cell=el("div",label);cell.append(el("strong",trafficSize(value)));totals.append(cell)
+  }
+  const percent=container/budget*100;
+  $("trafficBar").max=budget;$("trafficBar").value=Math.min(container,budget);
+  $("trafficBar").classList.toggle("warn",percent>=warning);
+  $("budgetNote").textContent=Number(percent.toFixed(1))+"% of "+trafficSize(budget)+" estimated container budget · Alerts at "+warning+"% and "+trafficSize(spike)+"/hour.";
+  const warnings=[];
+  if(percent>=warning)warnings.push("Container usage at "+Math.floor(percent)+"% of budget");
+  if(alerts.some(a=>a.kind==="spike"))warnings.push("High hourly traffic");
+  if(warnings.length){
+    $("trafficAlert").textContent=warnings.join(" · ")+" — View usage";
+    $("trafficAlert").hidden=false
+  }
+  const list=$("trafficRoutes");list.replaceChildren();
+  for(const item of routes){
+    const row=el("div",null,"trafficRow");
+    row.append(el("span",item.label),el("span",trafficSize(item.uploaded)),el("span",trafficSize(item.downloaded)));
+    list.append(row)
+  }
+  $("trafficBody").hidden=false
+}
+$("trafficAlert").onclick=()=>{showView("settings");$("traffic").scrollIntoView({block:"start"})};
+$("reloadTraffic").onclick=action(loadTraffic);
 async function load(){
   const version=++loadVersion;liveVersion++;loading=true;
   try{
@@ -396,7 +444,7 @@ async function boot(){
   $("vpnAddress").value=cfg.address;$("vpnSniHost").replaceChildren();
   for(const host of cfg.hosts)$("vpnSniHost").add(new Option(host,host));
   $("vpnSniHost").value=cfg.host;
-  showView("accounts");await load();
+  showView("accounts");await Promise.all([load(),loadTraffic()]);
 }
 $("adminForm").onsubmit=action(async()=>{
  await api("login/admin","POST",{username:$("username").value,password:$("password").value});
@@ -430,7 +478,7 @@ $("createForm").onsubmit=action(async()=>{
  await api("admin/accounts","POST",data);
  $("createForm").reset();$("generateUuid").click();$("search").value="";await load();showView("accounts");notice("Account created.");
 });
-$("refresh").onclick=action(load);
+$("refresh").onclick=action(()=>Promise.all([load(),loadTraffic()]));
 document.addEventListener("visibilitychange",()=>{if(active&&!document.hidden)load().catch(error)});
 setInterval(refreshLive,5000);
 setInterval(()=>{if(active&&!loading&&!document.hidden&&!$("directory").hidden)load().catch(error)},30000);

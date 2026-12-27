@@ -62,6 +62,7 @@ ${adminStyles}
 <div class="actions"><button id="refresh" aria-label="Refresh dashboard">${icon("refresh")}</button>
 <button id="new" aria-label="New account" aria-controls="createView" class="primary">${icon("plus")}<span>New account</span></button></div></header>
 <p id="gatewayWarning" hidden>Managed VPN access is off. Enable the gateway before granting trials.</p>
+<button id="trafficAlert" hidden></button>
 <section id="directory">
 <a id="reviewSellers" href="/admin/resellers?view=requests" hidden>${icon("shop")}<strong id="sellerSummary"></strong><span>Review ${icon("right")}</span></a>
 <div id="stats">
@@ -130,6 +131,18 @@ ${list("requests",["Telegram member","Request","Public IPs","Requested","Status"
 </div>
 </section>
 <section id="settingsView" hidden>
+<section id="traffic" class="card formCard" aria-labelledby="trafficTitle">
+<div class="actions"><h2 id="trafficTitle">Network usage</h2><button id="reloadTraffic">Refresh</button></div>
+<p id="trafficPeriod" role="status">Loading usage…</p>
+<div id="trafficBody" hidden>
+<div id="trafficTotals"></div>
+<progress id="trafficBar" aria-label="Estimated container budget used"></progress>
+<p id="budgetNote"></p>
+<details><summary>Traffic by route</summary>
+<div class="trafficRow"><strong>Route</strong><strong>Upload</strong><strong>Download</strong></div>
+<div id="trafficRoutes"></div></details>
+<small>Estimates count both directions of settled VPN traffic. XUDP uses the first destination port. Check Cloudflare billing for actual egress.</small>
+</div></section>
 <form class="card formCard" id="vpnSettings"><h2>VPN settings</h2>
 <p>These settings apply to new links and QR codes.</p>
 <label>Server address<input id="vpnAddress" required></label>

@@ -28,6 +28,24 @@ label{font-weight:750;gap:6px;font-size:13px}
 input,textarea{font-weight:550}
 .formCard{align-content:start;padding:clamp(16px,3vw,26px)}
 #createView{max-width:700px}
+#traffic{grid-column:1/-1;overflow-wrap:anywhere}
+#traffic .actions{justify-content:space-between;flex-wrap:wrap}
+#trafficBody{display:grid;gap:14px;min-width:0}
+#trafficTotals{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr));gap:10px}
+#trafficTotals div{padding:12px;border-radius:12px;background:#edf8f6}
+#trafficTotals div:first-child{background:#113d45;color:white}
+#trafficTotals strong{display:block;font-size:clamp(17px,2.1vw,24px)}
+#trafficBar{width:100%;height:10px;accent-color:var(--teal);border-radius:8px}
+#trafficBar.warn{accent-color:var(--orange)}
+#trafficBar::-webkit-progress-bar{background:#dfeeee;border-radius:8px}
+#trafficBar::-webkit-progress-value{background:var(--teal);border-radius:8px}
+#trafficBar.warn::-webkit-progress-value{background:var(--orange)}
+#traffic details{min-width:0}
+#traffic summary{color:var(--teal);font-weight:800;cursor:pointer}
+.trafficRow{display:grid;grid-template-columns:1.4fr 1fr 1fr;text-align:right;gap:6px;border-bottom:1px solid var(--line);padding:9px 0}
+.trafficRow :first-child{text-align:left}
+#trafficAlert{width:100%;white-space:normal;overflow-wrap:anywhere;justify-content:flex-start;margin-bottom:14px;background:#fff2db;border:1px solid #ffce8e;color:#844400;text-align:left}
+@media(max-width:520px){#trafficTotals{grid-template-columns:repeat(2,minmax(0,1fr))}.trafficRow{font-size:12px}#trafficTotals div{padding:8px;font-size:12px}}
 #settingsView{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:18px}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:12px}
 #panel{display:grid;grid-template-columns:216px minmax(0,1fr);min-height:100svh}

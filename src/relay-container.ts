@@ -23,12 +23,12 @@ function numberSetting(raw: string | undefined, fallback: number, min: number, m
 }
 
 // The private Rust listener sees the Cloudflare TCP peer, not the device.
-// Ledger still enforces the active public IP and stream limits per UUID.
+// Ledger still enforces the active public IP limit per UUID.
 export function relayLimits(maxConnections:number, env:RelayRuntimeEnv) {
-  const perIp=env.RELAY_MAX_CONNECTIONS_PER_IP?.trim();
+  // Older deployments may still supply a numeric private-peer limit. Ignore it.
   return {
     maxHandshakes:numberSetting(env.RELAY_MAX_TLS_HANDSHAKES,Math.min(32,maxConnections),1,maxConnections,true),
-    maxPerIp:perIp==="auto" ? maxConnections : numberSetting(perIp,maxConnections,1,maxConnections,true),
+    maxPerIp:maxConnections,
   };
 }
 

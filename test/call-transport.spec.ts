@@ -149,8 +149,8 @@ it("cancels a waiting request without cancelling another customer's upgrade", as
   await expect(second).rejects.toMatchObject({name:"AbortError"});
   expect(attempt).toHaveBeenCalledTimes(1);
 });
-it("avoids an accidental shared 48-peer bottleneck but respects custom limits",()=>{
+it("avoids an accidental shared 48-peer bottleneck even with legacy settings",()=>{
   expect(relayLimits(512,{RELAY_MAX_CONNECTIONS_PER_IP:"auto"}).maxPerIp).toBe(512);
   expect(relayLimits(16,{})).toEqual({maxPerIp:16,maxHandshakes:16});
-  expect(relayLimits(512,{RELAY_MAX_CONNECTIONS_PER_IP:"48"}).maxPerIp).toBe(48);
+  expect(relayLimits(512,{RELAY_MAX_CONNECTIONS_PER_IP:"48"}).maxPerIp).toBe(512);
 });

@@ -53,10 +53,11 @@ export async function accountRoute(db:D1Database,path:string,method:string,hosts
     const b=await body();
     const id=typeof b.uuid==="string"?b.uuid.toLowerCase():crypto.randomUUID();
     if(!UUID.test(id)||id==="00000000-0000-0000-0000-000000000000")throw new HttpError(400,"Invalid UUID");
+    // Legacy schemas require a positive connection_limit. Admission ignores it.
     const row=await db.prepare(`INSERT OR IGNORE INTO vpn_manual(uuid,name,created_at,connection_limit,ip_limit,validity_days,quota_bytes)
       SELECT ?,?,unixepoch(),?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM portal_managed WHERE uuid=?)
       AND NOT EXISTS(SELECT 1 FROM portal_members WHERE vpn_uuid=?) RETURNING uuid`)
-      .bind(id,name(b.name),num(b.deviceLimit??64,1,65535),num(b.clientIpLimit??3,0,65535),num(b.validityDays??0,0,36500),quota(b.bandwidthLimitGb??0),id,id).first();
+      .bind(id,name(b.name),65535,num(b.clientIpLimit??3,0,65535),num(b.validityDays??0,0,36500),quota(b.bandwidthLimitGb??0),id,id).first();
     if(!row)throw new HttpError(409,"UUID already used. Generate a new UUID.");
     return result(row,201);
   }
@@ -118,7 +119,6 @@ export async function accountRoute(db:D1Database,path:string,method:string,hosts
     const set:string[]=[],values:(string|number)[]=[];
     function put(k:string,v:string|number){set.push(k+"=?");values.push(v)}
     if(b.name!==undefined)put("name",name(b.name));
-    if(b.deviceLimit!==undefined)put("connection_limit",num(b.deviceLimit,1,65535));
     if(b.clientIpLimit!==undefined)put("ip_limit",num(b.clientIpLimit,0,65535));
     if(b.bandwidthLimitGb!==undefined)put("quota_bytes",quota(b.bandwidthLimitGb));
     if(b.validityDays!==undefined){

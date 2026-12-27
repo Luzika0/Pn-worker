@@ -2,7 +2,9 @@ import { connect } from "cloudflare:sockets";
 import { classifyVless, type RouteDecision } from "../vless/hybrid";
 import { ipTarget, xudpChannel, xudpHeader, XUDP_HEADER_LIMIT } from "../vless/xudp";
 import { ProtocolError } from "../vless/protocol";
-import type { NetworkOptions } from "./tuning";
+import { preferTcp, type NetworkOptions } from "./tuning";
+import { dnsChannel, dohEndpoint } from "./worker-dns";
+import { routeFor, type Transport } from "./traffic";
 import { addresses, planDial, type DialPlan } from "./dns";
 export { addresses } from "./dns";
 import { databaseReason } from "./database";
@@ -13,7 +15,7 @@ import { PeerClosed, relayTcp, type ByteChannel } from "./relay";
 import type { PnRelay } from "../relay-container";
 
 const policy = new Set([
-    "blocked", "expired", "ip_mismatch", "quota_exhausted", "connection_limit", "state_changed", "unknown_account",
+    "blocked", "expired", "ip_mismatch", "quota_exhausted", "prefer_tcp", "state_changed", "unknown_account",
     "non_public_ipv4", "non_public_ipv6", "local_or_reserved_name", "invalid_name", "invalid_ipv6", "blocked_port",
     "Ambiguous destination", "Blocked DNS result", "lease exhausted", "lease expired",
 ]);
@@ -89,12 +91,14 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
     signal.throwIfAborted();
     if (!ips.length) throw Error("TCP connect failed");
     const result = Promise.withResolvers<ByteChannel>();
-    const attempts = [new AbortController(),new AbortController()];
+    const attempts = ips.slice(0,3).map(()=>new AbortController());
     let done = false, started = 0, failed = 0, restricted = false;
     let stagger: ReturnType<typeof setTimeout> | null = null;
+    let lastChance: ReturnType<typeof setTimeout> | null = null;
     function finish(winner?:number) {
         done = true;
         clearTimeout(stagger);
+        clearTimeout(lastChance);
         signal.removeEventListener("abort",cancel);
         attempts.forEach((attempt,i)=>{ if (i!==winner) attempt.abort(); });
     }
@@ -103,7 +107,7 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
         result.reject(signal.reason);
     }
     async function start() {
-        if (done || started>=Math.min(ips.length,2)) return;
+        if (done || started>=attempts.length) return;
         const index=started++;
         try {
             const began = Date.now();
@@ -118,6 +122,15 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
             failed++;
             if (started===1 && ips.length>1) {
                 clearTimeout(stagger);
+                void start();
+            } else if (failed===2 && restricted && attempts.length===3) {
+                // A third public DNS answer can avoid a full relay session.
+                // Only after both primary dials failed, before sending any bytes.
+                lastChance=setTimeout(()=>{
+                    if(done)return;
+                    finish();
+                    result.reject(Error("Worker egress restricted"));
+                },750);
                 void start();
             } else if (failed===started) {
                 finish();
@@ -183,6 +196,10 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         const setupStart = Date.now();
         const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID());
         const lease = await ledger.admit(signal);
+        function routeTraffic(kind:Transport){
+            transport=kind;
+            if(tuning.EGRESS_MONITOR_ENABLED!=="false")ledger.transport=kind;
+        }
         const admitted = Date.now();
         let resolved = admitted;
         let upstream: ByteChannel | undefined, started = false, direct = false;
@@ -202,23 +219,37 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
                 if (route === "container") {
                     stage = "udp-connect";
+                    const udp=()=>{
+                        routeTraffic(routeFor(v.port,xudp));
+                        return containerRelay(relay(v.uuid),ips[0],v.port,xudp?3:2,signal);
+                    };
+                    if (!xudp) {
+                        if(preferTcp(v.address,v.port,v.payload,tuning))throw Error("prefer_tcp");
+                        const endpoint=v.port===53&&tuning.WORKER_DNS_ENABLED!=="false"?dohEndpoint(v.address):undefined;
+                        // Known short non-DNS packets go straight to UDP.
+                        if(endpoint&&(v.payload.length<2||v.payload[0]*256+v.payload[1]>=17)){
+                            routeTraffic("doh");
+                            return dnsChannel(endpoint,udp,signal);
+                        }
+                    }
                     if (xudp) {
                         source=xudpChannel(client,v,ips[0],async(host,port)=>(await resolve(host,port))[0]);
                     }
-                    return containerRelay(relay(v.uuid),ips[0],v.port,xudp?3:2,signal);
+                    return udp();
                 }
                 stage = "tcp-connect";
                 try {
                     const plan = planDial(v.address,v.port,ips,tuning);
                     const channel = await connectTcp(plan?.ips ?? ips,v.port,signal,tcp,plan);
                     direct = true;
+                    routeTraffic("tcp");
                     return channel;
                 }
                 catch (error) {
                     signal.throwIfAborted();
                     if (!isWorkerEgressBlocked(error)) throw error;
                     stage = "tcp-fallback";
-                    transport = "tcp-fallback";
+                    routeTraffic("tcp-fallback");
                     console.info("[VPN Gateway] tcp-fallback","egress_restricted");
                     return containerRelay(relay(v.uuid),ips[0],v.port,1,signal);
                 }

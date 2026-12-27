@@ -113,7 +113,12 @@ it("applies the paid default to old plans and preserves a manual override throug
 });
 it("accepts new manual accounts without a connection field",async()=>{
   expect((await manage("accounts","POST",{name:"Manual",uuid,clientIpLimit:2})).status).toBe(201);
-  expect(await access()).toMatchObject({ip_limit:2,connection_limit:64});
+  expect(await access()).toMatchObject({ip_limit:2});
+  // Simulate an existing account after upgrading. The legacy field is inert.
+  await db.prepare("UPDATE vpn_manual SET connection_limit=48 WHERE uuid=?").bind(uuid).run();
+  for(let i=0;i<70;i++)await ledger(1).issue();
+  await ledger(2).issue();
+  await expect(ledger(3).issue()).rejects.toThrow("ip_mismatch");
   expect((await manage("accounts/"+uuid,"PATCH",{clientIpLimit:0})).status).toBe(200);
   expect(await access()).toMatchObject({ip_limit:0});
   const data=await (await manage("accounts","GET")).json<{accounts:unknown[]}>();

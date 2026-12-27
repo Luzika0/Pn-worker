@@ -37,8 +37,8 @@ await assert.rejects(new Ledger(db,"missing","1.1.1.1","three").issue(),/unknown
 await b.release(paidLease,{uploadedBytes:0,downloadedBytes:0});
 sql.exec("UPDATE portal_managed SET plan_id='trial',quota_epoch=3,revision=4,expires_at=unixepoch()+1000");
 const active=[];
-for(let i=0;i<64;i++) active.push(await b.issue());
-await assert.rejects(b.issue(),/connection_limit/);
+for(let i=0;i<130;i++) active.push(await b.issue());
+await assert.rejects(a.issue(),/ip_mismatch/);
 await b.release(active[0],usage);
 const replacement=await b.issue();
 for(const item of active.slice(1)) await b.release(item,{uploadedBytes:0,downloadedBytes:0});
@@ -64,7 +64,8 @@ const one=await clients[0].issue(),two=await clients[1].issue(),three=await clie
 assert.ok(sql.prepare("SELECT first_used FROM vpn_manual").get().first_used>0);
 await assert.rejects(clients[3].issue(),/ip_mismatch/);
 const another=await clients[0].issue();
-await assert.rejects(clients[0].issue(),/connection_limit/);
+const extra=await clients[0].issue();
+await clients[0].release(extra,{uploadedBytes:0,downloadedBytes:0});
 await clients[0].release(one,usage);
 await assert.rejects(clients[3].issue(),/ip_mismatch/);
 await clients[0].release(another,usage);
@@ -81,7 +82,7 @@ sql.exec("UPDATE vpn_manual SET validity_days=0,blocked=1");
 await assert.rejects(clients[0].issue(),/blocked/);
 sql.exec("UPDATE vpn_manual SET deleted_at=unixepoch()");
 await assert.rejects(clients[0].issue(),/unknown_account/);
-console.log("Manual account, IP limit, handoff, connection limit, revocation, quota, expiry and removal passed");
+console.log("Manual account, IP limit, handoff, same-IP concurrency, revocation, quota, expiry and removal passed");
 
 // A reconnect may overlap a closing WebSocket. The wait never waives policy.
 const signal = new AbortController().signal;
@@ -95,9 +96,9 @@ const newSession = await pending;
 await assert.rejects(a.admit(signal),/ip_mismatch/);
 assert.equal(sql.prepare("SELECT count(*) AS n FROM vpn_leases WHERE uuid='id' AND spent IS NULL AND deadline>unixepoch()").get().n,1);
 await b.release(newSession,idle);
-sql.exec("UPDATE vpn_manual SET deleted_at=NULL,blocked=0,validity_days=0,connection_limit=1");
+sql.exec("UPDATE vpn_manual SET deleted_at=NULL,blocked=0,validity_days=0,ip_limit=1,connection_limit=1");
 const busy=await clients[0].issue();
-await assert.rejects(clients[1].admit(signal),/connection_limit/);
+await assert.rejects(clients[1].admit(signal),/ip_mismatch/);
 const waiting=clients[1].admit(signal);
 await new Promise(resolve=>setTimeout(resolve,20));
 await clients[0].release(busy,idle);
@@ -109,4 +110,33 @@ aborted.abort();
 await clients[1].release(accepted,idle);
 await cancelled;
 assert.equal(sql.prepare("SELECT count(*) AS n FROM vpn_leases WHERE spent IS NULL AND deadline>unixepoch()").get().n,0);
-console.log("Reconnect handoff, persistent IP and connection limits, and cancellation passed");
+console.log("Reconnect handoff, persistent IP limits, and cancellation passed");
+
+sql.exec(readFileSync("upgrade-egress.sql","utf8"));
+const metered=await a.issue();
+a.transport="tcp";
+const next=await a.renew(metered,usage);
+a.transport="udp-443";
+await a.release(next,usage);
+await a.release(next,usage);
+assert.deepEqual(sql.prepare("SELECT route,uploaded,downloaded FROM vpn_traffic_hourly ORDER BY route").all().map(r=>({...r})),[
+  {route:"tcp",uploaded:3,downloaded:7},{route:"udp-443",uploaded:3,downloaded:7}]);
+sql.exec("DROP VIEW vpn_settlement");
+const beforeMigration=await a.issue();
+await a.release(beforeMigration,usage);
+assert.equal(sql.prepare("SELECT spent FROM vpn_leases WHERE id=?").get(beforeMigration.id).spent,10);
+console.log("Idempotent traffic accounting, lease renewal and rolling migration passed");
+
+// Paid plans retain three distinct IP slots, irrespective of stream count.
+sql.exec("UPDATE portal_managed SET plan_id='1m',revision=9,quota_epoch=4");
+const users=[1,2,3,4].map(n=>new Ledger(db,"id","203.0.113."+n,"p"+n));
+const live=[];
+for(let i=0;i<130;i++)live.push(await users[0].issue());
+const l2=await users[1].issue(),l3=await users[2].issue();
+await assert.rejects(users[3].issue(),/ip_mismatch/);
+for(const l of live.slice(1))await users[0].release(l,idle);
+await assert.rejects(users[3].issue(),/ip_mismatch/);
+await users[0].release(live[0],idle);
+const l4=await users[3].issue();
+await users[1].release(l2,idle);await users[2].release(l3,idle);await users[3].release(l4,idle);
+console.log("130 simultaneous streams on a paid IP, three-IP limit and last-socket handoff passed");

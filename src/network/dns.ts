@@ -62,7 +62,7 @@ export async function addresses(host: string, port: number,
             if (ip && isAllowedDestination(ip,port)) ips.add(ip);
         }
         if (!ips.size) throw Error("Blocked DNS result");
-        const selected = [...ips].slice(0,2);
+        const selected = [...ips].slice(0,3);
         // An IPv6 fallback depends on the preceding empty A reply. Avoid
         // persisting that negative result beyond this request.
         const until = started + (type===1 ? lifetime(data.Answer!,r.headers) : 0);
@@ -82,13 +82,13 @@ export type DialPlan = { ips:string[]; delay:number; won(ip:string,ms:number):vo
 export function planDial(host:string,port:number,ips:string[],options:NetworkOptions):DialPlan|undefined {
     const prefer = options.FASTEST_IP_ENABLED === "true";
     const adaptive = options.ADAPTIVE_TCP_ENABLED === "true";
-    if ((!prefer && !adaptive) || ips.length !== 2) return;
+    if ((!prefer && !adaptive) || ips.length < 2) return;
     const name = host.toLowerCase();
     const answer = cache.get(name);
-    if (!answer || answer.until <= Date.now() || !answer.ips.every((ip,i)=>ip===ips[i])) return;
+    if (!answer || answer.until <= Date.now() || answer.ips.length!==ips.length || !answer.ips.every((ip,i)=>ip===ips[i])) return;
     const previous = answer.ports?.get(port);
     return {
-        ips: prefer && previous?.ip === ips[1] ? [ips[1],ips[0]] : ips,
+        ips: prefer && previous ? [previous.ip,...ips.filter(ip=>ip!==previous.ip)] : ips,
         delay: adaptive && previous ? Math.max(100,Math.min(250,2*previous.ms)) : 250,
         won(ip,ms) {
             if (answer.until <= Date.now() || cache.get(name)!==answer || !answer.ips.includes(ip)) return;

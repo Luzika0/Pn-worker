@@ -190,3 +190,11 @@ it("clears an outstanding application when admin directly enrolls the member",as
   expect((await application()).request_id).toBeNull();
   expect((await ok("/me")).resellerProgram.state).toBe("active");
 });
+
+it("restricts the aggregate network report to the admin",async()=>{
+  expect((await call("/admin/traffic",user)).status).toBe(401);
+  const report=await ok("/admin/traffic",admin);
+  expect(report.available).toBe(true);
+  expect(report.budget).toBe(500e9);
+  expect(report.routes[0]).toEqual({route:"tcp",label:"Worker TCP",uploaded:0,downloaded:0});
+});

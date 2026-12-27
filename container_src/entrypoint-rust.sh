@@ -8,7 +8,7 @@ fi
 : "${VLESS_UUIDS:?No enabled VLESS accounts exist yet}"
 : "${PNCAM_SERVER_MAX_CONNECTIONS:=512}"
 : "${PNCAM_SERVER_MAX_TLS_HANDSHAKES:=32}"
-: "${PNCAM_SERVER_MAX_CONNECTIONS_PER_IP:=48}"
+: "${PNCAM_SERVER_MAX_CONNECTIONS_PER_IP:=${PNCAM_SERVER_MAX_CONNECTIONS}}"
 : "${PNCAM_SERVER_SHUTDOWN_TIMEOUT_SECS:=25}"
 
 umask 077
@@ -27,3 +27,4 @@ echo "[entrypoint] validating Rust VPN configuration"
 echo "[entrypoint] starting Rust VLESS listener on 0.0.0.0:8080"
 # Run the VPN engine as PID 1 so SIGTERM/SIGINT are delivered directly.
 exec /usr/local/bin/trojan-rs --config-file /tmp/trojan-rs.toml
+
