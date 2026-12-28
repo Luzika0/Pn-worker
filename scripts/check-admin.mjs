@@ -313,7 +313,9 @@ try{
     }
     await p.setViewportSize({width:375,height:812});
     if(id==="v2box"||id==="v2rayng"){
-      await p.click("#openClient");
+      // Exercise keyboard activation after the viewport sweep. Happ already
+      // covers the pointer path, which can race Chrome resizing the page.
+      await p.locator("#openClient").press("Enter");
       await p.waitForSelector("#importTip");
       const uri=new URL(appNavigation);
       assert.equal(uri.protocol,id+":");assert.equal(uri.host,"install-config");
