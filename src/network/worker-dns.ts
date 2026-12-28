@@ -1,3 +1,5 @@
+import {canonicalIp,isAllowedDestination} from "../security/destination";
+type Observe=(host:string,ip:string,ttl:number)=>void;
 import type { ByteChannel } from "./relay";
 
 // Never substitute a different resolver or use user input as a URL.
@@ -31,7 +33,7 @@ function questionEnd(q:Uint8Array) {
     end+11+word(q,end+9)===q.length?end:0;
 }
 
-async function answer(endpoint:string,q:Uint8Array,signal:AbortSignal,lookup:typeof fetch){
+async function answer(endpoint:string,q:Uint8Array,signal:AbortSignal,lookup:typeof fetch,observe?:Observe){
   const end=questionEnd(q);
   if(!end)return;
   const type="application/dns-message";
@@ -47,6 +49,11 @@ async function answer(endpoint:string,q:Uint8Array,signal:AbortSignal,lookup:typ
   const a=new Uint8Array(await response.arrayBuffer());
   if(a.length<end||a.length>65507||!(a[2]&128)||word(a,0)!==word(q,0)||word(a,4)!==1||
      !q.subarray(12,end).every((b,i)=>b===a[12+i]))return;
+  if(observe&&!/no-store|private|no-cache/i.test(response.headers.get("cache-control")??"")){
+    const age=Number(response.headers.get("age")??0);
+    if(Number.isSafeInteger(age)&&age>=0)
+      for(const {host,ip,ttl} of directAnswers(a,end))if(ttl>age)observe(host,ip,ttl-age);
+  }
   const result=new Uint8Array(2+a.length);
   result.set([a.length>>8,a.length&255]);result.set(a,2);
   return result;
@@ -56,7 +63,7 @@ async function answer(endpoint:string,q:Uint8Array,signal:AbortSignal,lookup:typ
 // can be pending. Switch permanently to the original, pinned UDP target
 // on an unsupported packet or resolver failure, without replaying answers.
 export function dnsChannel(endpoint:string,open:()=>Promise<ByteChannel>,signal:AbortSignal,
-                           lookup:typeof fetch=(input,init)=>fetch(input,init)):ByteChannel{
+                           lookup:typeof fetch=(input,init)=>fetch(input,init),observe?:Observe):ByteChannel{
   let rest:Uint8Array=new Uint8Array(),peer:ByteChannel|undefined;
   let closed=false,header=true,skip=2;
   const stop=new AbortController();
@@ -99,7 +106,7 @@ export function dnsChannel(endpoint:string,open:()=>Promise<ByteChannel>,signal:
         if(n<=MAX_QUERY&&data.length<n+2){rest=data.slice();return;}
         let result:Uint8Array|undefined;
         if(n<=MAX_QUERY){
-          try{result=await answer(endpoint,data.subarray(2,n+2),active,lookup);}
+          try{result=await answer(endpoint,data.subarray(2,n+2),active,lookup,observe);}
           catch{active.throwIfAborted();}
         }
         active.throwIfAborted();
@@ -122,4 +129,36 @@ export function dnsChannel(endpoint:string,open:()=>Promise<ByteChannel>,signal:
       return peer?.close();
     }
   };
+}
+
+// Optional routing hints only. Do not follow aliases, additional records or
+// user-supplied answers. Restrict this to direct public A/AAAA answers for
+// the exact question verified by answer(). Routing never changes the IP.
+export function directAnswers(a:Uint8Array,end:number){
+  const output:{host:string;ip:string;ttl:number}[]=[];
+  if(end<17||a.length<end||(a[2]&2)||(a[3]&15)||word(a,6)>32)return output;
+  const type=word(a,end-4);
+  if(type!==1&&type!==28)return output;
+  const labels=[];
+  for(let i=12;i<end-5;){
+    const len=a[i++];
+    if(!len||len>63||i+len>end-5)return output;
+    const label=String.fromCharCode(...a.subarray(i,i+len));
+    if(!/^[a-z0-9-]+$/i.test(label))return output;
+    labels.push(label);i+=len;
+  }
+  const host=labels.join(".").toLowerCase();
+  const view=new DataView(a.buffer,a.byteOffset,a.length);
+  for(let j=0,i=end;j<word(a,6);j++){
+    if(i+12>a.length||word(a,i)!==0xc00c||word(a,i+2)!==type||word(a,i+4)!==1)return [];
+    const ttl=Math.min(30,view.getUint32(i+6)),length=word(a,i+10);
+    i+=12;
+    if(length!==(type===1?4:16)||i+length>a.length)return [];
+    const addr=type===1?a.subarray(i,i+4).join("."):
+      Array.from({length:8},(_,k)=>word(a,i+2*k).toString(16)).join(":");
+    const ip=canonicalIp(addr);
+    if(ttl&&ip&&isAllowedDestination(ip,443))output.push({host,ip,ttl});
+    i+=length;
+  }
+  return output;
 }

@@ -16,6 +16,7 @@ export interface RelayOptions {
   now?:()=>number;
   deadlineMs?:number;
   signal?:AbortSignal;
+  gameIdle?:boolean;
 }
 function isClosedSocket(error: unknown): boolean {
   return error instanceof TypeError && /socket has been closed/i.test(error.message);
@@ -30,7 +31,32 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
   const clock=options.now??(()=>Math.floor(Date.now()/1000)),timeout=options.deadlineMs??65000;
   let chain=Promise.resolve(),timer:ReturnType<typeof setTimeout>|undefined;
   const abort=async()=>{if(closed)return;closed=true;await Promise.allSettled([Promise.resolve().then(()=>client.close()),Promise.resolve().then(()=>upstream.close())]);};
-  const arm=()=>{if(timer)clearTimeout(timer);timer=setTimeout(()=>{void abort();},Math.max(0,Math.min(timeout,(lease.expiresAt-clock())*1000)));};
+  let lastActivity=clock(),refresh:ReturnType<typeof setTimeout>|undefined;
+  function arm(){
+    clearTimeout(timer??null);clearTimeout(refresh??null);
+    const left=lease.expiresAt-clock();
+    timer=setTimeout(()=>{void abort()},Math.max(0,Math.min(timeout,left*1000)));
+    // A quiet lobby may have no packet in the final five seconds. Request
+    // another normal lease, retaining the hard stop if D1 stalls or denies.
+    if(!options.gameIdle||left<=5)return;
+    const current=lease.id;
+    refresh=setTimeout(()=>{
+      void locked(async()=>{
+        if(closed||lease.id!==current||clock()-lastActivity>=120)return;
+        if(clock()>=lease.expiresAt)throw Error("lease expired");
+        await renew();
+      }).catch(()=>{ /* locked() already aborts the stream on denial */ });
+    },(left-5)*1000);
+  }
+  async function renew(){
+    const next=await service.renew(lease,{...usage});
+    if(!next.id||next.sessionId!==lease.sessionId||next.generation!==lease.generation+1)throw new Error("invalid renewal");
+    lease=next;usage={uploadedBytes:0,downloadedBytes:0};
+    // A disconnect during renewal still needs to settle the new reservation.
+    if(closed)return;
+    if(lease.expiresAt<=clock())throw new Error("lease expired");
+    arm();
+  }
   function locked(action:()=>Promise<void>):Promise<void>{const next=chain.then(action);chain=next.catch(()=>{void abort();});return next;}
   // Serialize accounting and renewals only. A slow device must not block
   // microphone traffic in the opposite direction. Each pump still waits for
@@ -39,16 +65,12 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
     if(closed)return;
     if(lease.expiresAt<=clock())throw new Error("lease expired");
     if(usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget||lease.expiresAt-clock()<=5){
-      const next=await service.renew(lease,{...usage});
-      if(!next.id||next.sessionId!==lease.sessionId||next.generation!==lease.generation+1)throw new Error("invalid renewal");
-      lease=next;usage={uploadedBytes:0,downloadedBytes:0};
-      // A disconnect during renewal still needs to settle the new reservation.
+      await renew();
       if(closed)return;
-      if(lease.expiresAt<=clock())throw new Error("lease expired");
-      arm();
     }
     if(closed||lease.expiresAt<=clock()||usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget)throw new Error("lease exhausted");
     // Reserve before write. If a socket fails mid-write, conservatively count the attempt.
+    if(options.gameIdle)lastActivity=clock();
     usage[side]+=chunk.byteLength;
   });
   const pump=async(source:ByteChannel,target:ByteChannel,side:keyof LeaseUsage)=>{
@@ -82,7 +104,7 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
     if(failure?.status==="rejected")throw failure.reason;
   }finally{
     options.signal?.removeEventListener("abort",disconnect);
-    if(timer)clearTimeout(timer);
+    clearTimeout(timer??null);clearTimeout(refresh??null);
     await abort();
     await chain;
     // Never retry a release automatically if its outcome is ambiguous.

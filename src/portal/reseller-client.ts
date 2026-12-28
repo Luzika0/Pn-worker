@@ -25,7 +25,8 @@ async function run(action){
 async function api(url,method="GET",body){
  const res=await fetch(url,{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store",redirect:"error"});
  if(res.status===401){location.replace(admin?"/admin":"/portal");throw Error("Please sign in.")}
- const x=await res.json();
+ if(res.headers.get("cf-mitigated")==="challenge")throw Error("Cloudflare challenged this request. Open PN-CAM in your browser and check your payment history before retrying.");
+ const x=await res.json().catch(()=>{throw Error("Unable to read the server response. Check recent orders before retrying.")});
  if(!res.ok){
    if(res.status===403){$("panel").hidden=$("directory").hidden=true;$("config").close();$("edit").close()}
    throw Error(x.error||"Unable to load dashboard.");
@@ -283,7 +284,8 @@ function overview(){
  $("nextBill").textContent=bill?label+" · "+usd(amount):data.purchased?"No payment due":"No active IPs";
  const hint=bill?(locked?"Restore your slots":grace?"Pay before "+localDay(due+172800):localDay(due))+" · "+ipCount(bill.quantity-bill.paid):"";
  const status=locked||bill?.paid?"Manual renewal":auto?"Auto-renew on":b?.max_cents!=null&&b.max_cents<rate?"Approve price change":"Auto-renew off";
- $("billHint").textContent=bill?hint+" · "+status:data.purchased?"No outstanding monthly bill.":admin?"The reseller can buy IPs to get started.":"Buy IPs before adding your first customer.";
+ const later=(b?.coverage||[]).filter(g=>g.ends_at>due).reduce((sum,g)=>sum+g.slots,0);
+ $("billHint").textContent=bill?hint+" · "+status+(later?" · "+slotCount(later)+" already funded beyond this date":""):data.purchased?"No outstanding monthly bill.":admin?"The reseller can buy IPs to get started.":"Buy IPs before adding your first customer.";
  $("billAction").textContent=!bill&&!admin?"Buy IPs":admin?"View billing":locked?"Restore IPs":open?"Renew IPs":"Review bill";
  $("billAction").onclick=()=>showTask(!bill&&!admin?"buy":"renew",true);
  const target=nextInvoice()||bill;
@@ -376,7 +378,42 @@ function quote(){
 }
 async function openQR(body){
  const r=await api(root+"/orders","POST",{...body,revision:data.price.revision});
- location.assign(r.payment_url)
+ if(!r.qrImage){location.assign(r.payment_url);return}
+ const dialog=$("checkout"),verify=$("verifyQR"),image=$("paymentQR");
+ const end=Date.now()+r.expires_in*1000;
+ $("qrStatus").textContent="Waiting for payment";
+ $("qrAmount").textContent=usd(r.amountCents);
+ $("hostedQR").disabled=false;
+ $("hostedQR").onclick=()=>location.assign(r.payment_url);
+ $("dismissQR").onclick=()=>dialog.close();
+ image.hidden=false;image.src=r.qrImage;
+ const tick=()=>{
+   const left=Math.max(0,Math.ceil((end-Date.now())/1000));
+   $("qrTime").textContent=left?"Expires in "+left+"s":"QR expired. Check payment before placing another order.";
+   if(!left){image.hidden=true;$("hostedQR").disabled=true;clearInterval(timer)}
+ };
+ const timer=setInterval(tick,1000);tick();
+ let checking=false;
+ verify.disabled=false;
+ verify.onclick=async()=>{
+   if(checking||!dialog.open)return;
+   checking=true;verify.disabled=true;
+   try{
+     const result=await api(root+"/orders/"+r.id+"/check","POST",{transaction_id:r.transaction_id});
+     if(!dialog.open||verify.onclick!==verifyOrder)return;
+     if(result.state==="paid"){
+       paid=result;dialog.close()
+     }else $("qrStatus").textContent="Payment "+result.state+". If charged, do not pay again."
+   }catch(e){if(dialog.open&&verify.onclick===verifyOrder)$("qrStatus").textContent=e.message}
+   finally{checking=false;if(verify.onclick===verifyOrder)verify.disabled=false}
+ };
+ const verifyOrder=verify.onclick;
+ let paid;
+ dialog.onclose=()=>{
+   clearInterval(timer);image.removeAttribute("src");verify.onclick=$("hostedQR").onclick=null;
+   run(async()=>{await refresh();if(paid)showPayment(paid)})
+ };
+ openDialog(dialog)
 }
 function fundQuote(){
  const input=$("fundQty"),amount=Math.round(Number(input.value)*100);
@@ -443,8 +480,7 @@ function billing(){
  const {invoices,credit_cents,lifetime,charges,observed,max_cents}=b,rate=data.price.cents;
  const auto=max_cents!=null,changed=auto&&max_cents<rate;
  const current=invoices.find(v=>v.due_at<=observed&&v.quantity>v.paid);
- const upcoming=invoices.find(v=>v.due_at>observed&&v.quantity>v.paid);
- const invoice=current||upcoming,warnings=[];
+ const outstanding=invoices.filter(v=>v.quantity>v.paid),warnings=[];
  const short=Math.max(0,data.allocated-data.purchased);
  if(short)warnings.push(short+" assigned IPs locked. Renew or buy slots to restore access.");
  if(current&&observed<current.due_at+172800)
@@ -455,12 +491,19 @@ function billing(){
    warnings.push("Add "+usd(balanceFor(nextDebit).missing)+" for full renewal on "+localDay(nextDebit.due_at)+". "+(auto&&!changed&&!nextDebit.paid?"A low wallet balance is never charged automatically.":"You can renew manually."));
  $("billNotice").hidden=!warnings.length;$("billNotice").textContent=warnings.join(" ");
  $("creditInfo").textContent=usd(credit_cents)+" in wallet";
- $("billPolicy").textContent=(lifetime?lifetime+" lifetime slots. ":"")+"Payment opens 3 days before the 1st. Unpaid IPs lock at 00:00 on the 3rd in Cambodia. Partial renewals keep the oldest assignments funded first.";
+ $("billPolicy").textContent="Payment opens 3 days before the 1st. Unpaid IPs lock at 00:00 on the 3rd in Cambodia. Partial renewals keep the oldest assignments funded first.";
  $("alertHint").hidden=$("funding").hidden=admin;
  const terms=$("terms");terms.replaceChildren();
- if(invoice)terms.append(invoiceCard(invoice));
- else terms.append(node("p",b.monthly?"Renewal paid.":"No monthly IPs to renew."));
- if(current&&upcoming)terms.append(invoiceCard(upcoming));
+ const summary=$("paidThrough");summary.replaceChildren();
+ for(const g of b.coverage||[]){
+   summary.append(node("p",slotCount(g.slots)+" funded until "+localDay(g.ends_at)+" · "+ipCount(g.quantity)+
+     (g.slots>g.quantity?" + "+(g.slots-g.quantity)+" bonus":"")));
+ }
+ if(lifetime)summary.append(node("p",slotCount(lifetime)+" with lifetime access · no renewal"));
+ if(b.monthly>b.confirmed)summary.append(node("p",slotCount(b.monthly-b.confirmed)+" temporarily available in grace"));
+ summary.hidden=!summary.childElementCount;
+ for(const invoice of outstanding)terms.append(invoiceCard(invoice));
+ if(!outstanding.length)terms.append(node("p",b.monthly?"No outstanding monthly bill.":"No monthly IPs to renew."));
  const controls=$("autoControls");controls.replaceChildren();
  controls.append(node("small",changed?"Auto-renew paused · price changed":auto?"Auto-renew on · full balance only, up to "+usd(max_cents)+" per IP":"Auto-renew off · you can pay from your wallet or by QR."));
  if(!admin){
@@ -613,12 +656,13 @@ $("priceForm").onsubmit=e=>{e.preventDefault();run(async()=>{
  await refresh();setEditor(false);notice("Default price saved. Custom rates and paid periods stay unchanged.")
 })};
 $("purchase").onsubmit=e=>{e.preventDefault();run(async()=>{
- const r=await api(root+"/orders","POST",{quantity:Number($("quantity").value),revision:data.price.revision});
- location.assign(r.payment_url)
+ await openQR({quantity:Number($("quantity").value)})
 })};
 async function check(id,tx){
  const r=await api(root+"/orders/"+id+"/check","POST",{transaction_id:tx});
- await refresh();
+ await refresh();showPayment(r)
+}
+function showPayment(r){
  if(r.state!=="paid"){notice("Payment "+r.state+". Check QR payments for updates.");return}
  const deposit=r.kind==="credit",renewal=r.kind==="renew";
  const due=data.billing?.invoices.some(v=>v.quantity>v.paid&&v.due_at<=data.billing.observed+259200);
@@ -653,8 +697,8 @@ async function refresh(){
  $("sellerName").textContent=recipient+" · "+owner;
  $("sales").textContent=data.enabled?"Reseller enabled":"Reseller suspended";
  const left=data.purchased-data.allocated;
- $("remaining").textContent=Math.max(0,left);$("progress").max=data.purchased||1;$("progress").value=data.allocated;
- $("usage").textContent=data.allocated+" assigned · "+data.purchased+" usable slots"+(data.billing&&data.billing.monthly>data.billing.confirmed?" (includes grace)":"");
+ $("remaining").textContent=Math.max(0,left)+" available";$("progress").max=data.purchased||1;$("progress").value=data.allocated;
+ $("usage").textContent=data.allocated+" assigned · "+data.purchased+" usable slots"+(left<0?" · "+(-left)+" unfunded":"")+(data.billing&&data.billing.monthly>data.billing.confirmed?" (includes grace)":"");
  $("monthlyData").hidden=false;
  $("monthlyData").textContent=data.usage?volume(data.usage.bytes)+" in "+data.usage.month:"Traffic tracking is unavailable.";
  $("new").disabled=!data.enabled||left<1;

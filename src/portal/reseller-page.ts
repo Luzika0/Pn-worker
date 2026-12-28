@@ -190,6 +190,10 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
 .term{border-top:1px solid #dce9e9;padding:16px 0;display:grid;gap:10px}
 .term:last-child{padding-bottom:0}
 #billing summary{font-size:15px;color:#00645f}
+#paidThrough{background:#effaf9;padding:12px 14px;border-radius:12px;margin:10px 0;overflow-wrap:anywhere}
+#paidThrough p{margin:4px 0;font-size:14px}
+#paymentQR{width:min(100%,290px);display:block;margin:12px auto;image-rendering:pixelated}
+#paymentQR[hidden]{display:none}#checkout .dialogBody{text-align:center}#checkout .dialogActions{flex-wrap:wrap}
 #terms:empty{display:none}
 #walletBuy,#buyUntil,#afterBuy{grid-column:1/-1}
 #walletBuy{margin-top:8px;white-space:normal}
@@ -437,7 +441,7 @@ ${supportStyles}
 <div class="line"><h2 id="billingTitle">Renew IPs</h2><span id="billRate"></span></div>
 <p id="billNotice" role="status" hidden></p>
 <div class="line" id="renewWallet"><strong id="renewFunds"></strong><button id="toWallet">Top up wallet</button></div>
-<div id="terms"></div><div class="line" id="autoControls"></div>
+<div id="paidThrough" hidden></div><div id="terms"></div><div class="line" id="autoControls"></div>
 <small id="billPolicy"></small>
 <small id="alertHint">Telegram can warn you 7 days and 1 day before renewal if your balance is low. <a href="/portal#alertsCard">Set up Telegram alerts →</a></small>
 </section></div>
@@ -488,6 +492,13 @@ ${supportStyles}
 <label>Bandwidth limit in GB<input type="number" min="0" max="1000000" step=".1" required id="gb"><small>Enter 0 for unlimited data. Edits keep existing usage.</small></label>
 <label>Expires at (local time)<input type="datetime-local" id="expiry" step="1"><small>Leave blank for no expiry.</small></label>
 <p id="error" role="alert"></p></div><div class="dialogActions"><button class="danger" type="button" id="remove">Delete</button><button class="primary" id="save">Save customer</button></div></form></dialog>
+<dialog id="checkout" aria-labelledby="checkoutTitle">
+<div class="dialogHead"><h2 id="checkoutTitle">Pay with QR</h2><button id="dismissQR" type="button">Close</button></div>
+<div class="dialogBody"><strong id="qrAmount"></strong><img id="paymentQR" alt="KHPAY payment QR code">
+<p id="qrTime"></p><p id="qrStatus" role="status"></p>
+<small>Scan in ABA Mobile. Confirm the merchant and amount before paying. Use the payment page on this phone.</small></div>
+<div class="dialogActions"><button id="hostedQR">Open payment page</button><button id="verifyQR" class="primary">Check payment</button></div>
+</dialog>
 <dialog id="config" aria-label="VPN configuration"><div class="dialogHead"><h2>Private VLESS link</h2><button id="hide">Close</button></div>
 <div class="dialogBody share"><img id="qr" alt="VLESS configuration QR"><div><input id="link" aria-label="Private VLESS link" readonly><small>Share only with this customer.</small><button id="copy" class="primary">Copy link</button></div></div></dialog>
 </main><script nonce="${nonce}">${sellerScript}</script></body></html>`,{headers:{

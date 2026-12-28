@@ -16,7 +16,7 @@ try{
     p.on("pageerror",e=>errors.push(e.message));
     p.on("dialog",d=>d.accept());
     p.setDefaultTimeout(3500);
-    let created=false,order;
+    let created=false,order,inline=false;
     const directory={price:{cents:15,revision:0},members:Array.from({length:123},(_,i)=>({owner:String(i+1),enabled:1,name:"Dara "+i,cents:15,custom:0,price_revision:0,purchased:11,allocated:3}))};
     directory.members[99].name+="A".repeat(64);
     Object.assign(directory.members[101],{name:"Dara សុខ",owner:"12345678901234567890",shortfall_cents:65,custom:1,cents:13,allocated:11});
@@ -34,7 +34,11 @@ try{
       if(r.url()===checkout)return route.fulfill({contentType:"text/html",body:"Mock QR checkout"});
       if(path==="/api/portal/reseller/orders"&&r.method()==="POST"){
         order=r.postDataJSON();
-        return route.fulfill({json:{payment_url:checkout}});
+        return route.fulfill({json:{payment_url:checkout,...(inline?{id:"mock",transaction_id:"txn_mock",
+          amountCents:150,expires_in:180,qrImage:image}:{})}});
+      }
+      if(path==="/api/portal/reseller/orders/mock/check"){
+        return route.fulfill({json:{state:"pending"}});
       }
       if(path==="/admin/resellers"||path==="/reseller"){
         const response=resellerPage(path.startsWith("/admin"));
@@ -156,7 +160,7 @@ try{
     assert.equal(await p.locator("#people .row").count(),1);
     await p.goto("https://test.invalid/reseller");
     await p.locator("#remaining").waitFor();await fits();
-    assert.equal(await p.locator("#remaining").textContent(),"8");
+    assert.equal(await p.locator("#remaining").textContent(),"8 available");
     assert.match(await p.innerText("#nextBill"),/1.50/);
     assert.equal(await p.locator("#view-renew").isVisible(),true);
     assert.match(await p.innerText("#coverageTitle"),/Wallet short by \$0.75/);
@@ -212,7 +216,7 @@ try{
     assert.match(await p.innerText("#purchaseImpact"),/0.60.*1.05.*1.65/);
     await p.locator("#walletBuy").click();
     await p.getByText("IPs added from your wallet.").waitFor();
-    assert.equal(await p.locator("#remaining").textContent(),"9");
+    assert.equal(await p.locator("#remaining").textContent(),"9 available");
     assert.match(await p.innerText("#creditInfo"),/0.60/);
     assert.match(await p.innerText("#coverageTitle"),/short by \$1.05/);
     assert.match(await p.innerText("#coverageDetail"),/Auto-renew will wait/);
@@ -276,6 +280,20 @@ try{
     await p.click("#refresh");await p.getByText(/Wallet covers \$1.65/).waitFor();
     assert.equal(await p.locator("#coverNow").isVisible(),false);
     await task("buy");await p.locator("#quantity").fill("10");
+    data.billing.invoices.push({due_at:t+31*86400,quantity:10,paid:0});
+    data.billing.coverage=[{ends_at:t+31*86400,slots:11,quantity:10}];
+    await p.click("#refresh");await task("renew");
+    await p.getByText(/11 slots funded until/).waitFor();
+    assert.equal(await p.locator("#terms article").count(),3);
+    await task("buy");await p.locator("#quantity").fill("10");
+    inline=true;
+    await pay.click();await p.locator("#checkout[open]").waitFor();await fits();
+    await checkDialog("dismissQR","verifyQR","hostedQR");
+    await p.click("#verifyQR");await p.getByText(/Payment pending\./).waitFor();
+    assert.equal(await p.innerText("#qrAmount"),"$1.50");
+    await p.click("#dismissQR");await p.locator("#checkout").waitFor({state:"hidden"});
+    await p.waitForFunction(()=>!document.getElementById("paymentQR").hasAttribute("src"));
+    inline=false;
     await pay.click();await p.waitForURL(checkout);
     assert.deepEqual(order,{quantity:10,revision:0});
     assert.deepEqual(errors,[]);

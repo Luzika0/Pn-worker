@@ -43,7 +43,8 @@ export async function buy(db:D1Database,key:string,base:string,owner:string,b:Re
   if(!order.results.length)throw new HttpError(409,"Refresh and finish any pending payment first.");
   try{
     const status=await khpay.accountStatus(key);
-    if(!status.payway_link_set||!status.aba_available)throw new HttpError(503,"ABA QR is unavailable");
+    if(!status.payway_link_set)throw new HttpError(503,"The KHPAY merchant needs to configure ABA PayWay.");
+    if(!status.aba_available)throw new HttpError(503,"ABA QR is unavailable");
     const qr=await khpay.generate(key,base,id,{label:kind==="credit"?"Reseller wallet deposit":(kind==="renew"?"Renew ":"Buy ")+n+" reseller IPs",cents:n*unit},"/reseller");
     const bound=await db.prepare(`UPDATE reseller_orders SET transaction_id=?,expires_at=unixepoch()+?
       WHERE id=? AND transaction_id IS NULL AND closed IS NULL

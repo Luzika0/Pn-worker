@@ -1,3 +1,4 @@
+import {classifyHost,type Profile} from "./profiles";
 import {billingPeriod} from "../network/traffic";
 import {sameSecret} from "../portal/crypto";
 import {mac,nodeKey,sign,unavailable,cycleUsage,exhausted,time,snapshot,hostname,type Snapshot,type RelayNode,type FleetEnv} from "./model";
@@ -22,16 +23,30 @@ function hash(text:string){
   h=Math.imul(h^(h>>>15),0x846ca68b);
   return (((h^(h>>>16))>>>0)+1)/4294967297
 }
+// Select a profile before attempting direct TCP. DNS itself always keeps
+// its normal resolver, and a canary exclusion keeps the old game path.
+export function profileFor(s:Snapshot,caller:string,host:string,port:number):Profile|undefined{
+  const p=s.policy;
+  if(p.mode==="off"||port===53)return;
+  const kind=classifyHost(p,host);
+  if(kind==="payment")return p.mode!=="vps-only"?kind:undefined;
+  if(kind==="game"&&(p.mode==="vps-only"||hash("canary:"+caller)*100<p.canary))return kind;
+}
+
+// A bounded, isolate-local preference for subsequent connections. No sockets,
+// destination names or credentials are retained. Eligibility is always rechecked.
+const affinity=new Map<number,{id:string;until:number}>();
+const affinityKey=(s:Snapshot,caller:string)=>hash("game:"+s.revision+":"+caller);
 export type Target=RelayNode|null; // null is a private Container
 // Weighted rendezvous keeps a caller on a stable egress for a given health
 // snapshot. A failover never replays any data or touches an existing stream.
-export function rank(s:Snapshot,caller:string,colo:string,now=time(),history:ReadonlyMap<string,Health>=health,containerKey="container"):Target[]{
+export function rank(s:Snapshot,caller:string,colo:string,now=time(),history:ReadonlyMap<string,Health>=health,containerKey="container",profile?:Profile):Target[]{
   const p=s.policy;
   if(p.mode==="off")return [null];
   const container=p.mode!=="vps-only"&&!exhausted(s,now);
   const healthy=container&&(history.get(containerKey)?.until??0)<=now;
   const control=healthy&&hash("canary:"+caller)*100>=p.canary;
-  const scored=[];
+  const scored:{node:RelayNode;score:number;gameDelay:number}[]=[];
   for(const n of s.nodes){
     const stats=history.get(n.id);
     if((stats?.until??0)>now||unavailable(n,p,now))continue;
@@ -41,10 +56,24 @@ export function rank(s:Snapshot,caller:string,colo:string,now=time(),history:Rea
     const distance=n.region===colo?1.8:/^(PNH|SIN|HKG|BKK|SGN|KUL)$/.test(colo)&&/^(PNH|SIN|HKG|BKK|SGN|KUL)$/.test(n.region)?1.2:1;
     const cost=1+n.cost/(n.allowance/1e9);
     const weight=n.weight*warm*distance*(1-load)*(1-cycleUsage(n,now)/n.allowance)*n.mbps/((80+latency)*cost);
-    scored.push({node:n,score:-Math.log(hash(caller+":"+n.id))/Math.max(weight,1e-8)})
+    // Prefer low setup latency for games, distribute close candidates
+    // consistently by account and capacity instead of changing on every beat.
+    const gameDelay=latency/distance+load*35;
+    scored.push({node:n,gameDelay,score:-Math.log(hash(caller+":"+n.id))/Math.max(weight,1e-8)})
   }
-  const nodes=scored.sort((a,b)=>a.score-b.score).slice(0,2).map(x=>x.node);
+  const game=profile==="game";
+  const sticky=game?affinity.get(affinityKey(s,caller)):undefined;
+  const preferred=game&&p.gameTarget==="auto"&&sticky&&sticky.until>now?sticky.id:game?p.gameTarget:"";
+  const fastest=Math.min(...scored.map(x=>x.gameDelay));
+  function priority(x:typeof scored[number]){
+    if(!game)return 0;
+    if(preferred===x.node.id)return -1;
+    return Math.floor((x.gameDelay-fastest)/25)
+  }
+  const nodes=scored.sort((a,b)=>priority(a)-priority(b)||a.score-b.score).slice(0,2).map(x=>x.node);
   if(!container||!healthy)return nodes;
+  if(profile==="payment"||game&&p.gameTarget==="container")return [null,...nodes];
+  if(game)return [...nodes,null];
   const first=control||p.mode==="container"||(p.mode==="balanced"&&hash("mix:"+caller)<1/(nodes.length+1));
   return first?[null,...nodes]:[...nodes,null]
 }
@@ -64,8 +93,8 @@ export async function signedOpen(env:FleetEnv,n:RelayNode,kind:"relay"|"health",
   return {res,key:(await mac(key,"service")).slice(0,32)}
 }
 export async function choose<T>(s:Snapshot,caller:string,colo:string,signal:AbortSignal,
-  open:(target:Target,signal:AbortSignal)=>Promise<T>,history=health,containerKey="container"){
-  const order=rank(s,caller,colo,time(),history,containerKey);
+  open:(target:Target,signal:AbortSignal)=>Promise<T>,history=health,containerKey="container",profile?:Profile){
+  const order=rank(s,caller,colo,time(),history,containerKey,profile);
   if(!order.length)throw Error("No eligible relay");
   for(let i=0;i<order.length;i++){
     signal.throwIfAborted();
@@ -78,6 +107,10 @@ export async function choose<T>(s:Snapshot,caller:string,colo:string,signal:Abor
       const value=await open(target,attempt);
       const elapsed=Math.max(1,Date.now()-start),last=history.get(name)?.latency;
       history.set(name,{failures:0,until:0,latency:last?Math.round(last*.75+elapsed*.25):elapsed});
+      if(profile==="game"&&target&&s.policy.gameTarget==="auto"){
+        if(affinity.size>=4096)affinity.delete(affinity.keys().next().value!);
+        affinity.set(affinityKey(s,caller),{id:target.id,until:time()+600});
+      }
       return {target,value}
     }catch{
       signal.throwIfAborted();
@@ -100,4 +133,26 @@ export async function measureContainer(db:D1Database,s:Snapshot,now:number){
     .bind(now,start,total,s.revision,now).run();
   invalidate(db);
   return {...s,observed:now,start,bytes:total}
+}
+
+// Hints are local to this Worker isolate. Only routing preferences are cached,
+// never credentials, DNS names or permissions. Ignore hints on policy changes.
+type Hint={revision:number;until:number;profile:Profile};
+const hints=new WeakMap<D1Database,Map<number,Hint>>();
+function hintKey(caller:string,ip:string){
+  return Math.floor(hash(caller+"|"+ip)*0x100000000)*0x100000+Math.floor(hash(ip+"|"+caller)*0x100000)
+}
+export function learnRoute(db:D1Database,s:Snapshot,caller:string,host:string,ip:string,ttl:number){
+  const profile=profileFor(s,caller,host,443);
+  const key=hintKey(caller,ip);
+  const saved=hints.get(db)??new Map<number,Hint>();
+  // If another name shares this IP, prefer ordinary routing.
+  if(!profile||ttl<=0){saved.delete(key);return}
+  if(saved.size>=4096)saved.delete(saved.keys().next().value!);
+  saved.set(key,{profile,revision:s.revision,until:time()+Math.min(ttl,30)});
+  hints.set(db,saved)
+}
+export function learnedRoute(db:D1Database,s:Snapshot,caller:string,ip:string){
+  const entry=hints.get(db)?.get(hintKey(caller,ip));
+  if(entry&&entry.revision===s.revision&&entry.until>time()&&s.policy.mode!=="off")return entry.profile
 }

@@ -1,4 +1,6 @@
-import {choose,routingTable,signedOpen} from "../fleet/routing";
+import type {Profile} from "../fleet/profiles";
+import {canonicalIp} from "../security/destination";
+import {choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor} from "../fleet/routing";
 import {configured,type Policy} from "../fleet/model";
 import { connect } from "cloudflare:sockets";
 import { classifyVless, type RouteDecision } from "../vless/hybrid";
@@ -208,13 +210,14 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         // Keep admission, DNS policy and XUDP target pinning ahead of every
         // backend. Only the authenticated upgrade is retried. An accepted
         // connection is never migrated and application bytes are never replayed.
+        let profile:Profile|undefined;
         async function openRelay(targetIp:string,cmd:1|2|3,kind:Transport){
             const table=configured(tuning)?await routingTable(db):null;
             signal.throwIfAborted();
             const {target,value}=table&&table.policy.mode!=="off"
               ?await choose(table,v.uuid,colo,signal,(node,attempt)=>node
                 ?signedOpen(tuning,node,"relay",attempt)
-                :privateUpgrade(relay(v.uuid),attempt,table.policy),undefined,relayName(v.uuid,tuning.RELAY_INSTANCE_COUNT))
+                :privateUpgrade(relay(v.uuid),attempt,table.policy),undefined,relayName(v.uuid,tuning.RELAY_INSTANCE_COUNT),profile)
               :{target:null,value:await privateUpgrade(relay(v.uuid),signal)};
             const channel=webChannel(value.res.webSocket!,true,target?"vps":"container");
             try{
@@ -239,7 +242,15 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             const open = async ():Promise<ByteChannel> => {
                 signal.throwIfAborted();
                 stage = "destination";
-                const ips = await resolve(v.address,v.port);
+                // On a cold policy cache overlap the read with DNS. An unavailable
+                // fleet must not take direct TCP or Worker DNS offline. openRelay
+                // always obtains a valid policy before choosing an upstream.
+                const [ips,table]=await Promise.all([resolve(v.address,v.port),
+                    configured(tuning)?routingTable(db).catch(()=>undefined):undefined]);
+                if(table&&v.port!==53){
+                    profile=profileFor(table,v.uuid,v.address,v.port);
+                    if(!profile&&canonicalIp(v.address))profile=learnedRoute(db,table,v.uuid,ips[0]);
+                }
                 resolved = Date.now();
                 signal.throwIfAborted();
                 if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
@@ -247,18 +258,23 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     stage = "udp-connect";
                     const udp=()=>openRelay(ips[0],xudp?3:2,routeFor(v.port,xudp));
                     if (!xudp) {
-                        if(preferTcp(v.address,v.port,v.payload,tuning))throw Error("prefer_tcp");
+                        if(!profile&&preferTcp(v.address,v.port,v.payload,tuning))throw Error("prefer_tcp");
                         const endpoint=v.port===53&&tuning.WORKER_DNS_ENABLED!=="false"?dohEndpoint(v.address):undefined;
                         // Known short non-DNS packets go straight to UDP.
                         if(endpoint&&(v.payload.length<2||v.payload[0]*256+v.payload[1]>=17)){
                             routeTraffic("doh");
-                            return dnsChannel(endpoint,udp,signal);
+                            return dnsChannel(endpoint,udp,signal,undefined,table&&table.policy.mode!=="off"?
+                                (host,ip,ttl)=>learnRoute(db,table,v.uuid,host,ip,ttl):undefined);
                         }
                     }
                     if (xudp) {
                         source=xudpChannel(client,v,ips[0],async(host,port)=>(await resolve(host,port))[0]);
                     }
                     return udp();
+                }
+                if(profile){
+                    stage="tcp-profile";
+                    return openRelay(ips[0],1,"tcp-fallback");
                 }
                 stage = "tcp-connect";
                 try {
@@ -307,7 +323,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             client.prepend(v.payload);
             started = true;
             stage = "relay";
-            await relayTcp(source,upstream,lease,ledger,{signal});
+            await relayTcp(source,upstream,lease,ledger,{signal,gameIdle:profile==="game"});
         } finally {
             if (!started) {
                 try { await upstream?.close(); }

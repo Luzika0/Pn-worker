@@ -5,7 +5,7 @@ import {defaults,GB,mac,nodeKey,release,snapshot,unavailable,time,type RelayNode
 import {manage,newNode,nodeEndpoint,overview} from "../src/fleet/control";
 import {forecast,monitor,provision} from "../src/fleet/monitor";
 import {parseCounters,pressure} from "../src/fleet/pressure";
-import {choose,invalidate,measureContainer,rank,signedOpen} from "../src/fleet/routing";
+import {choose,invalidate,measureContainer,rank,signedOpen,profileFor,learnRoute,learnedRoute} from "../src/fleet/routing";
 import {reserveMany,settleMany} from "../src/network/shard";
 import {serve} from "../src/network/gateway";
 import {billingPeriod,trafficReport} from "../src/network/traffic";
@@ -280,4 +280,79 @@ it("keeps Container overload cooldowns local to their shard and rescues a failed
   expect(chosen.target).toBeTruthy();
   expect(rank(s,"a","PNH",now,history,"shard-one")).not.toContain(null);
   expect(rank(s,"a","PNH",now,history,"shard-two")[0]).toBeNull()
+});
+
+it("honors budget, staged rollout, selected nodes and payment preference without reviving unhealthy relays",async()=>{
+  const s=table(),p=s.policy;
+  p.games="auto";
+  const order=(profile:"payment"|"game")=>rank(s,"case","PNH",now,new Map(),"private",profile);
+  expect(profileFor(s,"case","khpay.site",443)).toBe("payment");
+  expect(order("payment")[0]).toBeNull();
+  p.mode="container";
+  s.nodes[0].rtt=450;
+  expect(order("game")[0]).toBe(s.nodes[1]);
+  p.gameTarget=s.nodes[0].id;
+  expect(order("game")[0]).toBe(s.nodes[0]);
+  s.nodes[0].state="drain";
+  expect(order("game")[0]).toBe(s.nodes[1]);
+  p.gameTarget="container";
+  expect(order("game")[0]).toBeNull();
+  s.bytes=450*GB;
+  expect(order("payment")).toEqual([s.nodes[1]]);
+  expect(order("game")).toEqual([s.nodes[1]]);
+  s.bytes=0;p.mode="vps-only";
+  expect(order("payment")).not.toContain(null);
+  expect(profileFor(s,"case","khpay.site",443)).toBeUndefined();
+  p.mode="vps";p.canary=5;
+  expect(Array.from({length:100},(_,i)=>profileFor(s,String(i),"roblox.com",443))).toContain(undefined);
+  p.canary=100;
+  expect(profileFor(s,"case","roblox.com",53)).toBeUndefined();
+  learnRoute(db,s,"case","roblox.com","8.8.8.8",10);
+  expect(learnedRoute(db,s,"case","8.8.8.8")).toBe("game");
+  expect(learnedRoute(db,s,"other","8.8.8.8")).toBeUndefined();
+  learnRoute(db,s,"case","other.net","8.8.8.8",10);
+  expect(learnedRoute(db,s,"case","8.8.8.8")).toBeUndefined();
+  learnRoute(db,s,"case","khpay.site","8.8.8.8",10);s.revision++;
+  expect(learnedRoute(db,s,"case","8.8.8.8")).toBeUndefined();
+  p.mode="off";expect(profileFor(s,"case","roblox.com",443)).toBeUndefined();
+});
+it("persists admin game settings and validates manual addresses and selected server",async()=>{
+  const {id}=await activate();
+  const b={...defaults,action:"policy",revision:0,mode:"vps",games:"manual",gameTarget:id};
+  await expect(manage(db,config,b)).rejects.toThrow(/Add at least/);
+  const input={...b,gameRules:["MY.GAME.NET"]};
+  await expect(manage(db,config,{...input,gameTarget:"0".repeat(24)})).rejects.toThrow(/existing/);
+  await manage(db,config,input);
+  expect((await snapshot(db)).policy).toMatchObject({gameRules:["my.game.net"],games:"manual",gameTarget:id});
+});
+it.each([["khpay.site",1],["link.payway.com.kh",2],["game.roblox.com",1],["game.roblox.com",2]] as const)(
+ "routes %s command %i on its preferred authenticated backend and settles bytes",async(host,cmd)=>{
+  const {id,key}=await activate();
+  const game=host.includes("roblox");
+  await manage(db,config,{...defaults,action:"policy",revision:0,mode:game?"container":"vps",games:"auto"});
+  const [device,worker]=Object.values(new WebSocketPair()),[remote,backend]=Object.values(new WebSocketPair());
+  device.accept();backend.accept();backend.binaryType="arraybuffer";
+  const frames:Uint8Array[]=[];
+  const done=Promise.withResolvers<void>();
+  backend.addEventListener("message",e=>{
+    frames.push(new Uint8Array(e.data as ArrayBuffer));
+    if(frames.length===2)done.resolve();
+  });
+  const stub={fetch:vi.fn(async()=>new Response(null,{status:101,webSocket:remote,headers:{"X-Relay-Key":"ab".repeat(16)}}))};
+  const upgrade=vi.fn(async(init:RequestInit)=>{
+    const token=new Headers(init.headers).get("X-PN-Auth");
+    return new Response(null,{status:101,webSocket:remote,headers:{"X-PN-Proof":await mac(key,"proof:"+token)}})
+  });
+  vi.stubGlobal("fetch",async(url:string,init:RequestInit)=>url.endsWith("/relay")?upgrade(init):
+    Response.json({Answer:[{type:1,data:"8.8.4.4"}]}));
+  const session=serve(worker,db,"8.8.8.8",()=>stub as unknown as ReturnType<Parameters<typeof serve>[3]>,null,config,"PNH");
+  device.send(Uint8Array.of(0,...uuid.replaceAll("-","").match(/../g)!.map(x=>parseInt(x,16)),0,cmd,1,187,2,host.length,...new TextEncoder().encode(host),0,1,42));
+  try{await Promise.race([done.promise,session])}finally{device.close();await session}
+  expect(stub.fetch).toHaveBeenCalledTimes(game?0:1);
+  expect(upgrade).toHaveBeenCalledTimes(game?1:0);
+  expect(frames[0].slice(18)).toEqual(Uint8Array.of(cmd,1,187,1,8,8,4,4));
+  expect(frames[1]).toEqual(Uint8Array.of(0,1,42));
+  expect(await db.prepare("SELECT route,uploaded FROM vpn_traffic_hourly").first()).toMatchObject({
+    route:(game?"vps:"+id+":":"")+(cmd===1?"tcp-fallback":"udp-443"),uploaded:3
+  })
 });

@@ -1,3 +1,4 @@
+import {baseProfiles,readProfiles} from "./profiles";
 import {billingPeriod} from "../network/traffic";
 import {randomHex,hex} from "../portal/crypto";
 import {HttpError} from "../portal/accounts";
@@ -22,6 +23,7 @@ export interface RelayNode {
   created:number;changed:number;auto_dns:number;external:number;target:string|null;activated:number;
 }
 export const defaults={
+  ...baseProfiles,
   mode:"off",canary:100,cpu:75,ram:80,sessions:85,bandwidth:85,drain:90,
   containerGB:500,day:1,marginGB:0,timeout:2200,monthlyCents:0,nodeCents:0,maxNodes:0,automatic:false
 };
@@ -36,7 +38,7 @@ export function integer(n:unknown,min:number,max:number){
   return n
 }
 export function settings(b:Body):Policy{
-  const s={...defaults};
+  const s={...defaults,...readProfiles(b)};
   check(typeof b.mode==="string"&&["off","container","vps","balanced","vps-only"].includes(b.mode));
   s.mode=b.mode;
   for(const k of ["cpu","ram","sessions","bandwidth","drain"] as const)s[k]=integer(b[k],10,100);

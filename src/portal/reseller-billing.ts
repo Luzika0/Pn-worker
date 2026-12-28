@@ -59,7 +59,7 @@ export async function upcomingShortfall(db:D1Database,owner:string){
 }
 
 export async function billingDashboard(db:D1Database,owner:string){
-  const [account,invoices,charges]=await db.batch<Record<string,unknown>>([
+  const [account,invoices,charges,coverage]=await db.batch<Record<string,unknown>>([
     db.prepare(`SELECT w.credit_cents,c.lifetime,c.confirmed,c.monthly,c.observed,c.first_day,k.following,r.max_cents
       FROM reseller_wallet w JOIN reseller_capacity c USING(owner) CROSS JOIN reseller_clock k
       LEFT JOIN reseller_wallet_rules r ON r.owner=w.owner WHERE w.owner=?`).bind(owner),
@@ -68,9 +68,21 @@ export async function billingDashboard(db:D1Database,owner:string){
       WHERE owner=? AND method<>'qr' UNION ALL
       SELECT p.quantity,p.unit_cents,p.method,p.charged_at,p.ends_at FROM reseller_periods p
       JOIN reseller_orders o ON o.id=p.root_id WHERE o.owner=? AND p.method IN ('credit','auto')
-      ORDER BY charged_at DESC LIMIT 25`).bind(owner,owner)
+      ORDER BY charged_at DESC LIMIT 25`).bind(owner,owner),
+    // Active coverage and invoices are different. A migrated term may
+    // already be funded past next month's boundary. Never re-price it.
+    db.prepare(`SELECT ends_at,sum(quantity) AS quantity,sum(slots) AS slots FROM (
+      SELECT p.ends_at,p.quantity,p.slots FROM reseller_coverage p CROSS JOIN reseller_clock k
+        WHERE p.owner=? AND p.starts_at<=k.observed AND k.observed<p.ends_at
+      UNION ALL
+      SELECT d.ends_at,d.quantity,d.quantity+d.quantity/10 FROM reseller_debits d CROSS JOIN reseller_clock k
+        WHERE d.owner=? AND d.method='buy' AND d.ends_at=k.following
+      UNION ALL
+      SELECT d.ends_at,sum(d.quantity),sum(d.quantity)+sum(d.quantity)/10 FROM reseller_debits d CROSS JOIN reseller_clock k
+        WHERE d.owner=? AND d.method<>'buy' AND d.ends_at=k.following GROUP BY d.ends_at
+    ) GROUP BY ends_at ORDER BY ends_at`).bind(owner,owner,owner)
   ]);
-  return {...account.results[0],invoices:invoices.results,charges:charges.results};
+  return {...account.results[0],invoices:invoices.results,charges:charges.results,coverage:coverage.results};
 }
 
 export function validQuantity(n:unknown):number{

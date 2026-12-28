@@ -1,3 +1,4 @@
+import qr from "qrcode-generator";
 import { HttpError } from "./accounts";
 
 
@@ -23,10 +24,17 @@ function rejectProvider(data:Json,status:number):never {
     throw new HttpError(503,"KHPAY credentials rejected. Contact the administrator.");
   if(code==="TRANSACTION_NOT_FOUND") throw new HttpError(502,"KHPAY could not find this transaction.");
   if(code==="CURRENCY_MUST_BE_USD") throw new HttpError(502,"KHPAY requires USD.");
+  if(code==="GATEWAY_UNAVAILABLE")throw new HttpError(503,"KHPAY reports that ABA QR is unavailable. Try again later.");
+  if(code==="MERCHANT_NOT_ALLOWED")throw new HttpError(503,"KHPAY merchant access denied. Contact the administrator.");
+  if(status===403)throw new HttpError(503,"KHPAY rejected the server request. Contact the administrator.");
   throw new HttpError(503,"KHPAY is unavailable. Try again later.");
 }
 
 async function call(key:string,path:string,body?:Json,idempotency?:string):Promise<Json>{
+  // Never include a provider response, credentials, transaction, or customer
+  // identifiers in logs. The stage distinguishes API errors from client egress.
+  const stage=path.split("/").slice(1,3).join("/");
+  let status=0;
   let data:unknown, response:Response;
   try{
     response=await fetch(API+path,{
@@ -35,20 +43,27 @@ async function call(key:string,path:string,body?:Json,idempotency?:string):Promi
         ...(idempotency?{"Idempotency-Key":"pncam-"+idempotency}:{})},
       body:body?JSON.stringify(body):undefined,redirect:"manual",signal:AbortSignal.timeout(8500)
     });
+    status=response.status;
+    if(response.headers.get("cf-mitigated")==="challenge"){
+      await response.body?.cancel();
+      throw new HttpError(503,"KHPAY challenged the server request. Contact the administrator.");
+    }
     if(!response.ok) {
       const error=await response.json().catch(()=>null);
       rejectProvider(object(error)?error:{},response.status);
     }
     data=await response.json();
+    if(!object(data)) throw invalid();
+    if(data.success===false || data.error) rejectProvider(data,response.status);
+    const result=data.data??data;
+    if(!object(result))throw invalid();
+    return result;
   }catch(error){
+    console.warn("[KHPAY] API failure",{stage,status,reason:error instanceof HttpError?error.message:status?"response":"network"});
     if(error instanceof HttpError)throw error;
     throw new HttpError(503,"KHPAY is unavailable. Check your payment history before retrying.");
   }
-  if(!object(data)) throw invalid();
-  if(data.success===false || data.error) rejectProvider(data,response.status);
-  const result=data.data??data;
-  if(!object(result))throw invalid();
-  return result;
+
 }
 
 // Return an explicit allowlist only. /me can include a copy of the API key.
@@ -67,6 +82,20 @@ export function hostedUrl(tx:string):string {
   return "https://khpay.site/pay/"+tx;
 }
 
+// Use only QR data from the authenticated generate response. No arbitrary
+// image URLs, remote QR generators, scripts or provider-supplied markup.
+function paymentImage(data:Json){
+  const image=data.qr_image??data.qr;
+  if(typeof image==="string"&&image.length<=150000&&/^(?:data:image\/png;base64,)?iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(image))
+    return "data:image/png;base64,"+image.slice(image.indexOf(",")+1);
+  if(typeof data.qr_string==="string"&&/^000201[ -~]{10,1024}$/.test(data.qr_string)){
+    try{
+      const code=qr(0,"M");code.addData(data.qr_string);code.make();
+      return code.createDataURL(4,16);
+    }catch{ /* Keep the verified hosted URL as the fallback. */ }
+  }
+}
+
 export async function generate(key:string,origin:string,id:string,plan:{label:string;cents:number},page:"/portal"|"/reseller"="/portal"){
   const result=await call(key,"/qr/generate",{
     amount:plan.cents/100,currency:"USD",note:"PN-CAM "+plan.label+" #"+id,
@@ -81,7 +110,8 @@ export async function generate(key:string,origin:string,id:string,plan:{label:st
     (result.source==="test" || result.test_mode===true))throw invalid();
   const expires=Number(result.expires_in??180);
   if(!Number.isInteger(expires)||expires<1||expires>3600)throw invalid();
-  return {transaction_id:tx,payment_url:hostedUrl(tx),expires_in:expires};
+  return {transaction_id:tx,payment_url:hostedUrl(tx),expires_in:expires,
+    ...(page==="/reseller"?{qrImage:paymentImage(result),amountCents:plan.cents}:{})};
 }
 
 export async function check(key:string,tx:string,id:string,amount:number){

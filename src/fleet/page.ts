@@ -38,6 +38,15 @@ dl{margin:0;font-size:13px;display:grid;grid-template-columns:repeat(3,minmax(0,
 dt{color:var(--sub)}dd{margin:0;font-weight:800;font-size:15px}
 .usage{display:grid;gap:6px}.usage progress{height:9px;width:100%}
 summary{font-weight:750;cursor:pointer;color:var(--deep);padding:5px 0}
+#games input:not([type=checkbox]),#games select{width:100%}
+#games .ruleList{display:grid;gap:6px;max-height:200px;overflow:auto}
+#games .ruleList .line{background:#f0ffff;border-radius:12px;padding:6px 10px}
+#games .ruleList b{min-width:0;flex:1;overflow-wrap:anywhere}
+#games .ruleList button{min-height:38px;padding:5px 9px}
+#games .ruleList:empty{display:none}
+#games label.row{align-items:center;display:grid;grid-template-columns:auto 1fr}
+#games .catalog{font-size:13px;display:grid;gap:9px;margin:12px 0}
+#games .catalog small{display:block}
 details[open] summary{margin-bottom:12px}.rule{padding-top:13px;border-top:1px solid var(--edge)}
 #alerts{max-height:310px;overflow:auto}
 #alerts>div{border-bottom:1px solid var(--edge);padding:9px 0}
@@ -66,12 +75,12 @@ export function fleetPage(){
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Infrastructure · PN-CAM</title>${favicon}<style nonce="${nonce}">${style}</style></head><body>
 <header><div><div class="logo">${brandIcon} PN-CAM <span class="badge neutral">Admin</span></div><a href="/admin">← Dashboard</a></div></header>
-<main><div class="line"><div><h1>Infrastructure</h1><p>Direct TCP stays on the Worker. Choose where UDP and TCP fallback go.</p></div>
-<div class="controls"><button id="policy" disabled>Routing settings</button><button class="primary" id="add" disabled>+ Add VPS</button></div></div>
+<main><div class="line"><div><h1>Infrastructure</h1><p>Choose relays for UDP, TCP fallback, games and checkout.</p></div>
+<div class="controls"><button id="profiles" disabled>Games &amp; payments</button><button id="policy" disabled>Routing settings</button><button class="primary" id="add" disabled>+ Add VPS</button></div></div>
 <div id="problem" class="notice" role="alert"></div>
 <div class="line"><div class="row"><span class="badge" id="mode">Loading…</span><span id="updated" class="hint"></span></div>
 <div class="row"><label class="row"><input id="live" type="checkbox" checked>Refresh every 30s</label><button id="refresh">Refresh</button></div></div>
-<div class="stats" id="stats"></div>
+<p class="hint" id="profileSummary"></p><div class="stats" id="stats"></div>
 <section class="stack"><div class="line"><h2>Relay servers</h2>
 <div class="controls"><input type="search" id="search" placeholder="Name, host or region" aria-label="Find servers">
 <select id="filter" aria-label="Filter servers"><option value="">All servers</option><option value="ok">Ready</option><option value="issue">Needs attention</option><option value="pending">Pending</option><option value="standby">Standby</option><option value="drain">Draining</option></select></div></div>

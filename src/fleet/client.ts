@@ -1,3 +1,4 @@
+import {gameCatalog} from "./profiles";
 // Keep private registration material in a short-lived dialog only.
 export const fleetClient=String.raw`
 "use strict";
@@ -30,7 +31,7 @@ async function api(input,path="fleet"){
 function lock(value){
   busy=value;
   $("refresh").disabled=value;$("close").disabled=value;
-  for(const id of ["add","policy"])$(id).disabled=value||!data?.configured
+  for(const id of ["add","policy","profiles"])$(id).disabled=value||!data?.configured
 }
 async function refresh(){
   if(busy)return;
@@ -91,6 +92,72 @@ function confirmAction(title,hint,input){
   const submit=el("button",title,input.action==="revoke"?"danger":"primary");submit.type="submit";
   form.append(el("p",hint),submit);
   form.onsubmit=e=>{e.preventDefault();save(input)};body.append(form)
+}
+const catalog=${JSON.stringify(gameCatalog)};
+function profiles(){
+  const p=data.policy,rev=data.revision,rules=[...(p.gameRules||[])];
+  dialog("Games & payments");
+  const form=el("form",null,"stack");form.id="games";
+  form.append(el("p",p.mode==="off"?"Original routing is active. These preferences apply after you enable fleet routing.":"Only new connections change. Existing sessions stay on their current route.","notice"));
+  function select(key,title,options,initial){
+    const label=el("label",title),box=el("select");box.name=key;
+    for(const [id,name] of options)box.add(new Option(name,id));
+    box.value=initial;if(!box.value)box.selectedIndex=0;
+    label.append(box);form.append(label);return box
+  }
+  const mode=select("games","Game detection",[
+    ["off","Off"],["auto","Automatic · presets + my addresses"],["manual","Manual · my addresses only"]
+  ],p.games||"off");
+  const targets=[["auto","Automatic · prefer responsive VPSs"]];
+  if(p.mode!=="vps-only")targets.push(["container","Container first"]);
+  for(const n of data.nodes)if(n.state==="active"||n.id===p.gameTarget)targets.push([n.id,n.name+" · "+n.region+(n.reason?" ("+n.reason+")":"")]);
+  const target=select("gameTarget","Preferred game relay",targets,p.gameTarget||"auto");
+  const hint=el("p",null,"hint");
+  mode.onchange=()=>{
+    target.disabled=mode.value==="off";
+    hint.textContent=target.disabled?"Saved addresses are inactive.":"Matches route TCP and UDP together for "+(p.mode==="vps-only"?"all accounts":p.canary+"% of accounts")+". Unavailable relays fall back within your limits."
+  };mode.onchange();form.append(hint);
+  const details=el("details",null,"rule"),catalogList=el("div",null,"catalog");
+  details.append(el("summary",catalog.length+" game presets"),catalogList);
+  for(const [title,...domains] of catalog){
+    const row=el("div",title);row.append(el("small",domains.join(" · ")));catalogList.append(row)
+  }
+  form.append(details);
+  const label=el("label","Game domain or public IP"),addr=el("input"),list=el("div",null,"ruleList");
+  addr.maxLength=253;addr.placeholder="play.example.com";addr.autocomplete="off";addr.name="gameAddress";
+  label.append(addr);
+  function draw(){
+    list.replaceChildren();
+    for(const value of rules){
+      const row=el("div",null,"line");
+      const remove=btn("Remove",()=>{rules.splice(rules.indexOf(value),1);draw();addr.focus()});
+      remove.setAttribute("aria-label","Remove "+value);row.append(el("b",value),remove);list.append(row)
+    }
+  }
+  addr.oninput=()=>addr.setCustomValidity("");
+  function add(){
+    const value=addr.value.trim().toLowerCase().replace(/\.$/,"");
+    let error="";
+    if(!value||/[\/*?#@\s]/.test(value)||(!value.includes(".")&&!value.includes(":")))error="Enter a hostname or public IP only.";
+    else if(rules.includes(value))error="Address already added.";
+    else if(rules.length>=32)error="Remove an address before adding another.";
+    addr.setCustomValidity(error);if(error){addr.reportValidity();return false}
+    rules.push(value);addr.value="";draw();return true
+  }
+  addr.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();add()}};
+  form.append(label,btn("Add game address",add),list,el("small","Domains include subdomains. Use an exact public IP for clients that send only IPs. Avoid shared CDN addresses. Up to 32 entries."));draw();
+  const payment=el("input"),payLabel=el("label",null,"row");
+  payment.type="checkbox";payment.name="paymentContainer";payment.checked=p.paymentContainer!==false;
+  payment.disabled=p.mode==="vps-only";payLabel.append(payment,"Prefer Container for KHPAY and ABA PayWay");
+  const submit=el("button","Save preferences","primary");submit.type="submit";
+  form.append(payLabel,el("small",payment.disabled?"VPS only keeps the Container disabled.":"Applies to recognized checkout hosts for all accounts while the Container is eligible."),submit);
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if(addr.value.trim()&&!add())return;
+    if(mode.value==="manual"&&!rules.length){addr.setCustomValidity("Add a game address first.");addr.reportValidity();return}
+    save({...p,action:"policy",revision:rev,games:mode.value,gameTarget:target.value,gameRules:rules,paymentContainer:payment.checked})
+  };
+  body.append(form);mode.focus()
 }
 function editor(node,policy=false){
   dialog(policy?"Routing settings":node?"Edit "+node.name:"Add a VPS");
@@ -166,7 +233,9 @@ function editor(node,policy=false){
     const input=Object.fromEntries(Object.entries(inputs).map(([k,v])=>[k,v()]));
     if(policy){
       if(input.automatic&&!confirm("Authorize new paid server orders up to "+usd(input.monthlyCents)+" per month?"))return;
-      save({...input,action:"policy",revision:data.revision})
+      if(input.mode==="vps-only"&&obj.gameTarget==="container"&&obj.games!=="off"&&
+         !confirm("VPS only switches the preferred game relay to Automatic. Continue?"))return;
+      save({...obj,...input,gameTarget:input.mode==="vps-only"&&obj.gameTarget==="container"?"auto":obj.gameTarget,action:"policy",revision:data.revision})
     }else{
       input.region=input.region.toUpperCase();if(input.host)input.host=input.host.toLowerCase();
       save({...input,action:node?"edit":"create",id:node?.id,revision:node?.revision})
@@ -239,6 +308,9 @@ function render(){
   $("problem").textContent=!data.configured?"Configure the FLEET_KEY Worker secret to enable server registration.":
     !original&&!ready&&(p.mode==="vps-only"||data.containerDrain)?"No relay is available. Restore a VPS or change routing.":
     !original&&data.containerDrain&&p.mode!=="vps-only"?"Container traffic is paused for new sessions. Check the transfer limit and time of the last reading.":"";
+  $("profileSummary").textContent=original?"Game and checkout preferences paused":(
+    "Gaming · "+({auto:"Automatic",manual:"Manual"}[p.games]||"Off")+"  /  Payments · "+
+    (p.mode!=="vps-only"&&p.paymentContainer!==false?"Container preferred":"Standard routing"));
   $("mode").textContent=modes[p.mode]+(!original&&p.mode!=="vps-only"?" · "+p.canary+"% rollout":"");
   $("updated").textContent="Updated "+date(data.now)+" · GMT+7";
   const stats=$("stats");stats.replaceChildren();
@@ -285,6 +357,7 @@ function render(){
     orders.append(line)
   }
 }
+$("profiles").onclick=profiles;
 $("policy").onclick=()=>editor(null,true);
 $("add").onclick=()=>editor(null);
 $("refresh").onclick=refresh;

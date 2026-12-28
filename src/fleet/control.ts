@@ -167,6 +167,12 @@ export async function manage(db:D1Database,env:FleetEnv,b:Body){
     if(p.automatic)check(providerReady(env),"Connect a provisioning provider first.");
     if(p.mode!=="off"){
       const old=await snapshot(db);
+      if(p.games!=="off"){
+        check(p.gameTarget!=="container"||p.mode!=="vps-only","VPS only cannot use a Container preference for games.");
+        if(p.gameTarget!=="auto"&&p.gameTarget!=="container")
+          check(old.nodes.some(n=>n.id===p.gameTarget),"Choose an existing game relay.");
+        check(p.games!=="manual"||p.gameRules.length>0,"Add at least one game domain or IP for manual mode.");
+      }
       check(old.nodes.some(n=>!unavailable(n,p,time())),"Activate and verify a healthy relay first. Wait for its next heartbeat and refresh.",409);
     }
     const start=billingPeriod(time(),p.day).start;

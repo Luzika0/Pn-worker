@@ -549,3 +549,48 @@ it("counts only the unpaid part, then stops the reminder if the bill is settled"
   expect(await reminders(feb-day+900)).toEqual([]);
   expect((await ok("/me")).resellerProgram.walletGap).toBeUndefined();
 });
+
+it("shows January and February separately for 10 migrated IPs plus a new wallet IP",async()=>{
+  await grant();await clock(seconds("2026-12-28"));
+  await ok(list,admin,{cents:13,revision:0},"PUT");
+  const id=await paid({quantity:10,revision:1});
+  await db.prepare("UPDATE reseller_periods SET ends_at=?,anchor_day=27 WHERE id=?").bind(seconds("2027-01-27"),id).run();
+  await paid({kind:"credit",amountCents:13,revision:1});
+  const jan=Date.parse("2027-01-01T00:00:00+07:00")/1000;
+  await ok(billing,user,{...wallet(1),revision:1,until:jan});
+  for(const account of [await ok(route),await ok(list+"/42",admin)]){
+    expect(account).toMatchObject({purchased:12,billing:{credit_cents:0,
+      coverage:[{ends_at:jan,quantity:1,slots:1},{ends_at:feb,quantity:10,slots:11}],
+      invoices:[{due_at:jan,quantity:1,paid:0},{due_at:feb,quantity:10,paid:0}]}});
+  }
+  await clock(jan+172800);
+  expect(await ok(route)).toMatchObject({purchased:11,billing:{coverage:[{ends_at:feb,quantity:10,slots:11}]}});
+});
+
+it("returns a local QR only for a validated purchase without granting access on generation",async()=>{
+  await grant();
+  const original=fetch;
+  vi.stubGlobal("fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const res=await original(input,init);
+    if(!String(input).endsWith("/qr/generate"))return res;
+    return Response.json({success:true,data:{...await res.json<object>(),qr_string:"000201010212293700001234567890",secret:"ignored"}});
+  });
+  const r=await create({quantity:10});
+  expect(r).toMatchObject({qrImage:expect.stringMatching(/^data:image\/gif;base64,/),amountCents:150});
+  expect(JSON.stringify(r)).not.toMatch(/ignored|qr_string/);
+  expect((await ok(route)).purchased).toBe(0);
+  expect((await notify()).status).toBe(200);
+  expect((await ok(route)).purchased).toBe(11);
+});
+it("identifies an upstream challenge without exposing KHPAY bodies or credentials",async()=>{
+  await grant();
+  const log=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try{
+    vi.stubGlobal("fetch",async()=>new Response("sensitive",{status:403,headers:{"cf-mitigated":"challenge"}}));
+    const r=await call(route+"/orders",user,{quantity:1,revision:0});
+    expect(r.status).toBe(503);expect(await r.text()).toMatch(/challenged/);
+    expect(log).toHaveBeenCalledWith("[KHPAY] API failure",expect.objectContaining({stage:"me",status:403}));
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/sensitive|fixture|txn_/);
+    expect((await ok(route)).purchased).toBe(0);
+  }finally{log.mockRestore()}
+});
