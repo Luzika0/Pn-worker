@@ -1,9 +1,19 @@
 import {classifyHost,type Profile} from "./profiles";
+import {sampleDiagnostic} from "../network/diagnostics";
 import {billingPeriod} from "../network/traffic";
 import {sameSecret} from "../portal/crypto";
 import {mac,nodeKey,sign,unavailable,cycleUsage,exhausted,time,snapshot,hostname,type Snapshot,type RelayNode,type FleetEnv} from "./model";
 
-type Health={until:number;latency:number;failures:number};
+type Health={until:number;latency:number;failures:number;probing?:boolean};
+export class RelayUnavailable extends Error {
+  constructor(message:"No eligible relay"|"Relay unavailable",readonly retryAfter:number){
+    super(message);
+  }
+}
+function remember(history:Map<string,Health>,name:string,next:Health){
+  if(history.size>=256&&!history.has(name))history.delete(history.keys().next().value!);
+  history.set(name,next);
+}
 type Cache={stamp:number;value:Snapshot};
 const cache=new WeakMap<D1Database,Cache>();
 const health=new Map<string,Health>();
@@ -130,32 +140,64 @@ export async function choose<T>(s:Snapshot,caller:string,colo:string,signal:Abor
   preference?:ReturnType<typeof tcpPreference>){
   const ranked=rank(s,caller,colo,time(),history,containerKey,profile);
   const order=preference?.order(ranked)??ranked;
-  if(!order.length)throw Error("No eligible relay");
+  signal.throwIfAborted();
+  let attempted=false;
   for(let i=0;i<order.length;i++){
     signal.throwIfAborted();
     const target=order[i],name=target?.id??containerKey,start=Date.now();
+    const enabled=s.policy.mode!=="off";
+    const previous=history.get(name);
+    // Another request can open a circuit while our first choice is pending.
+    // Reserve just one recovery attempt locally. The deadline also bounds
+    // the reservation if the owning Worker invocation disappears.
+    if(enabled&&previous&&previous.until>time())continue;
+    const timeout=!target&&i===order.length-1?19500:s.policy.timeout;
+    const trial=enabled&&previous?.failures
+      ?{...previous,probing:true,until:Math.ceil((start+timeout)/1000)+1}:undefined;
+    if(trial)remember(history,name,trial);
+    const current=trial??previous;
+    attempted=true;
     // A last-resort cold Container can take longer than a VPS TLS handshake.
     const deadline=new AbortController();
     const attempt=AbortSignal.any([signal,deadline.signal]);
-    const timer=setTimeout(()=>deadline.abort(),!target&&i===order.length-1?19500:s.policy.timeout);
+    const timer=setTimeout(()=>deadline.abort(),timeout);
     try{
       const value=await open(target,attempt);
-      const elapsed=Math.max(1,Date.now()-start),last=history.get(name)?.latency;
-      history.set(name,{failures:0,until:0,latency:last?Math.round(last*.75+elapsed*.25):elapsed});
+      const elapsed=Math.max(1,Date.now()-start),last=previous?.latency;
+      if(enabled&&history.get(name)===current)
+        remember(history,name,{failures:0,until:0,latency:last?Math.round(last*.75+elapsed*.25):elapsed});
       if(profile==="game"&&target&&s.policy.gameTarget==="auto"){
         if(affinity.size>=4096)affinity.delete(affinity.keys().next().value!);
         affinity.set(affinityKey(s,caller),{id:target.id,until:time()+600});
       }
       return {target,value}
     }catch{
+      if(signal.aborted&&trial&&previous&&history.get(name)===trial)history.set(name,previous);
       signal.throwIfAborted();
-      const failures=Math.min(5,(history.get(name)?.failures??0)+1);
-      if(history.size>256)history.clear();
-      if(s.policy.mode!=="off")history.set(name,{failures,until:time()+2**failures,latency:0});
-      console.warn("[Fleet] upgrade failed",{backend:name,colo,attempt:i+1,retry:i+1<order.length});
+      // Compare by identity. Completions from the same burst cannot extend
+      // the cooldown or undo a more recent successful recovery.
+      if(enabled&&history.get(name)===current){
+        const now=time();
+        const prior=previous&&now-previous.until<120?previous.failures:0;
+        const failures=Math.min(5,prior+1);
+        const delay=Math.min(32,2**failures+Math.floor(Math.random()*2**(failures-1)));
+        remember(history,name,{failures,until:now+delay,latency:0});
+      }
+      const suppressed=sampleDiagnostic("upgrade:"+name+":"+colo);
+      if(suppressed!==undefined)console.warn("[Fleet] upgrade failed",{backend:name,colo,attempt:i+1,retry:i+1<order.length,suppressed});
     }finally{clearTimeout(timer)}
   }
-  throw Error("Relay unavailable")
+  const now=time();
+  let retry=Infinity;
+  function consider(name:string){
+    const entry=history.get(name);
+    if(entry&&entry.until>now)retry=Math.min(retry,entry.probing?2:entry.until-now);
+  }
+  if(profile==="payment"||s.policy.mode!=="vps-only")consider(containerKey);
+  if(profile!=="payment")for(const node of s.nodes)consider(node.id);
+  // Without a temporary cooldown the policy snapshot can change in 10 s.
+  throw new RelayUnavailable(attempted?"Relay unavailable":"No eligible relay",
+    Math.min(32,(Number.isFinite(retry)?retry:10)+Math.floor(Math.random()*3)))
 }
 
 export async function measureContainer(db:D1Database,s:Snapshot,now:number){

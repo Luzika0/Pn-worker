@@ -2,6 +2,7 @@ import {inspectCommand,parseCounters,pressure,type Counters} from "./fleet/press
 import { RelayListener } from "./network/upgrade";
 import { DurableObject } from "cloudflare:workers";
 import {agentRequest,checkAgent,type AgentRequest} from "./portal/payment-agent";
+import {sampleDiagnostic} from "./network/diagnostics";
 
 interface RelayRuntimeEnv {
   KHPAY_API_KEY?: string;
@@ -114,10 +115,15 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
   private async upgrade(signal?:AbortSignal){
     const container=this.ctx.container;
     if(!container)throw Error("Missing relay container");
-    return this.listener.connect(container.running,()=>this.start(),attemptSignal=>
-      container.getTcpPort(8080).fetch("http://vpn:8080/ws",{
-        headers:{Upgrade:"websocket"},signal:attemptSignal
-      }),signal);
+    try{
+      return await this.listener.connect(container.running,()=>this.start(),attemptSignal=>
+        container.getTcpPort(8080).fetch("http://vpn:8080/ws",{
+          headers:{Upgrade:"websocket"},signal:attemptSignal
+        }),signal);
+    }catch(error){
+      if(!signal?.aborted)this.paymentReadyUntil=0;
+      throw error;
+    }
   }
   async fetch(request:Request):Promise<Response>{
     if(new URL(request.url).pathname!=="/udp"||request.headers.get("Upgrade")?.toLowerCase()!=="websocket")return new Response(null,{status:404});
@@ -131,7 +137,8 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
         message==="Relay upgrade unavailable"?"warm_upgrade_failed":
         message==="Relay upgrade rejected"?"upgrade_rejected":"startup_failed";
       const status=reason==="listener_timeout"?503:502;
-      console.error("[PnRelay]",reason);
+      const suppressed=sampleDiagnostic("listener:"+reason);
+      if(suppressed!==undefined)console.error("[PnRelay]",reason,{suppressed});
       return new Response(null,{status});
     }
     const key=await this.ctx.storage.get<string>("service-uuid");
@@ -145,14 +152,16 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
   async preparePayment(pressure:string):Promise<boolean>{
     const c=this.ctx.container;
     if(!c||!this.env.KHPAY_API_KEY?.trim()||this.underPressure(pressure))return false;
-    if(c.running&&Date.now()<this.paymentReadyUntil)return true;
+    if(!c.running)this.paymentReadyUntil=0;
+    if(Date.now()<this.paymentReadyUntil)return true;
     this.checkingPayment??=(async()=>{
       await this.probe();
       await checkAgent(c);
-      this.paymentReadyUntil=Date.now()+3000;
+      if(!c.running)return false;
+      this.paymentReadyUntil=Date.now()+30000;
       return true;
     })().finally(()=>{this.checkingPayment=undefined});
-    return this.checkingPayment;
+    return await this.checkingPayment&&c.running&&!this.underPressure(pressure);
   }
   async sendPayment(request:AgentRequest,pressure:string){
     if(!await this.preparePayment(pressure))throw Error("Payment connection unavailable");

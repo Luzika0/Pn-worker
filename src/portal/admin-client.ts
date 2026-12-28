@@ -491,8 +491,15 @@ $("createForm").onsubmit=action(async()=>{
  $("createForm").reset();$("generateUuid").click();$("search").value="";await load();showView("accounts");notice("Account created.");
 });
 $("refresh").onclick=action(()=>view==="business"?loadReport():Promise.all([load(),loadTraffic()]));
-document.addEventListener("visibilitychange",()=>{if(active&&!document.hidden)load().catch(error)});
-setInterval(refreshLive,5000);
-setInterval(()=>{if(active&&!loading&&!document.hidden&&!$("directory").hidden)load().catch(error)},30000);
+// Full directory loads already include live IPs. Keep only one poll clock.
+let fullRefresh=false;
+function pollDirectory(full){
+  if(!active||loading||polling||document.hidden||$("directory").hidden)return;
+  fullRefresh=!full;
+  if(full)return load().catch(error);
+  return refreshLive();
+}
+document.addEventListener("visibilitychange",()=>pollDirectory(true));
+setInterval(()=>pollDirectory(fullRefresh),15000);
 boot().catch(e=>{if(e.status!==401){if(!active)signOut();notice(e.message)}});
 `;

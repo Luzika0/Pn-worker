@@ -632,3 +632,26 @@ it("pauses reseller top-ups and IP sales before reserving any order on a failed 
   expect(prepare).toHaveBeenCalledTimes(2);expect(send).not.toHaveBeenCalled();
   expect(await db.prepare("SELECT id FROM reseller_orders").first()).toBeNull();
 });
+
+it("backs off failing reseller sweeps while a signed webhook can settle immediately and just once",async()=>{
+  const {id}=await buy(10);
+  await db.prepare("UPDATE reseller_orders SET created_at=unixepoch()-20000,expires_at=unixepoch()-19820 WHERE id=?").bind(id).run();
+  const original=fetch;
+  const failed=vi.fn(async()=>new Response(null,{status:503}));
+  vi.stubGlobal("fetch",failed);
+  await reconcilePortal(config);
+  await reconcilePortal(config);
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(await db.prepare("SELECT checked_at FROM reseller_orders WHERE id=?").bind(id).first("checked_at")).toBeGreaterThan(0);
+  await db.prepare("UPDATE reseller_orders SET checked_at=unixepoch()-1820 WHERE id=?").bind(id).run();
+  await reconcilePortal(config);
+  expect(failed).toHaveBeenCalledTimes(1);
+  await db.prepare("UPDATE reseller_orders SET checked_at=unixepoch()-3601 WHERE id=?").bind(id).run();
+  await reconcilePortal(config);
+  expect(failed).toHaveBeenCalledTimes(2);
+  expect((await ok(route)).purchased).toBe(0);
+  vi.stubGlobal("fetch",original);
+  expect((await notify()).ok).toBe(true);
+  expect((await notify()).ok).toBe(true);
+  expect((await ok(route)).purchased).toBe(11);
+});

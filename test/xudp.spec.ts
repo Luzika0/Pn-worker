@@ -59,6 +59,19 @@ it("never forwards unchecked tail bytes, extra sessions, private targets or inva
     await expect(stream.read()).rejects.toThrow();
   }
 });
+it("validates complete Keep frames in place and checks every split and trailing frame",async()=>{
+  const stream=xudpChannel(input(start,keep,join(keep,frame([0,1,2,1]))),initial,initial.address,vi.fn());
+  expect(await stream.read()).toEqual(start);
+  expect(await stream.read()).toBe(keep);
+  expect(await stream.read()).toEqual(keep);
+  await expect(stream.read()).rejects.toThrow("Disable mux");
+  for(let split=1;split<keep.length;split++){
+    const parts=xudpChannel(input(join(start,keep.slice(0,split)),keep.slice(split)),initial,initial.address,vi.fn());
+    expect(await parts.read()).toEqual(start);
+    expect(await parts.read()).toEqual(keep);
+    expect(await parts.read()).toBeNull();
+  }
+});
 it("bounds peer changes per UDP session",async()=>{
   const changes=Array.from({length:16},(_,i)=>frame([0,0,2,1,2,13,150,1,8,8,4,i+1]));
   const stream=xudpChannel(input(start,...changes),initial,initial.address,async h=>h);

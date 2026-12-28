@@ -468,3 +468,40 @@ it("uses the original Worker path only when the operator turns the preference of
   expect(f.getByName).not.toHaveBeenCalled();
   expect(calls).toEqual(["/qr/generate"]);
 });
+
+it("backs off an old failed scheduled check but lets the owner verify immediately",async()=>{
+  const {id}=await start();
+  await db.prepare("UPDATE portal_checkouts SET created_at=unixepoch()-2400 WHERE id=?").bind(id).run();
+  await db.prepare("UPDATE portal_khpay SET expires_at=unixepoch()-2220 WHERE order_id=?").bind(id).run();
+  const original=fetch;
+  const failed=vi.fn(async()=>new Response(null,{status:503}));
+  vi.stubGlobal("fetch",failed);
+  await reconcilePortal(config);
+  expect(failed).toHaveBeenCalledTimes(1);
+  const row=await db.prepare("SELECT checked_at,state FROM portal_checkouts WHERE id=?").bind(id).first<{checked_at:number;state:string}>();
+  expect(row?.state).toBe("pending");
+  expect(row!.checked_at).toBeGreaterThan(0);
+  await db.prepare("UPDATE portal_checkouts SET checked_at=unixepoch()-330 WHERE id=?").bind(id).run();
+  await reconcilePortal(config);
+  expect(failed).toHaveBeenCalledTimes(1);
+  vi.stubGlobal("fetch",original);
+  expect(await (await request("/orders/"+id+"/check",{})).json()).toMatchObject({state:"paid"});
+  await reconcilePortal(config);
+  expect(await managed()).toMatchObject({revision:1});
+  expect(calls.filter(x=>x.startsWith("/qr/check/"))).toHaveLength(1);
+});
+
+it("limits background verification concurrency and keeps processing after individual failures",async()=>{
+  const {sweep}=await import("../src/portal/reconciliation");
+  let active=0,peak=0;
+  const visits:number[]=[];
+  const failed=await sweep(Array.from({length:10},(_,i)=>i),async i=>{
+    visits.push(i);peak=Math.max(++active,peak);
+    await Promise.resolve();
+    active--;
+    if(i%2===0)throw Error("fixture");
+  });
+  expect(peak).toBe(2);
+  expect(failed).toBe(5);
+  expect(visits).toEqual([0,1,2,3,4,5,6,7,8,9]);
+});

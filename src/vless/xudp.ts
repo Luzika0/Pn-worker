@@ -59,7 +59,8 @@ export function xudpChannel(client:ByteChannel, initial:{address:string;port:num
   // One pinned destination per host:port for this connection only.
   const key=(name:string,port:number)=>name.toLowerCase()+"|"+port;
   const pins=new Map([[key(initial.address,initial.port),ipTarget(ip,initial.port)]]);
-  let pending:Uint8Array=new Uint8Array(0), first=true;
+  const empty=new Uint8Array(0);
+  let pending:Uint8Array=empty, first=true;
 
   // Frames may be split across WebSockets, or packed into a single message.
   // Buffer at most one partial datagram in addition to the bounded input queue.
@@ -88,6 +89,23 @@ export function xudpChannel(client:ByteChannel, initial:{address:string;port:num
     close:code=>client.close(code),
     write:b=>client.write(b), // The Rust peer already returns VLESS + XUDP response frames.
     async read(){
+      if(!pending.length){
+        const part=await client.read();
+        if(!part)return null;
+        pending=part;
+      }
+      // A complete Keep frame without a new address already uses the pinned
+      // target. Validate its session, flags and exact datagram boundary before
+      // forwarding the view. Leave every following frame for its own check.
+      if(!first&&pending.length>=8&&metaLength(pending)===4){
+        target(pending.subarray(2,6),false);
+        const end=8+datagramLength(pending,6);
+        if(end<=pending.length){
+          const frame=end===pending.length?pending:pending.subarray(0,end);
+          pending=end===pending.length?empty:pending.subarray(end);
+          return frame;
+        }
+      }
       const length=await take(2,true);
       if (!length) return null;
       const dest=target((await take(metaLength(length)))!,first);

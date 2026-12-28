@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import {build} from "esbuild";
 const {outputFiles}=await build({
-  stdin:{contents:'export {relayTcp} from "./src/network/relay";export {webChannel} from "./src/network/channel";',resolveDir:process.cwd()},
+  stdin:{contents:'export {relayTcp} from "./src/network/relay";export {webChannel} from "./src/network/channel";export {xudpChannel} from "./src/vless/xudp";',resolveDir:process.cwd()},
   bundle:true,write:false,platform:"node",format:"esm"
 });
-const {relayTcp,webChannel}=await import("data:text/javascript;base64,"+Buffer.from(outputFiles[0].contents).toString("base64"));
+const {relayTcp,webChannel,xudpChannel}=await import("data:text/javascript;base64,"+Buffer.from(outputFiles[0].contents).toString("base64"));
 
 async function run(count,viaWs){
   const packet=new Uint8Array(1432);
@@ -47,3 +47,23 @@ for(const ws of [false,true]){
   console.log(JSON.stringify({source:ws?"WebSocket":"byte stream",packets:100000,bytesPerPacket:1432,
     medianLocalCpuMs:results.sort((a,b)=>a-b)[4]}));
 }
+
+// Compare parser work for a call on a single already-pinned destination.
+async function call(count){
+  const first=Uint8Array.of(0,12,0,0,1,1,2,13,150,1,8,8,8,8,0,1,42);
+  const keep=Uint8Array.of(0,4,0,0,2,1,0,128,...new Uint8Array(128));
+  let i=0,bytes=0;
+  const stream=xudpChannel({async read(){return i++===0?first:keep}},
+    {address:"8.8.8.8",port:3478},"8.8.8.8",async()=>{throw Error("Unexpected DNS")});
+  assert.deepEqual(await stream.read(),first);
+  const start=process.cpuUsage();
+  for(let j=0;j<count;j++)bytes+=(await stream.read()).length;
+  const cpu=process.cpuUsage(start);
+  assert.equal(bytes,keep.length*count);
+  return (cpu.user+cpu.system)/1000;
+}
+await call(20000);
+const samples=[];
+for(let i=0;i<9;i++)samples.push(await call(100000));
+console.log(JSON.stringify({source:"XUDP Keep",datagrams:100000,bytesPerDatagram:128,
+  medianLocalCpuMs:samples.sort((a,b)=>a-b)[4]}));

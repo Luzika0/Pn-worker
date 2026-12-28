@@ -1,3 +1,4 @@
+import { sampleDiagnostic } from "../src/network/diagnostics";
 import { it, expect, vi } from "vite-plus/test";
 import { webChannel } from "../src/network/channel";
 import { relayTcp, type ByteChannel } from "../src/network/relay";
@@ -230,4 +231,42 @@ it("keeps immediate sends synchronous and applies the drain guard only during ba
   await drain;
   expect(ws.send).toHaveBeenCalledTimes(2);
   channel.close();
+});
+
+it("coalesces queued short frames without waiting for more bytes or crossing large frames",async()=>{
+  const {channel,receive}=socket();
+  const original=Uint8Array.from({length:16384},(_,i)=>i%239);
+  for(let i=0;i<original.length;i+=128)receive(original.slice(i,i+128));
+  const large=new Uint8Array(16384).fill(239);
+  receive(large);
+  receive(Uint8Array.of(5,7));
+  const output=new Uint8Array(original.length);
+  let offset=0,reads=0;
+  while(offset<original.length){
+    const part=(await channel.read())!;
+    output.set(part,offset);offset+=part.length;reads++;
+  }
+  expect(reads).toBe(4);
+  expect(output.every((b,i)=>original[i]===b)).toBe(true);
+  expect((await channel.read())!.buffer).toBe(large.buffer);
+  expect(await channel.read()).toEqual(Uint8Array.of(5,7));
+  channel.close();
+});
+
+it("delivers an advisory overload close over a Workers WebSocket pair",async()=>{
+  const [peer,server]=Object.values(new WebSocketPair());
+  const channel=webChannel(server);
+  const done=Promise.withResolvers<CloseEvent>();
+  peer.addEventListener("close",event=>done.resolve(event));
+  peer.accept();
+  channel.fail(1013,undefined,6);
+  await expect(done.promise).resolves.toMatchObject({code:1013,reason:"Retry in 6s"});
+});
+
+it("reports the first fault per label and counts repeats without a flush timer",()=>{
+  expect(sampleDiagnostic("test-vps",10)).toBe(0);
+  for(let i=0;i<200;i++)expect(sampleDiagnostic("test-vps",100+i)).toBeUndefined();
+  expect(sampleDiagnostic("test-client",301)).toBe(0);
+  expect(sampleDiagnostic("test-vps",10010)).toBe(200);
+  expect(sampleDiagnostic("test-vps",20010)).toBe(0);
 });

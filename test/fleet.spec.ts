@@ -414,3 +414,68 @@ it("cannot downgrade payment traffic on a failed Container, cooldown or stale bu
     expect(rank({...s,observed:now-900},"case","SIN",now,history,"primary","payment")).toEqual([]);
   }
 });
+
+it("counts a failed burst once and admits a single retry until the backend recovers",async()=>{
+  const s=table(),history=new Map(),signal=new AbortController().signal;
+  s.policy.mode="vps-only";s.nodes.length=1;
+  const id=s.nodes[0].id;
+  const gate=Promise.withResolvers<string>();
+  const dial=vi.fn(()=>gate.promise);
+  const session=()=>choose(s,"member","PNH",signal,dial,history);
+  const burst=Promise.allSettled(Array.from({length:32},session));
+  expect(dial).toHaveBeenCalledTimes(32);
+  gate.reject(Error("offline"));
+  expect((await burst).filter(r=>r.status==="rejected")).toHaveLength(32);
+  expect(history.get(id)).toMatchObject({failures:1});
+  await expect(session()).rejects.toMatchObject({message:"No eligible relay",retryAfter:expect.any(Number)});
+  expect(dial).toHaveBeenCalledTimes(32);
+  history.get(id).until=time()-1;
+  const trial=Promise.withResolvers<string>();
+  dial.mockImplementation(()=>trial.promise);
+  const first=session();
+  const peers=await Promise.allSettled(Array.from({length:20},session));
+  expect(peers.every(r=>r.status==="rejected")).toBe(true);
+  expect(dial).toHaveBeenCalledTimes(33);
+  trial.reject(Error("offline"));
+  await expect(first).rejects.toThrow("Relay unavailable");
+  expect(history.get(id)).toMatchObject({failures:2});
+  expect(history.get(id).until).toBeGreaterThanOrEqual(time()+3);
+  history.get(id).until=time()-1;
+  dial.mockResolvedValue("ready");
+  expect((await session()).value).toBe("ready");
+  expect(history.get(id)).toMatchObject({failures:0,until:0});
+});
+
+it("rechecks a fallback chosen before a failure and releases cancelled trial reservations",async()=>{
+  const s=table(),history=new Map(),ac=new AbortController();
+  s.policy.mode="vps-only";
+  const [first,second]=rank(s,"a","SIN",now,history);
+  const dial=vi.fn(async()=>{
+    history.set(second!.id,{failures:1,until:time()+5,latency:0});
+    throw Error("offline");
+  });
+  await expect(choose(s,"a","SIN",ac.signal,dial,history)).rejects.toThrow("Relay unavailable");
+  expect(dial).toHaveBeenCalledTimes(1);
+  const prior={failures:1,until:time()-1,latency:0};
+  history.set(first!.id,prior);
+  await expect(choose(s,"a","SIN",ac.signal,async()=>{ac.abort();throw Error()},history)).rejects.toThrow();
+  expect(history.get(first!.id)).toBe(prior);
+  expect(rank(s,"a","SIN",time(),history)).toEqual([first]);
+});
+
+it("ignores an old failed dial after recovery and keeps a different backend available during a trial",async()=>{
+  const s=table(),history=new Map(),signal=new AbortController().signal;
+  s.policy.mode="vps-only";
+  const [first,second]=rank(s,"a","SIN",now,history);
+  const delayed=Promise.withResolvers<string>();
+  const late=choose(s,"a","SIN",signal,()=>delayed.promise,history);
+  history.set(first!.id,{failures:1,until:time()-1,latency:0});
+  const recovering=Promise.withResolvers<string>();
+  const probe=choose(s,"a","SIN",signal,()=>recovering.promise,history);
+  const other=await choose(s,"a","SIN",signal,async()=>"fine",history);
+  expect(other.target).toBe(second);
+  recovering.resolve("ready");await probe;
+  delayed.reject(Error("old failure"));
+  await expect(late).rejects.toThrow();
+  expect(history.get(first!.id).failures).toBe(0);
+});

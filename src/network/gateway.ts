@@ -1,7 +1,8 @@
 import {paymentHost,type Profile} from "../fleet/profiles";
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
-import {choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference} from "../fleet/routing";
+import {choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable} from "../fleet/routing";
+import {sampleDiagnostic} from "./diagnostics";
 import {configured,type Policy} from "../fleet/model";
 import { connect } from "cloudflare:sockets";
 import { classifyVless, type RouteDecision } from "../vless/hybrid";
@@ -333,9 +334,11 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
             const opened = Date.now();
             const slow=opened-setupStart>=1000;
-            if (slow || configured(tuning)&&Math.random()<0.01) {
+            const timing=slow?sampleDiagnostic("slow:"+colo+":"+backend+":"+transport):
+                configured(tuning)&&Math.random()<0.01?0:undefined;
+            if (timing!==undefined) {
                 console.info(slow?"[VPN Timing] slow_setup":"[VPN Timing] sample",{
-                    colo, backend, transport, admissionMs:admitted-setupStart, dnsMs:resolved-admitted,
+                    colo, backend, transport, suppressed:timing, admissionMs:admitted-setupStart, dnsMs:resolved-admitted,
                     connectMs:opened-resolved, totalMs:opened-setupStart
                 });
             }
@@ -356,30 +359,41 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
     } catch (error) {
         if (error instanceof PeerClosed) return;
         const reason = gatewayReason(error);
+        const signature=[stage,reason,transport,colo,backend].join(":");
         if (error instanceof NegativeAnswer) {
-            console.warn("[VPN DNS]",reason,{stage,transport,colo,cached:error.cached});
+            const suppressed=sampleDiagnostic(signature+":"+error.cached);
+            if(suppressed!==undefined)console.warn("[VPN DNS]",reason,{stage,transport,colo,cached:error.cached,suppressed});
             client.fail(1011);
             return;
         }
         if (policy.has(reason)) {
-            console.info("[VPN Policy]",stage,reason,transport);
+            const suppressed=sampleDiagnostic(signature);
+            if(suppressed!==undefined)console.info("[VPN Policy]",stage,reason,transport,{suppressed});
             client.fail(1008);
             return;
         }
         if (error instanceof ProtocolError) {
-            console.warn("[VPN Client]",stage,reason);
+            const suppressed=sampleDiagnostic(signature);
+            if(suppressed!==undefined)console.warn("[VPN Client]",stage,reason,{suppressed});
             client.fail(1008);
             return;
         }
         if (error instanceof SocketFault) {
-            const detail={stage,reason,transport,side:error.side,code:error.code??"no_code",colo,backend,
-                elapsedMs:Date.now()-began,clientData:client.receivedBytes>0,
-                relayPayload:relayChannel?relayChannel.receivedBytes>2:undefined};
-            if(error.side==="client"&&error.code===1006){
-                console.warn("[VPN Disconnect] client 1006",detail);
-                return;
+            const relayPayload=relayChannel?relayChannel.receivedBytes>2:undefined;
+            const suppressed=sampleDiagnostic(signature+":"+error.side+":"+error.code+":"+relayPayload);
+            const disconnected=error.side==="client"&&error.code===1006;
+            if(suppressed!==undefined){
+                const detail={stage,reason,transport,side:error.side,code:error.code??"no_code",colo,backend,
+                    elapsedMs:Date.now()-began,clientData:client.receivedBytes>0,relayPayload,suppressed};
+                if(disconnected)console.warn("[VPN Disconnect] client 1006",detail);
+                else console.error("[VPN Gateway]",stage,reason,detail);
             }
-            console.error("[VPN Gateway]",stage,reason,detail);
+            if(disconnected)return;
+        } else if(error instanceof RelayUnavailable){
+            const suppressed=sampleDiagnostic(signature);
+            if(suppressed!==undefined)console.error("[VPN Gateway]",stage,reason,transport,colo,backend,{suppressed,retryAfter:error.retryAfter});
+            client.fail(1013,undefined,error.retryAfter);
+            throw error;
         } else {
             console.error("[VPN Gateway]",stage,reason,transport,colo,backend);
         }

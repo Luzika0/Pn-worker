@@ -1,10 +1,11 @@
 import { HttpError } from "./accounts";
 import { randomHex } from "./crypto";
 import * as khpay from "./khpay";
+import {dueForCheck,sweep} from "./reconciliation";
 import {billingReady,sellerPrice,invoiceKey,invoiceSQL,validQuantity,settlePurchase} from "./reseller-billing";
 
 type Order={kind?:string;id:string;owner:string;quantity:number;unit_cents:number;transaction_id:string|null;
-  expires_at:number;paid_at:number|null;closed:string|null};
+  expires_at:number;paid_at:number|null;closed:string|null;checked_at:number};
 const now=()=>Math.floor(Date.now()/1000);
 function summary(o:Order){
   return {id:o.id,kind:o.kind,quantity:o.quantity,bonus:o.kind==="credit"?0:Math.floor(o.quantity/10),amount:o.unit_cents*o.quantity,
@@ -55,10 +56,15 @@ export async function buy(db:D1Database,key:khpay.Merchant,base:string,owner:str
     throw error;
   }
 }
-async function verify(db:D1Database,key:khpay.Merchant,o:Order){
+async function verify(db:D1Database,key:khpay.Merchant,o:Order,scheduled=false){
   if(o.paid_at)return summary(o);
   if(!o.transaction_id)throw new HttpError(409,"Payment registration pending");
-  const state=await khpay.check(key,o.transaction_id,o.id,o.quantity*o.unit_cents);
+  const state=await khpay.check(key,o.transaction_id,o.id,o.quantity*o.unit_cents).catch(async error=>{
+    if(scheduled)await db.prepare(`UPDATE reseller_orders SET checked_at=unixepoch()
+      WHERE id=? AND checked_at=? AND transaction_id=? AND paid_at IS NULL AND closed IS NULL`)
+      .bind(o.id,o.checked_at,o.transaction_id).run();
+    throw error;
+  });
   if(state==="paid"){
     await settlePurchase(db,o);
   }else{
@@ -91,8 +97,8 @@ export async function purchaseEvent(db:D1Database,key:khpay.Merchant,event:{id:s
 }
 export async function reconcilePurchases(db:D1Database,key:khpay.Merchant){
   const rows=await db.prepare(`SELECT * FROM reseller_orders WHERE paid_at IS NULL AND transaction_id IS NOT NULL
-    AND closed IS NULL AND checked_at<unixepoch()-60 AND created_at>unixepoch()-86400
+    AND closed IS NULL AND ${dueForCheck("reseller")} AND created_at>unixepoch()-86400
     ORDER BY checked_at,created_at LIMIT 10`).all<Order>();
-  const checked=await Promise.allSettled(rows.results.map(o=>verify(db,key,o)));
-  if(checked.some(r=>r.status==="rejected"))console.warn("[KHPAY] Reseller payment check pending");
+  const failed=await sweep(rows.results,o=>verify(db,key,o,true));
+  if(failed)console.warn("[KHPAY] Reseller payment check pending",{failed});
 }

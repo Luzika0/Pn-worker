@@ -4,6 +4,7 @@ import { HttpError } from "./accounts";
 import { randomHex } from "./crypto";
 import type { Plan } from "./plans";
 import * as khpay from "./khpay";
+import {dueForCheck,sweep} from "./reconciliation";
 
 export interface CheckoutEnv {
   paymentRoute?:khpay.Merchant["route"];
@@ -88,10 +89,16 @@ function summary(order:Order){
   return {id:order.id,state:order.state==="paid"?"paid":order.closed??(order.expires_at<=now()?"expired":"pending")};
 }
 
-async function verify(db:D1Database,env:CheckoutEnv,order:Order){
+async function verify(db:D1Database,env:CheckoutEnv,order:Order,scheduled=false){
   if(order.state==="paid")return summary(order);
   if(!order.transaction_id)throw new HttpError(409,"Checkout has no transaction yet");
-  const state=await khpay.check(merchant(env),order.transaction_id,order.id,order.amount_cents);
+  const state=await khpay.check(merchant(env),order.transaction_id,order.id,order.amount_cents).catch(async error=>{
+    if(scheduled)await db.prepare(`UPDATE portal_checkouts SET checked_at=unixepoch()
+      WHERE id=? AND checked_at=? AND state='pending' AND EXISTS
+      (SELECT 1 FROM portal_khpay WHERE order_id=? AND transaction_id=? AND closed IS NULL)`)
+      .bind(order.id,order.checked_at,order.id,order.transaction_id).run();
+    throw error;
+  });
   const t=now();
   // The existing D1 trigger grants or renews exactly once in this same write.
   if(state==="paid"){
@@ -150,8 +157,8 @@ export async function reconcilePayments(db:D1Database,env:CheckoutEnv){
   if(!configured(env))return;
   const t=now();
   const rows=await db.prepare(selectOrder(await offersReady(db))+` AND c.state='pending' AND k.closed IS NULL AND k.transaction_id IS NOT NULL
-    AND c.checked_at<? AND c.created_at>? ORDER BY c.checked_at,c.created_at LIMIT 10`).bind(t-60,t-86400).all<Order>();
-  const results=await Promise.allSettled(rows.results.map(row=>verify(db,env,row)));
-  if(results.some(result=>result.status==="rejected"))console.warn("[KHPAY] Pending transaction verification failed");
+    AND ${dueForCheck("customer")} AND c.created_at>? ORDER BY c.checked_at,c.created_at LIMIT 10`).bind(t-86400).all<Order>();
+  const failed=await sweep(rows.results,row=>verify(db,env,row,true));
+  if(failed)console.warn("[KHPAY] Pending transaction verification failed",{failed});
   await reconcilePurchases(db,merchant(env)).catch(error=>{if(!/no such table: (main\.)?reseller_orders/i.test(String(error)))throw error;});
 }

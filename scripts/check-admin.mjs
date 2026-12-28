@@ -17,7 +17,17 @@ async function checkPortal(){
   const p=await browser.newPage({viewport:{width:1440,height:900},hasTouch:true});
   p.setDefaultTimeout(4500);
   const base="https://pn-cam.invalid";
-  const errors=[],calls=[];
+  const errors=[],calls=[],directoryReads=[];
+  // Drive the admin timer deterministically without real 30-second waits.
+  await p.addInitScript(()=>{
+    if(location.pathname!=="/admin")return;
+    const original=window.setInterval;
+    window.directoryTimers=[];
+    window.setInterval=(fn,ms,...args)=>{
+      if([5000,15000,30000].includes(ms))return window.directoryTimers.push({fn,ms});
+      return original(fn,ms,...args);
+    };
+  });
   let mediaRequests=0,appNavigation="";
   const cdp=await p.context().newCDPSession(p);
   await cdp.send("Page.enable");
@@ -56,6 +66,7 @@ async function checkPortal(){
       return r.fulfill({headers:Object.fromEntries(res.headers),body:await res.text()});
     }
     const path=url.pathname.slice("/api/portal/".length);
+    if(["admin/accounts","admin/members","admin/live"].includes(path))directoryReads.push(path);
     if(path==="me"&&guest)return r.fulfill({status:401,json:{error:"Sign in first"}});
     if(req.method()!=="GET")calls.push([path,req.postDataJSON()]);
     if(path==="admin/khpay"&&accountChallenge){
@@ -122,6 +133,20 @@ async function checkPortal(){
   await p.goto(base+"/admin");
   await p.waitForSelector("#accounts tr");
   await p.evaluate(()=>document.fonts.ready);
+  assert.deepEqual(await p.evaluate(()=>window.directoryTimers.map(t=>t.ms)),[15000]);
+  directoryReads.length=0;
+  await p.evaluate(()=>Promise.all([window.directoryTimers[0].fn(),window.directoryTimers[0].fn()]));
+  assert.deepEqual(directoryReads,["admin/live"]);
+  directoryReads.length=0;
+  await p.evaluate(()=>window.directoryTimers[0].fn());
+  assert.deepEqual(directoryReads.sort(),["admin/accounts","admin/live","admin/members"]);
+  directoryReads.length=0;
+  await p.evaluate(async()=>{
+    Object.defineProperty(document,"hidden",{value:true,configurable:true});
+    await window.directoryTimers[0].fn();
+    delete document.hidden;
+  });
+  assert.deepEqual(directoryReads,[]);
   assert.equal(await p.locator("#sellerBadge").innerText(),"2");
   assert.equal(await p.getByRole("link",{name:/^Resellers/}).getAttribute("href"),"/admin/resellers");
   assert.equal(await p.getByRole("link",{name:"Servers",exact:true}).getAttribute("href"),"/admin/infrastructure");

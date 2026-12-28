@@ -26,31 +26,38 @@ class ReceiveQueue {
 
     get empty() { return this.size === 0; }
 
+    // Make the one view we need when a block is sealed, instead of allocating
+    // a new subarray for every tiny frame written to the same block.
+    private seal() {
+        if (!this.tail) return;
+        this.blocks[this.blocks.length - 1] = this.tail.subarray(0, this.length);
+        this.tail = undefined;
+    }
     enqueue(bytes: Uint8Array, first = false) {
         if (!bytes.length) return true;
         if (this.size + bytes.length > RECEIVE_BYTES) return false;
         this.size += bytes.length;
         if (first) {
             this.blocks.unshift(bytes);
-        } else if (this.blocks.length < 16 || bytes.length >= BLOCK) {
-            this.tail = undefined;
+        } else if (bytes.length >= BLOCK || (!this.tail && this.blocks.length < 3)) {
+            this.seal();
             this.blocks.push(bytes);
         } else {
             if (!this.tail || this.length + bytes.length > BLOCK) {
+                this.seal();
                 this.tail = new Uint8Array(BLOCK);
                 this.length = 0;
                 this.blocks.push(this.tail);
             }
             this.tail.set(bytes, this.length);
             this.length += bytes.length;
-            this.blocks[this.blocks.length - 1] = this.tail.subarray(0, this.length);
         }
         return true;
     }
 
     shift() {
+        if (this.blocks.length === 1) this.seal();
         const bytes = this.blocks.shift()!;
-        if (!this.blocks.length) this.tail = undefined;
         this.size -= bytes.length;
         return bytes;
     }
@@ -65,7 +72,7 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
     // One pump reads each channel. Deliver a waiting read directly instead of
     // enqueueing, scheduling another continuation, then shifting every frame.
     let pending:PromiseWithResolvers<Uint8Array|null>|undefined;
-    const finish = (code: number, reason?:Error) => {
+    const finish = (code: number, reason?:Error, retryAfter?:number) => {
         if (signal.aborted) return;
         reason??=new PeerClosed();
         stop.abort(reason);
@@ -75,7 +82,7 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
             pending=undefined;
         }
         if (ws.readyState===3) return;
-        try { ws.close(code, code === 1000 ? "closed" : "Unavailable"); } catch { }
+        try { ws.close(code, retryAfter ? "Retry in "+retryAfter+"s" : code === 1000 ? "closed" : "Unavailable"); } catch { }
     };
     const close = (code:1000|1011=1000) => finish(code);
     const ensureOpen = () => {
