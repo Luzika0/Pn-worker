@@ -6,6 +6,7 @@ import type { Plan } from "./plans";
 import * as khpay from "./khpay";
 
 export interface CheckoutEnv {
+  paymentRoute?:khpay.Merchant["route"];
   KHPAY_MODE?:string;
   KHPAY_API_KEY?:string;
   KHPAY_WEBHOOK_SECRET?:string;
@@ -14,9 +15,9 @@ export interface CheckoutEnv {
 export function configured(env:CheckoutEnv){
   return !!env.KHPAY_API_KEY?.trim() && !!env.KHPAY_WEBHOOK_SECRET?.trim();
 }
-function apiKey(env:CheckoutEnv){
+export function merchant(env:CheckoutEnv):khpay.Merchant{
   if(!configured(env))throw new HttpError(503,"KHPAY is not configured");
-  return env.KHPAY_API_KEY!.trim();
+  return {key:env.KHPAY_API_KEY!.trim(),route:env.paymentRoute};
 }
 
 type Order={
@@ -37,7 +38,9 @@ export async function createOrder(db:D1Database,env:CheckoutEnv,owner:string,pla
     throw new HttpError(503,"Calendar-month checkout is unavailable until the database upgrade.");
   const code=rawCoupon===undefined?null:couponCode(rawCoupon);
   if(code&&!await offersReady(db))throw new HttpError(503,"Offers unavailable.");
-  const key=apiKey(env),id=randomHex(10),t=now();
+  const key=merchant(env);
+  await key.route?.prepare();
+  const id=randomHex(10),t=now();
   // Reserve before requesting a QR. Concurrent taps for the same plan share
   // one outstanding order. The local order ID also keys KHPAY idempotency.
   const statements=[
@@ -88,7 +91,7 @@ function summary(order:Order){
 async function verify(db:D1Database,env:CheckoutEnv,order:Order){
   if(order.state==="paid")return summary(order);
   if(!order.transaction_id)throw new HttpError(409,"Checkout has no transaction yet");
-  const state=await khpay.check(apiKey(env),order.transaction_id,order.id,order.amount_cents);
+  const state=await khpay.check(merchant(env),order.transaction_id,order.id,order.amount_cents);
   const t=now();
   // The existing D1 trigger grants or renews exactly once in this same write.
   if(state==="paid"){
@@ -113,7 +116,7 @@ export async function customerOrder(db:D1Database,env:CheckoutEnv,id:string,owne
   if(order.state==="paid"||order.closed)return summary(order);
   const result=await verify(db,env,order);
   if(action==="expire"&&result.state==="pending"&&order.transaction_id){
-    await khpay.expire(apiKey(env),order.transaction_id);
+    await khpay.expire(merchant(env),order.transaction_id);
     await db.prepare("UPDATE portal_khpay SET closed='cancelled' WHERE order_id=? AND closed IS NULL").bind(id).run();
     return summary(await find(db,id,owner));
   }
@@ -130,10 +133,10 @@ export async function customerReturn(db:D1Database,env:CheckoutEnv,owner:string,
 }
 
 export async function webhook(db:D1Database,env:CheckoutEnv,headers:Headers,raw:Uint8Array<ArrayBuffer>){
-  apiKey(env);
+  merchant(env);
   const event=await khpay.signedEvent(headers,raw,env.KHPAY_WEBHOOK_SECRET!);
   if(!event)return;
-  if(event.id.startsWith("rs_"))return purchaseEvent(db,apiKey(env),event);
+  if(event.id.startsWith("rs_"))return purchaseEvent(db,merchant(env),event);
   const order=await find(db,event.id);
   if(!order.transaction_id)throw new HttpError(503,"Payment registration pending");
   if(order.transaction_id!==event.tx||order.amount_cents!==event.amount)throw new HttpError(409,"Payment mismatch");
@@ -150,5 +153,5 @@ export async function reconcilePayments(db:D1Database,env:CheckoutEnv){
     AND c.checked_at<? AND c.created_at>? ORDER BY c.checked_at,c.created_at LIMIT 10`).bind(t-60,t-86400).all<Order>();
   const results=await Promise.allSettled(rows.results.map(row=>verify(db,env,row)));
   if(results.some(result=>result.status==="rejected"))console.warn("[KHPAY] Pending transaction verification failed");
-  await reconcilePurchases(db,apiKey(env)).catch(error=>{if(!/no such table: (main\.)?reseller_orders/i.test(String(error)))throw error;});
+  await reconcilePurchases(db,merchant(env)).catch(error=>{if(!/no such table: (main\.)?reseller_orders/i.test(String(error)))throw error;});
 }

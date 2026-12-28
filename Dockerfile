@@ -21,8 +21,8 @@ RUN cargo build --release --locked -j 1 \
     && strip --strip-unneeded /src/target/release/trojan-rs
 
 FROM alpine:3.22
-# Keep only the runtime libraries required by the Rust binary.
-RUN apk add --no-cache ca-certificates libgcc libstdc++ \
+# The private Cloudflare payment agent uses curl over verified HTTPS.
+RUN apk add --no-cache ca-certificates libgcc libstdc++ curl \
     && mkdir -p /etc/trojan-rs
 COPY --from=rust-build /src/target/release/trojan-rs /usr/local/bin/trojan-rs
 COPY --from=rust-build /src/LICENSE /usr/share/licenses/trojan-rs/LICENSE

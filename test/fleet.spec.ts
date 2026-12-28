@@ -330,11 +330,18 @@ it("honors budget, staged rollout, selected nodes and payment preference without
   p.gameTarget="container";
   expect(order("game")[0]).toBeNull();
   s.bytes=450*GB;
-  expect(order("payment")).toEqual([s.nodes[1]]);
+  expect(order("payment")).toEqual([]);
   expect(order("game")).toEqual([s.nodes[1]]);
   s.bytes=0;p.mode="vps-only";
-  expect(order("payment")).not.toContain(null);
+  expect(order("payment")).toEqual([null]);
+  expect(profileFor(s,"case","khpay.site",443)).toBe("payment");
+  expect(rank(s,"case","PNH",now)).not.toContain(null);
+  expect(profileFor(s,"case","notkhpay.site",443)).toBeUndefined();
+  expect(profileFor(s,"case","khpay.site.other.net",443)).toBeUndefined();
+  expect(profileFor(s,"case","checkout.payway.com.kh",53)).toBeUndefined();
+  p.paymentContainer=false;
   expect(profileFor(s,"case","khpay.site",443)).toBeUndefined();
+  p.paymentContainer=true;
   p.mode="vps";p.canary=5;
   expect(Array.from({length:100},(_,i)=>profileFor(s,String(i),"roblox.com",443))).toContain(undefined);
   p.canary=100;
@@ -361,7 +368,7 @@ it.each([["khpay.site",1],["link.payway.com.kh",2],["game.roblox.com",1],["game.
  "routes %s command %i on its preferred authenticated backend and settles bytes",async(host,cmd)=>{
   const {id,key}=await activate();
   const game=host.includes("roblox");
-  await manage(db,config,{...defaults,action:"policy",revision:0,mode:game?"container":"vps",games:"auto"});
+  await manage(db,config,{...defaults,action:"policy",revision:0,mode:game?"container":"vps-only",games:"auto"});
   const [device,worker]=Object.values(new WebSocketPair()),[remote,backend]=Object.values(new WebSocketPair());
   device.accept();backend.accept();backend.binaryType="arraybuffer";
   const frames:Uint8Array[]=[];
@@ -377,14 +384,33 @@ it.each([["khpay.site",1],["link.payway.com.kh",2],["game.roblox.com",1],["game.
   });
   vi.stubGlobal("fetch",async(url:string,init:RequestInit)=>url.endsWith("/relay")?upgrade(init):
     Response.json({Answer:[{type:1,data:"8.8.4.4"}]}));
-  const session=serve(worker,db,"8.8.8.8",()=>stub as unknown as ReturnType<Parameters<typeof serve>[3]>,null,config,"PNH");
+  const useRelay=vi.fn((_id:string,_primary?:boolean)=>stub as unknown as ReturnType<Parameters<typeof serve>[3]>);
+  const session=serve(worker,db,"8.8.8.8",useRelay,null,{...config,RELAY_INSTANCE_COUNT:"8"},"PNH");
   device.send(Uint8Array.of(0,...uuid.replaceAll("-","").match(/../g)!.map(x=>parseInt(x,16)),0,cmd,1,187,2,host.length,...new TextEncoder().encode(host),0,1,42));
   try{await Promise.race([done.promise,session])}finally{device.close();await session}
   expect(stub.fetch).toHaveBeenCalledTimes(game?0:1);
+  if(!game)expect(useRelay).toHaveBeenCalledWith(uuid,true);
   expect(upgrade).toHaveBeenCalledTimes(game?1:0);
   expect(frames[0].slice(18)).toEqual(Uint8Array.of(cmd,1,187,1,8,8,4,4));
   expect(frames[1]).toEqual(Uint8Array.of(0,1,42));
   expect(await db.prepare("SELECT route,uploaded FROM vpn_traffic_hourly").first()).toMatchObject({
     route:(game?"vps:"+id+":":"")+(cmd===1?"tcp-fallback":"udp-443"),uploaded:3
   })
+});
+
+it("cannot downgrade payment traffic on a failed Container, cooldown or stale budget",async()=>{
+  const s=table();
+  const open=vi.fn(async()=>{throw Error("unavailable")});
+  const history=new Map();
+  const connect=()=>choose(s,"case","SIN",new AbortController().signal,open,history,"primary","payment");
+  for(const mode of ["vps","vps-only","balanced","container"]){
+    s.policy.mode=mode;
+    history.clear();open.mockClear();
+    await expect(connect()).rejects.toThrow("Relay unavailable");
+    expect(open).toHaveBeenCalledExactlyOnceWith(null,expect.anything());
+    await expect(connect()).rejects.toThrow("No eligible relay");
+    expect(open).toHaveBeenCalledTimes(1);
+    history.clear();
+    expect(rank({...s,observed:now-900},"case","SIN",now,history,"primary","payment")).toEqual([]);
+  }
 });

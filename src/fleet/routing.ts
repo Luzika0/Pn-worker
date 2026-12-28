@@ -27,9 +27,10 @@ function hash(text:string){
 // its normal resolver, and a canary exclusion keeps the old game path.
 export function profileFor(s:Snapshot,caller:string,host:string,port:number):Profile|undefined{
   const p=s.policy;
-  if(p.mode==="off"||port===53)return;
+  if(port===53)return;
   const kind=classifyHost(p,host);
-  if(kind==="payment")return p.mode!=="vps-only"?kind:undefined;
+  if(kind==="payment")return kind;
+  if(p.mode==="off")return;
   if(kind==="game"&&(p.mode==="vps-only"||hash("canary:"+caller)*100<p.canary))return kind;
 }
 
@@ -43,6 +44,10 @@ export type Target=RelayNode|null; // null is a private Container
 export function rank(s:Snapshot,caller:string,colo:string,now=time(),history:ReadonlyMap<string,Health>=health,containerKey="container",profile?:Profile):Target[]{
   const p=s.policy;
   if(p.mode==="off")return [null];
+  // Payment is a strict exception to VPS only. Never try another egress
+  // after a failed payment upgrade, even for accounts outside the canary.
+  if(profile==="payment")return p.paymentContainer&&!exhausted(s,now)&&
+    (history.get(containerKey)?.until??0)<=now?[null]:[];
   const container=p.mode!=="vps-only"&&!exhausted(s,now);
   const healthy=container&&(history.get(containerKey)?.until??0)<=now;
   const control=healthy&&hash("canary:"+caller)*100>=p.canary;
@@ -72,7 +77,7 @@ export function rank(s:Snapshot,caller:string,colo:string,now=time(),history:Rea
   }
   const nodes=scored.sort((a,b)=>priority(a)-priority(b)||a.score-b.score).slice(0,2).map(x=>x.node);
   if(!container||!healthy)return nodes;
-  if(profile==="payment"||game&&p.gameTarget==="container")return [null,...nodes];
+  if(game&&p.gameTarget==="container")return [null,...nodes];
   if(game)return [...nodes,null];
   const first=control||p.mode==="container"||(p.mode==="balanced"&&hash("mix:"+caller)<1/(nodes.length+1));
   return first?[null,...nodes]:[...nodes,null]
@@ -184,5 +189,6 @@ export function learnRoute(db:D1Database,s:Snapshot,caller:string,host:string,ip
 }
 export function learnedRoute(db:D1Database,s:Snapshot,caller:string,ip:string){
   const entry=hints.get(db)?.get(hintKey(caller,ip));
-  if(entry&&entry.revision===s.revision&&entry.until>time()&&s.policy.mode!=="off")return entry.profile
+  if(entry&&entry.revision===s.revision&&entry.until>time()&&
+    (entry.profile==="payment"?s.policy.paymentContainer:s.policy.mode!=="off"))return entry.profile
 }

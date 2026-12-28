@@ -1,8 +1,10 @@
 import {inspectCommand,parseCounters,pressure,type Counters} from "./fleet/pressure";
 import { RelayListener } from "./network/upgrade";
 import { DurableObject } from "cloudflare:workers";
+import {agentRequest,checkAgent,type AgentRequest} from "./portal/payment-agent";
 
 interface RelayRuntimeEnv {
+  KHPAY_API_KEY?: string;
   RELAY_VCPU?: string;
   RELAY_MEMORY_MIB?: string;
   RELAY_DISK_MB?: string;
@@ -37,6 +39,8 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
   private readonly listener = new RelayListener();
   private counters?:Counters;
   private sampleAt=0;
+  private checkingPayment?:Promise<boolean>;
+  private paymentReadyUntil=0;
   private load=[0,0,0];
   private underPressure(raw:string){
     const c=this.ctx.container;
@@ -87,6 +91,7 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
       await container.destroy();
     }
     if(!container.running){
+      this.paymentReadyUntil=0;
       let key=await this.ctx.storage.get<string>("service-uuid");
       if(!key){
         key=crypto.randomUUID();
@@ -134,6 +139,29 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
     if(!r.webSocket)return new Response(null,{status:502});
     // Private DO response only. The outer Worker constructs a fresh handshake.
     return new Response(null,{status:101,webSocket:r.webSocket,headers:{"X-Relay-Key":key.replaceAll("-","")}});
+  }
+  // Private RPC only. The VPN upgrade path never dispatches merchant calls.
+  // Share a cold check, never a payment request or its response.
+  async preparePayment(pressure:string):Promise<boolean>{
+    const c=this.ctx.container;
+    if(!c||!this.env.KHPAY_API_KEY?.trim()||this.underPressure(pressure))return false;
+    if(c.running&&Date.now()<this.paymentReadyUntil)return true;
+    this.checkingPayment??=(async()=>{
+      await this.probe();
+      await checkAgent(c);
+      this.paymentReadyUntil=Date.now()+3000;
+      return true;
+    })().finally(()=>{this.checkingPayment=undefined});
+    return this.checkingPayment;
+  }
+  async sendPayment(request:AgentRequest,pressure:string){
+    if(!await this.preparePayment(pressure))throw Error("Payment connection unavailable");
+    try{
+      return await agentRequest(this.ctx.container!,this.env.KHPAY_API_KEY!.trim(),request);
+    }catch{
+      this.paymentReadyUntil=0;
+      throw Error("Payment transport unavailable");
+    }
   }
   async probe(){
     const response=await this.upgrade();

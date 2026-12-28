@@ -1,3 +1,4 @@
+import type {PaymentRoute} from "../fleet/payment";
 import qr from "qrcode-generator";
 import { HttpError } from "./accounts";
 
@@ -5,6 +6,7 @@ import { HttpError } from "./accounts";
 const API = "https://khpay.site/api/v1";
 export const webhookPath = "/api/portal/khpay/webhook";
 export const transactionId = /^txn_[a-zA-Z0-9_-]{1,120}$/;
+export type Merchant={key:string;route?:PaymentRoute};
 type Json = Record<string,unknown>;
 const object = (x:unknown): x is Json => !!x && typeof x === "object" && !Array.isArray(x);
 const invalid = () => new HttpError(502,"Invalid response from KHPAY. Check your payment history before trying again.");
@@ -33,20 +35,24 @@ function rejectProvider(data:Json,status:number):never {
   throw new HttpError(503,"KHPAY is unavailable. Try again later.");
 }
 
-async function call(key:string,path:string,body?:Json,idempotency?:string,dryRun=false):Promise<Json>{
+async function call(merchant:Merchant,path:string,body?:Json,idempotency?:string,dryRun=false):Promise<Json>{
   // Never include a provider response, credentials, transaction, or customer
   // identifiers in logs. The stage distinguishes API errors from client egress.
   const stage=path.split("/").slice(1,3).join("/");
   const requestId=crypto.randomUUID();
   let status=0,ray:string|undefined;
+  let transport=merchant.route?"container":"worker";
   let data:unknown, response:Response;
   try{
-    response=await fetch(API+path,{
+    const payload=body?JSON.stringify(body):undefined;
+    const relayed=await merchant.route?.send({path,requestId,body:payload,idempotency,dryRun});
+    if(!relayed)transport="worker";
+    response=relayed??await fetch(API+path,{
       method:body?"POST":"GET",
-      headers:{Authorization:"Bearer "+key,Accept:"application/json","Content-Type":"application/json",
+      headers:{Authorization:"Bearer "+merchant.key,Accept:"application/json","Content-Type":"application/json",
         "X-Request-ID":requestId,...(dryRun?{"X-Dry-Run":"true"}:{}),
         ...(idempotency?{"Idempotency-Key":"pncam-"+idempotency}:{})},
-      body:body?JSON.stringify(body):undefined,redirect:"manual",signal:AbortSignal.timeout(8500)
+      body:payload,redirect:"manual",signal:AbortSignal.timeout(8500)
     });
     status=response.status;
     const edge=response.headers.get("cf-ray");
@@ -73,7 +79,7 @@ async function call(key:string,path:string,body?:Json,idempotency?:string,dryRun
       (typeof result.transaction_id==="string"&&result.transaction_id.startsWith("txn_dryrun_")))throw invalid();
     return result;
   }catch(error){
-    console.warn("[KHPAY] API failure",{stage,status,requestId,ray,dryRun,reason:error instanceof HttpError?error.message:status?"response":"network"});
+    console.warn("[KHPAY] API failure",{stage,status,requestId,ray,dryRun,transport,reason:error instanceof HttpError?error.message:status?"response":"network"});
     if(error instanceof HttpError)throw error;
     throw new HttpError(503,"KHPAY is unavailable. Check your payment history before retrying.");
   }
@@ -82,14 +88,14 @@ async function call(key:string,path:string,body?:Json,idempotency?:string,dryRun
 
 // Check the documented QR endpoint independently of merchant account info.
 // Fixed server-side parameters, no return URLs, order, webhook or D1 writes.
-export async function testQrApi(key:string){
-  await call(key,"/qr/generate",{amount:1,currency:"USD",note:"PN-CAM API check"},undefined,true);
+export async function testQrApi(merchant:Merchant){
+  await call(merchant,"/qr/generate",{amount:1,currency:"USD",note:"PN-CAM API check"},undefined,true);
   return {dryRun:true};
 }
 
 // Return an explicit allowlist only. /me can include a copy of the API key.
-export async function accountStatus(key:string){
-  const data=await call(key,"/me");
+export async function accountStatus(merchant:Merchant){
+  const data=await call(merchant,"/me");
   const usage=object(data.usage)?data.usage:{};
   return {
     payway_link_set:data.payway_link_set===true, aba_available:data.aba_available===true,
@@ -119,8 +125,8 @@ function paymentImage(data:Json){
 
 // GET /me is an optional admin diagnostic. POST /qr/generate authenticates
 // the merchant and reports availability for this specific purchase.
-export async function generate(key:string,origin:string,id:string,plan:{label:string;cents:number},page:"/portal"|"/reseller"="/portal"){
-  const result=await call(key,"/qr/generate",{
+export async function generate(merchant:Merchant,origin:string,id:string,plan:{label:string;cents:number},page:"/portal"|"/reseller"="/portal"){
+  const result=await call(merchant,"/qr/generate",{
     amount:plan.cents/100,currency:"USD",note:"PN-CAM "+plan.label+" #"+id,
     success_url:origin+page+"?khpay=return&order="+id,
     cancel_url:origin+page+"?khpay=cancel&order="+id,
@@ -137,9 +143,9 @@ export async function generate(key:string,origin:string,id:string,plan:{label:st
     ...(page==="/reseller"?{qrImage:paymentImage(result),amountCents:plan.cents}:{})};
 }
 
-export async function check(key:string,tx:string,id:string,amount:number){
+export async function check(merchant:Merchant,tx:string,id:string,amount:number){
   if(!transactionId.test(tx))throw invalid();
-  const data=await call(key,"/qr/check/"+tx);
+  const data=await call(merchant,"/qr/check/"+tx);
   if((data.transaction_id!==undefined&&data.transaction_id!==tx) ||
      (object(data.metadata)&&data.metadata.order_id!==undefined&&String(data.metadata.order_id)!==id) ||
      data.currency!=="USD" || cents(data.amount)!==amount || data.source==="test" || data.test_mode===true)
@@ -152,9 +158,9 @@ export async function check(key:string,tx:string,id:string,amount:number){
   return "pending";
 }
 
-export async function expire(key:string,tx:string){
+export async function expire(merchant:Merchant,tx:string){
   if(!transactionId.test(tx))throw invalid();
-  const result=await call(key,"/qr/expire/"+tx,{});
+  const result=await call(merchant,"/qr/expire/"+tx,{});
   if(result.success!==true && result.status!=="expired" && result.expired!==true)throw invalid();
 }
 

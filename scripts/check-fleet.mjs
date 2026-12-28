@@ -31,6 +31,7 @@ try{
   });
   const click=label=>page.getByRole("button",{name:label,exact:true}).first().click();
   for(const width of [280,320,390,768,1024,1440]){
+    fixture.policy.mode=width===320?"vps-only":"vps";
     await page.setViewportSize({width,height:790});
     await page.goto("https://portal.example.org/admin/infrastructure");
     await page.locator("article").first().waitFor();
@@ -41,6 +42,8 @@ try{
     await click("Edit");await fit();await click("Save server");await page.locator("dialog").waitFor({state:"hidden"});
     assert.equal(submitted.at(-1).allowance,500);assert.equal(submitted.at(-1).cost,500);
     await click("Games & payments");await fit();
+    assert.equal(await page.locator("[name=paymentContainer]").isEnabled(),true);
+    assert.match(await page.innerText("#profileSummary"),/Payments · Container only/);
     await page.selectOption("[name=games]","manual");
     await page.selectOption("[name=gameTarget]",fixture.nodes[1].id);
     await page.fill("[name=gameAddress]","play.world.net");

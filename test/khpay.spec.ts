@@ -381,3 +381,90 @@ it("honors an accepted referral after pausing, even on a discounted QR, without 
   expect((await managed())?.expires_at).toBe(first.expires_at+14*86400);
   expect(await inviterExpiry()).toBe(before+5*86400);
 });
+
+import worker from "../src/index";
+import {invalidate} from "../src/fleet/routing";
+import {billingPeriod} from "../src/network/traffic";
+import type {AgentRequest} from "../src/portal/payment-agent";
+
+async function paymentFixture(options:{disabled?:boolean;over?:boolean}={}){
+  const now=Math.floor(Date.now()/1000);
+  await db.prepare("INSERT OR REPLACE INTO pn_policy(id,settings,revision,start,observed,bytes,updated) VALUES(1,?,1,?,?,?,?)")
+    .bind(JSON.stringify({mode:"vps-only",paymentContainer:!options.disabled}),billingPeriod(now,1).start,now,options.over?500e9:0,now).run();
+  invalidate(db);
+  const preparePayment=vi.fn(async(_pressure:string)=>true);
+  const sendPayment=vi.fn(async(r:AgentRequest)=>{
+    const result=r.path==="/qr/generate"?r.dryRun?{dry_run:true}:generated:status;
+    return {status:200,body:JSON.stringify(result),ray:"",mitigated:""};
+  });
+  const getByName=vi.fn((_name:string)=>({preparePayment,sendPayment}));
+  const ctx={exports:{PnRelay:{getByName}}} as unknown as ExecutionContext;
+  const deployment={...config,FLEET_KEY:"b".repeat(64),RELAY_INSTANCE_COUNT:"8"};
+  function post(path="/orders",body:object={planId:"14d"},token=user){
+    return worker.fetch(new Request(origin+"/api/portal"+path,{method:"POST",body:JSON.stringify(body),
+      headers:{Origin:origin,"Content-Type":"application/json",Cookie:(token===admin?"__Host-pn_admin=":"__Host-pn_session=")+token}
+    }),deployment,ctx);
+  }
+  return {post,preparePayment,sendPayment,getByName,ctx,deployment};
+}
+it("waits for the primary payment Container before reserving a QR and verifies through it in VPS only mode",async()=>{
+  const f=await paymentFixture();
+  const ready=Promise.withResolvers<boolean>(),entered=Promise.withResolvers<void>();
+  f.preparePayment.mockImplementationOnce(async()=>{entered.resolve();return ready.promise});
+  const opening=f.post();
+  await entered.promise;
+  expect(await db.prepare("SELECT id FROM portal_checkouts").first()).toBeNull();
+  expect(f.sendPayment).not.toHaveBeenCalled();
+  ready.resolve(true);
+  const response=await opening;
+  expect(response.status).toBe(201);
+  const {id}=await response.json<{id:string}>();
+  expect(f.sendPayment.mock.calls[0][0]).toMatchObject({path:"/qr/generate",idempotency:id,dryRun:false});
+  expect((await f.post()).status).toBe(201);
+  expect(f.sendPayment).toHaveBeenCalledTimes(1);
+  expect((await f.post("/orders/"+id+"/check",{})).status).toBe(200);
+  expect(await managed()).toMatchObject({revision:1});
+  expect(f.sendPayment.mock.calls[1][0].path).toBe("/qr/check/"+tx);
+  expect((await f.post("/admin/khpay/qr-test",{},admin)).status).toBe(200);
+  expect(f.sendPayment.mock.calls[2][0].dryRun).toBe(true);
+  expect(f.getByName.mock.calls.every(([name])=>name==="pn-worker-udp-v1")).toBe(true);
+  expect(JSON.stringify(f.sendPayment.mock.calls)).not.toContain(config.KHPAY_API_KEY);
+  expect(calls).toEqual([]);
+});
+it("does not warm up on a failed login, invalid plan, dashboard load or empty reconciliation",async()=>{
+  const f=await paymentFixture();
+  expect((await f.post("/orders",{planId:"14d"},"d".repeat(64))).status).toBe(401);
+  expect((await f.post("/orders",{planId:"$0"})).status).toBe(400);
+  await worker.fetch(new Request(origin+"/portal"),f.deployment,f.ctx);
+  await worker.scheduled({} as ScheduledController,f.deployment,f.ctx);
+  expect(f.getByName).not.toHaveBeenCalled();
+  expect(calls).toEqual([]);
+});
+it("fails closed before creating an order for a busy or drained Container",async()=>{
+  for(const over of [false,true]){
+    const f=await paymentFixture({over});
+    f.preparePayment.mockResolvedValue(false);
+    const response=await f.post();
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("No new QR");
+    expect(f.preparePayment).toHaveBeenCalledTimes(over?0:1);
+    expect(f.sendPayment).not.toHaveBeenCalled();
+    expect(await db.prepare("SELECT id FROM portal_checkouts").first()).toBeNull();
+  }
+  expect(calls).toEqual([]);
+});
+it("reports a challenge once and never replays generation directly or on a VPS",async()=>{
+  const f=await paymentFixture();
+  f.sendPayment.mockResolvedValueOnce({status:403,body:"private",mitigated:"challenge",ray:"abcdef0123456789-SIN"});
+  const r=await f.post();
+  expect(r.status).toBe(503);expect(await r.text()).toContain("challenged");
+  expect(f.sendPayment).toHaveBeenCalledTimes(1);
+  expect(calls).toEqual([]);
+  expect(await managed()).toBeNull();
+});
+it("uses the original Worker path only when the operator turns the preference off",async()=>{
+  const f=await paymentFixture({disabled:true});
+  expect((await f.post()).status).toBe(201);
+  expect(f.getByName).not.toHaveBeenCalled();
+  expect(calls).toEqual(["/qr/generate"]);
+});

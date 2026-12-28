@@ -19,7 +19,7 @@ async function find(db:D1Database,id:string,owner?:string){
   if(!order||(owner!==undefined&&order.owner!==owner))throw new HttpError(404,"Unknown purchase");
   return order;
 }
-export async function buy(db:D1Database,key:string,base:string,owner:string,b:Record<string,unknown>){
+export async function buy(db:D1Database,key:khpay.Merchant,base:string,owner:string,b:Record<string,unknown>){
   if(!await billingReady(db))throw new HttpError(503,"Calendar billing upgrade required.");
   const kind=b.kind===undefined?"new":b.kind;
   if(kind!=="new"&&kind!=="renew"&&kind!=="credit")throw new HttpError(400,"Invalid order type.");
@@ -31,6 +31,7 @@ export async function buy(db:D1Database,key:string,base:string,owner:string,b:Re
   const unit=deposit?b.amountCents:p.cents;
   if(typeof unit!=="number"||!Number.isSafeInteger(unit)||unit<1||unit>100000)
     throw new HttpError(400,"Top up between $0.01 and $1,000.");
+  await key.route?.prepare();
   const id="rs_"+randomHex(10);
   const [order]=await db.batch([db.prepare(`INSERT INTO reseller_orders(id,owner,quantity,unit_cents,created_at,expires_at)
     SELECT ?,owner,?,?,unixepoch(),unixepoch()+60 FROM reseller_rates WHERE owner=? AND enabled=1
@@ -54,7 +55,7 @@ export async function buy(db:D1Database,key:string,base:string,owner:string,b:Re
     throw error;
   }
 }
-async function verify(db:D1Database,key:string,o:Order){
+async function verify(db:D1Database,key:khpay.Merchant,o:Order){
   if(o.paid_at)return summary(o);
   if(!o.transaction_id)throw new HttpError(409,"Payment registration pending");
   const state=await khpay.check(key,o.transaction_id,o.id,o.quantity*o.unit_cents);
@@ -66,19 +67,29 @@ async function verify(db:D1Database,key:string,o:Order){
   }
   return summary(await find(db,o.id));
 }
-export async function checkPurchase(db:D1Database,key:string,id:string,owner:string,tx:unknown){
+export async function resumePurchase(db:D1Database,key:khpay.Merchant,id:string,owner:string){
+  const order=await find(db,id,owner);
+  if(!order.transaction_id||summary(order).state!=="pending")throw new HttpError(409,"This QR is no longer active. Check payment history.");
+  await key.route?.prepare();
+  // The original QR can settle or expire while the Container wakes up.
+  const current=await find(db,id,owner);
+  if(current.transaction_id!==order.transaction_id||summary(current).state!=="pending")
+    throw new HttpError(409,"This QR is no longer active. Check payment history.");
+  return {payment_url:khpay.hostedUrl(order.transaction_id),transaction_id:order.transaction_id};
+}
+export async function checkPurchase(db:D1Database,key:khpay.Merchant,id:string,owner:string,tx:unknown){
   const o=await find(db,id,owner);
   if(tx!==undefined&&tx!==o.transaction_id)throw new HttpError(409,"Payment reference mismatch");
   return verify(db,key,o);
 }
-export async function purchaseEvent(db:D1Database,key:string,event:{id:string;tx:string;amount:number;event:string}){
+export async function purchaseEvent(db:D1Database,key:khpay.Merchant,event:{id:string;tx:string;amount:number;event:string}){
   const o=await find(db,event.id);
   if(!o.transaction_id)throw new HttpError(503,"Payment registration pending");
   if(o.transaction_id!==event.tx||o.quantity*o.unit_cents!==event.amount)throw new HttpError(409,"Payment mismatch");
   const result=await verify(db,key,o);
   if(event.event==="payment.paid"&&result.state!=="paid")throw new HttpError(503,"Awaiting payment verification");
 }
-export async function reconcilePurchases(db:D1Database,key:string){
+export async function reconcilePurchases(db:D1Database,key:khpay.Merchant){
   const rows=await db.prepare(`SELECT * FROM reseller_orders WHERE paid_at IS NULL AND transaction_id IS NOT NULL
     AND closed IS NULL AND checked_at<unixepoch()-60 AND created_at>unixepoch()-86400
     ORDER BY checked_at,created_at LIMIT 10`).all<Order>();

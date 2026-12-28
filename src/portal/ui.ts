@@ -1,3 +1,4 @@
+import {paymentWaitStyle,paymentWaitMarkup,paymentWaitScript} from "./payment-wait";
 import { clientScript, clientStyles } from "./vpn-apps";
 import { supportLink, supportStyles } from "./support";
 import {offerCards,offerStyles,offerClient} from "./offer-client";
@@ -116,7 +117,7 @@ export function customerPage(offer:TrialOffer|null=defaultOffer){
   const nonce=randomHex(24);
   const html=`<!doctype html><html lang="en"><head><meta charset="utf-8">${favicon}
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}${offerStyles}${alertsStyle}${horizonStyles}${signInStyles}${supportStyles}</style></head><body class="guest">
+<title>My VPN · PN-CAM</title><style nonce="${nonce}">${css}${offerStyles}${alertsStyle}${horizonStyles}${signInStyles}${supportStyles}${paymentWaitStyle}</style></head><body class="guest">
 <header><nav><a href="/" class="brand">${brandIcon}PN-CAM</a>
 <button id="lang"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg><span>ភាសាខ្មែរ</span></button><a id="viewPlans" href="/#plan" data-km="មើលគម្រោង">View plans</a><button hidden id="logout" data-km="ចាកចេញ">Sign out</button></nav></header>
 <main><div hidden id="notice" role="status"></div><p id="loading" data-km="កំពុងផ្ទុក…">Loading your account…</p>
@@ -143,7 +144,7 @@ ${signInPanel(offer)}
 <h2 id="plansTitle" tabindex="-1"></h2><p id="extensionHint" hidden></p><p id="payment"></p>${offerCards}<div id="plans"></div>
 ${alertsCard(false)}
 <section class="card"><h2 data-km="ការទូទាត់ថ្មីៗ">Recent payments</h2><div id="orders"></div></section></section>
-</main><dialog id="qr" aria-labelledby="scan"><h2 id="scan" data-km="ស្កេនដោយកម្មវិធី VPN">Scan with your VPN app</h2>
+</main>${paymentWaitMarkup}<dialog id="qr" aria-labelledby="scan"><h2 id="scan" data-km="ស្កេនដោយកម្មវិធី VPN">Scan with your VPN app</h2>
 <img id="code" alt="VLESS QR"><p data-km="រក្សាកូដនេះជាសម្ងាត់។ អ្នកដែលមានកូដនេះអាចប្រើ VPN របស់អ្នក។">Keep this code private. Anyone who scans it can use your VPN.</p>
 <button id="close" data-km="បិទ">Close</button></dialog>
 <dialog id="happPlayer" aria-labelledby="happTitle">
@@ -166,6 +167,7 @@ let km=false, profile=null, busy=false;
 try{km=localStorage.getItem("pn-lang")==="km"}catch{}
 const t=(en,kh)=>km?kh:en;
 ${offerClient}
+${paymentWaitScript}
 // Remember the price card for this tab through Telegram. Checkout still needs a click.
 const options=${JSON.stringify(PLANS)};
 const requested=new URLSearchParams(location.search).get("plan");
@@ -187,13 +189,10 @@ async function api(path,method="GET",data){const r=await fetch("/api/portal"+pat
 async function checkout(planId){
   if(deal&&!applies(planId))throw Object.assign(Error(t("This code is for a different plan. Remove it to pay full price.","កូដនេះសម្រាប់គម្រោងផ្សេង។ សូមដកវាចេញដើម្បីទូទាត់តម្លៃពេញ។")),{status:400});
   if(!deal&&$("dealCode").value.trim()&&!$("dealBox").hidden)throw Object.assign(Error(t("Apply your code or clear it first.","សូមប្រើកូដ ឬសម្អាតវាជាមុន។")),{status:400});
-  const result=await api("/orders","POST",{planId,...(applies(planId)?{coupon:deal.code}:{})});
-  if(!/^txn_[a-zA-Z0-9_-]{1,120}$/.test(result.transaction_id) ||
-    result.payment_url!=="https://khpay.site/pay/"+result.transaction_id)throw Error("Invalid checkout destination");
-  location.assign(result.payment_url);
+  hostedCheckout(await paymentPost("/orders",{planId,...(applies(planId)?{coupon:deal.code}:{})}));
 }
 async function verifyOrder(id,tx){
-  const result=await api(id?"/orders/"+encodeURIComponent(id)+"/check":"/khpay/return","POST",tx?{transaction_id:tx}:{});
+  const result=await paymentPost(id?"/orders/"+encodeURIComponent(id)+"/check":"/khpay/return",tx?{transaction_id:tx}:{},"check");
   await refresh();
   notice(result.state==="paid"?t("Payment confirmed. Your VPN plan has been updated.","ការទូទាត់បានជោគជ័យ។ គម្រោង VPN របស់អ្នកបានធ្វើបច្ចុប្បន្នភាព។"):
     result.state==="pending"?t("Waiting for KHPAY confirmation. Check again before paying twice.","កំពុងរង់ចាំការបញ្ជាក់ពី KHPAY។ ពិនិត្យម្ដងទៀតមុនបង់ប្រាក់ម្ដងទៀត។"):
@@ -420,7 +419,7 @@ function billing(p){
       actions.append(button(t("Check payment","ពិនិត្យការទូទាត់"),()=>verifyOrder(order.id),"soft"),
         button(t("Cancel QR","បោះបង់ QR"),async()=>{
           if(!confirm(t("Cancel this unpaid QR code?","បោះបង់ QR ដែលមិនទាន់ទូទាត់នេះ?")))return;
-          const result=await api("/orders/"+encodeURIComponent(order.id)+"/expire","POST",{});
+          const result=await paymentPost("/orders/"+encodeURIComponent(order.id)+"/expire",{},"cancel");
           await refresh();
           if(result.state==="paid")notice(t("Payment already confirmed.","បានបញ្ជាក់ការទូទាត់រួចហើយ។"));
         },"soft"));

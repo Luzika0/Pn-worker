@@ -2,7 +2,8 @@ import {resellerUsage} from "./business";
 import qr from "qrcode-generator";
 import {HttpError,settings} from "./accounts";
 import {UUID,vlessLink} from "./plans";
-import {buy,checkPurchase} from "./reseller-pay";
+import type {Merchant} from "./khpay";
+import {buy,checkPurchase,resumePurchase} from "./reseller-pay";
 import {billingAction,billingDashboard,billingReady,price,sellerPrice,upcomingShortfall,upcomingShortfalls} from "./reseller-billing";
 
 type Body=Record<string,unknown>;
@@ -165,7 +166,7 @@ async function renewCustomers(db:D1Database,owner:string,b:Body){
   return {renewed:changed.results.length};
 }
 
-type Scope={db:D1Database;owner:string;admin:boolean;hosts:string[];base:string;key?:string;rate:()=>Promise<void>};
+type Scope={db:D1Database;owner:string;admin:boolean;hosts:string[];base:string;key?:Merchant;rate:()=>Promise<void>};
 // Check both the selected account and the default the administrator saw.
 async function setSellerPrice(db:D1Database,owner:string,b:Body){
   const cents=b.cents===null?null:integer(b.cents,1,100000);
@@ -211,7 +212,8 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
     if(!key)throw new HttpError(503,"Purchases are currently disabled");
     await scope.rate();
     if(path==="/orders")return buy(db,key,base,owner,b);
-    const match=path.match(/^\/orders\/(rs_[a-f0-9]{20})\/check$/);
+    const match=path.match(/^\/orders\/(rs_[a-f0-9]{20})\/(check|resume)$/);
+    if(match?.[2]==="resume")return resumePurchase(db,key,match[1],owner);
     if(match)return checkPurchase(db,key,match[1],owner,b.transaction_id);
   }
   if(path==="/customers/renew"&&method==="POST"){

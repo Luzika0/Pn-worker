@@ -1,4 +1,7 @@
 import {monitor} from "./fleet/monitor";
+import {configured as fleetEnabled} from "./fleet/model";
+import {paymentRoute} from "./fleet/payment";
+import {routingTable} from "./fleet/routing";
 import {publicOffer} from "./portal/trial-offer";
 import {landingPage} from "./portal/landing";
 import {vpnHosts} from "./portal/accounts";
@@ -13,24 +16,31 @@ import { handlePortal, reconcilePortal, type PortalEnv } from "./portal/http";
 import {relayName,type NetworkOptions} from "./network/tuning";
 
 interface Env extends PortalEnv,NetworkOptions {ACCOUNT_BATCHING?:string}
+function primaryRelay(ctx?:ExecutionContext){
+  if(!ctx)throw Error("Missing Worker context");
+  const ns=(ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay;
+  return ns.getByName(relayName(""));
+}
+function forPortal(env:Env,ctx?:ExecutionContext):PortalEnv{
+  if(!fleetEnabled(env)||!env.PORTAL_DB)return env;
+  return {...env,paymentRoute:paymentRoute(()=>routingTable(env.PORTAL_DB!),()=>primaryRelay(ctx))};
+}
 const json=(data:object,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
 
 export default {
-  async scheduled(_controller:ScheduledController,env:Env):Promise<void>{
-    await Promise.all([reconcilePortal(env),env.PORTAL_DB?monitor(env.PORTAL_DB,env).catch(()=>console.warn("[Fleet] monitor unavailable")):undefined])
+  async scheduled(_controller:ScheduledController,env:Env,ctx?:ExecutionContext):Promise<void>{
+    await Promise.all([reconcilePortal(forPortal(env,ctx)),env.PORTAL_DB?monitor(env.PORTAL_DB,env).catch(()=>console.warn("[Fleet] monitor unavailable")):undefined])
   },
   async fetch(request:Request,env:Env,ctx?:ExecutionContext):Promise<Response>{
-    const relay=(uuid:string)=>{
+    const relay=(uuid:string,primary=false)=>{
+      if(primary)return primaryRelay(ctx);
       if(!ctx)throw Error("Missing Worker context");
       return (ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay.getByName(relayName(uuid,env.RELAY_INSTANCE_COUNT));
     };
     const configured=env.GATEWAY_MODE==="managed"&&!!env.PORTAL_DB&&!!env.PORTAL_ORIGIN&&!!ctx;
     const {pathname:path,origin}=new URL(request.url);
-    if(path==="/admin/infrastructure"||path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/"))return handlePortal(request,env,async()=>{
-      if(!ctx)throw Error("Missing Worker context");
-      const ns=(ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay;
-      return ns.getByName("pn-worker-udp-v1").probe();
-    });
+    if(path==="/admin/infrastructure"||path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/"))
+      return handlePortal(request,forPortal(env,ctx),()=>primaryRelay(ctx).probe());
     if(path==="/"&&(request.method==="GET"||request.method==="HEAD")){
       const accept=request.headers.get("Accept")??"";
       if(!accept.includes("application/json")||accept.includes("text/html")){

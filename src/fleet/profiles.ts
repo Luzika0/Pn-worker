@@ -38,6 +38,10 @@ export const baseProfiles:Profiles={games:"off",gameTarget:"auto",gameRules:[],p
 const normalize=(s:string)=>s.trim().toLowerCase().replace(/\.$/,"");
 const matches=(host:string,suffix:string)=>host===suffix||host.endsWith("."+suffix);
 const payments=["khpay.site","payway.com.kh"];
+export function paymentHost(address:string){
+  const host=normalize(address);
+  return payments.some(s=>matches(host,s));
+}
 const builtins=gameCatalog.flatMap(([, ...domains])=>domains);
 function invalid(message:string):never{throw new HttpError(400,message)}
 export function readProfiles(raw:Record<string,unknown>):Profiles{
@@ -60,7 +64,7 @@ export function readProfiles(raw:Record<string,unknown>):Profiles{
 
 export function classifyHost(policy:Profiles,address:string):Profile|undefined{
   const host=normalize(address);
-  if(payments.some(s=>matches(host,s)))return policy.paymentContainer?"payment":undefined;
+  if(paymentHost(host))return policy.paymentContainer?"payment":undefined;
   if(policy.games==="off")return;
   const ip=canonicalIp(host);
   if(ip)return policy.gameRules.includes(ip)?"game":undefined;

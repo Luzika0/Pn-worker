@@ -98,7 +98,7 @@ function profiles(){
   const p=data.policy,rev=data.revision,rules=[...(p.gameRules||[])];
   dialog("Games & payments");
   const form=el("form",null,"stack");form.id="games";
-  form.append(el("p",p.mode==="off"?"Original routing is active. These preferences apply after you enable fleet routing.":"Only new connections change. Existing sessions stay on their current route.","notice"));
+  form.append(el("p",p.mode==="off"?"Original routing is active. Game preferences are paused. The payment setting still applies.":"Only new connections change. Existing sessions stay on their current route.","notice"));
   function select(key,title,options,initial){
     const label=el("label",title),box=el("select");box.name=key;
     for(const [id,name] of options)box.add(new Option(name,id));
@@ -148,9 +148,9 @@ function profiles(){
   form.append(label,btn("Add game address",add),list,el("small","Domains include subdomains. Use an exact public IP for clients that send only IPs. Avoid shared CDN addresses. Up to 32 entries."));draw();
   const payment=el("input"),payLabel=el("label",null,"row");
   payment.type="checkbox";payment.name="paymentContainer";payment.checked=p.paymentContainer!==false;
-  payment.disabled=p.mode==="vps-only";payLabel.append(payment,"Prefer Container for KHPAY and ABA PayWay");
+  payLabel.append(payment,"Use only the Container for KHPAY and ABA PayWay");
   const submit=el("button","Save preferences","primary");submit.type="submit";
-  form.append(payLabel,el("small",payment.disabled?"VPS only keeps the Container disabled.":"Applies to recognized checkout hosts for all accounts while the Container is eligible."),submit);
+  form.append(payLabel,el("small","Includes the KHPAY API and recognized payment hosts, even in VPS only mode. New checkouts wait for a healthy Container and pause at the transfer cutoff. Turn off to restore standard routing."),submit);
   form.onsubmit=e=>{
     e.preventDefault();
     if(addr.value.trim()&&!add())return;
@@ -187,14 +187,14 @@ function editor(node,policy=false){
     select.name="mode";
     for(const [key,title] of Object.entries(modes))select.add(new Option(title,key));
     select.value=obj.mode;inputs.mode=()=>select.value;label.append(select);
-    form.append(label,el("p","Original routing turns off fleet decisions. VPS only refuses new relayed sessions when all VPSs are unavailable. Direct Worker TCP and DNS stay enabled."),fields);
+    form.append(label,el("p","VPS only requires an available VPS for ordinary relayed sessions. Direct Worker TCP and DNS stay enabled. The payment setting in Games & payments applies in every mode."),fields);
     const canary=field("canary","Rollout (% of accounts)",1,100);
     field("timeout","Upgrade timeout (ms)",500,6000);
     field("containerGB","Container budget (GB)",1,1000000);
     field("marginGB","Other usage + reserve (GB)",0,1000000);
     field("day","Container reset day (UTC)",1,31);
     field("drain","Stop new sessions at (%)",10,100);
-    form.append(el("p","The transfer threshold applies to each server and the Container. Usage is sampled. Existing sessions may continue. If the Container is unavailable or over budget, all accounts can use eligible VPSs.","hint"));
+    form.append(el("p","The transfer threshold applies to each server and the Container. Usage is sampled. Existing sessions may continue. If the Container is unavailable or over budget, ordinary sessions can use eligible VPSs.","hint"));
     advanced("Server load limits");
     for(const [k,l] of [["cpu","CPU"],["ram","Memory"],["sessions","Session capacity"],["bandwidth","Network speed"]])field(k,l+" (%)",10,100);
     advanced("Automatic provisioning");
@@ -307,10 +307,9 @@ function render(){
   const {policy:p,capacity:c,forecast:f}=data,original=p.mode==="off",ready=data.nodes.filter(n=>!n.reason).length;
   $("problem").textContent=!data.configured?"Configure the FLEET_KEY Worker secret to enable server registration.":
     !original&&!ready&&(p.mode==="vps-only"||data.containerDrain)?"No relay is available. Restore a VPS or change routing.":
-    !original&&data.containerDrain&&p.mode!=="vps-only"?"Container traffic is paused for new sessions. Check the transfer limit and time of the last reading.":"";
-  $("profileSummary").textContent=original?"Game and checkout preferences paused":(
-    "Gaming · "+({auto:"Automatic",manual:"Manual"}[p.games]||"Off")+"  /  Payments · "+
-    (p.mode!=="vps-only"&&p.paymentContainer!==false?"Container preferred":"Standard routing"));
+    !original&&data.containerDrain&&(p.mode!=="vps-only"||p.paymentContainer!==false)?"Container traffic is paused for new sessions. Check the transfer limit and time of the last reading.":"";
+  $("profileSummary").textContent=(original?"Games paused":"Gaming · "+({auto:"Automatic",manual:"Manual"}[p.games]||"Off"))+"  /  Payments · "+
+    (p.paymentContainer!==false?"Container only":"Standard routing");
   $("mode").textContent=modes[p.mode]+(!original&&p.mode!=="vps-only"?" · "+p.canary+"% rollout":"");
   $("updated").textContent="Updated "+date(data.now)+" · GMT+7";
   const stats=$("stats");stats.replaceChildren();

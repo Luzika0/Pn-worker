@@ -1,3 +1,4 @@
+import {paymentWaitMarkup,paymentWaitStyle} from "./payment-wait";
 import { supportLink, supportStyles } from "./support";
 import {brandIcon,favicon} from "./brand";
 import {randomHex} from "./crypto";
@@ -355,7 +356,7 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
  #taskNav.adminTasks button{grid-column:span 2}
 }
 ${supportStyles}
-</style></head><body data-admin="${Number(admin)}"><nav><div><a class="brand" href="${home}">${brandIcon}PN-CAM</a><a href="${home}">← ${admin?"Admin":"My account"}</a></div></nav>
+${paymentWaitStyle}</style></head><body data-admin="${Number(admin)}"><nav><div><a class="brand" href="${home}">${brandIcon}PN-CAM</a><a href="${home}">← ${admin?"Admin":"My account"}</a></div></nav>
 <main><div class="line"><h1>${admin?"Resellers":"Reseller dashboard"}</h1><div${admin?"":' class="support-actions"'}>${admin?"":supportLink}<button id="refresh">Refresh</button></div></div>
 <p id="note" role="status">Loading your dashboard…</p>
 <section id="directory" hidden>
@@ -501,7 +502,7 @@ ${supportStyles}
 </dialog>
 <dialog id="config" aria-label="VPN configuration"><div class="dialogHead"><h2>Private VLESS link</h2><button id="hide">Close</button></div>
 <div class="dialogBody share"><img id="qr" alt="VLESS configuration QR"><div><input id="link" aria-label="Private VLESS link" readonly><small>Share only with this customer.</small><button id="copy" class="primary">Copy link</button></div></div></dialog>
-</main><script nonce="${nonce}">${sellerScript}</script></body></html>`,{headers:{
+</main>${paymentWaitMarkup}<script nonce="${nonce}">${sellerScript}</script></body></html>`,{headers:{
   "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer",
   "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; img-src data:; font-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 }});

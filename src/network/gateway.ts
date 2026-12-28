@@ -1,4 +1,5 @@
-import type {Profile} from "../fleet/profiles";
+import {paymentHost,type Profile} from "../fleet/profiles";
+import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
 import {choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference} from "../fleet/routing";
 import {configured,type Policy} from "../fleet/model";
@@ -180,7 +181,7 @@ export function relayFrame(key: string, ip: string, port: number, command: 1 | 2
 async function privateUpgrade(stub:DurableObjectStub<PnRelay>,signal:AbortSignal,policy?:Policy){
     const headers=new Headers({Upgrade:"websocket"});
     if(policy){
-        headers.set("X-PN-Pressure",[policy.cpu,policy.ram,policy.sessions].join(","));
+        headers.set("X-PN-Pressure",pressureHeader(policy));
     }
     const res=await stub.fetch("https://relay.invalid/udp",{headers,signal});
     if(res.status===503)throw Error("Relay listener unavailable");
@@ -192,7 +193,7 @@ async function privateUpgrade(stub:DurableObjectStub<PnRelay>,signal:AbortSignal
     return {res,key}
 }
 
-export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>) {
+export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string,primary?:boolean) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>) {
     const client = webChannel(ws);
     const {signal} = client;
     const began=Date.now();
@@ -220,13 +221,14 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         async function openRelay(targetIp:string,cmd:1|2|3,kind:Transport){
             const table=configured(tuning)?await routingTable(db):null;
             signal.throwIfAborted();
-            const containerKey=relayName(v.uuid,tuning.RELAY_INSTANCE_COUNT);
+            const primary=profile==="payment";
+            const containerKey=relayName(v.uuid,primary?undefined:tuning.RELAY_INSTANCE_COUNT);
             const preference=cmd===1&&table?tcpPreference(table,v.uuid,colo,containerKey,profile):undefined;
             const {target,value}=table&&table.policy.mode!=="off"
               ?await choose(table,v.uuid,colo,signal,(node,attempt)=>node
                 ?signedOpen(tuning,node,"relay",attempt)
-                :privateUpgrade(relay(v.uuid),attempt,table.policy),undefined,containerKey,profile,preference)
-              :{target:null,value:await privateUpgrade(relay(v.uuid),signal)};
+                :privateUpgrade(relay(v.uuid,primary),attempt,table.policy),undefined,containerKey,profile,preference)
+              :{target:null,value:await privateUpgrade(relay(v.uuid,primary),signal,primary?table?.policy:undefined)};
             const channel=webChannel(value.res.webSocket!,true,target?"vps":"container");
             relayChannel=channel;
             if(preference){
@@ -264,6 +266,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 // always obtains a valid policy before choosing an upstream.
                 const [ips,table]=await Promise.all([resolve(v.address,v.port),
                     configured(tuning)?routingTable(db).catch(()=>undefined):undefined]);
+                if(!table&&configured(tuning)&&v.port!==53&&paymentHost(v.address))throw Error("No eligible relay");
                 if(table&&v.port!==53){
                     profile=profileFor(table,v.uuid,v.address,v.port);
                     if(!profile&&canonicalIp(v.address))profile=learnedRoute(db,table,v.uuid,ips[0]);
@@ -280,7 +283,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                         // Known short non-DNS packets go straight to UDP.
                         if(endpoint&&(v.payload.length<2||v.payload[0]*256+v.payload[1]>=17)){
                             routeTraffic("doh");
-                            return dnsChannel(endpoint,udp,signal,undefined,table&&table.policy.mode!=="off"?
+                            return dnsChannel(endpoint,udp,signal,undefined,table&&(table.policy.mode!=="off"||table.policy.paymentContainer)?
                                 (host,ip,ttl)=>learnRoute(db,table,v.uuid,host,ip,ttl):undefined);
                         }
                     }

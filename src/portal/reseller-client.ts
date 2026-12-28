@@ -1,6 +1,8 @@
+import {paymentWaitScript} from "./payment-wait";
 export const sellerScript=String.raw`
 "use strict";
 const $=id=>document.getElementById(id), admin=document.body.dataset.admin==="1";
+${paymentWaitScript}
 const root="/api/portal/"+(admin?"admin/resellers":"reseller");
 const now=()=>Date.now()/1000, usd=n=>"$"+(n/100).toFixed(2);
 const stamp=t=>t?new Date(t*1000).toLocaleString():"No expiry";
@@ -12,6 +14,7 @@ async function run(action){
  if(busy)return;
  busy=true;notice("");$("error").textContent="";
  try{await action()}catch(e){
+   if(e.status===401){location.replace(admin?"/admin":"/portal");return}
    if($("rateDialog").open){
      $("rateError").textContent=e.message;
      $("rateError").scrollIntoView({block:"nearest"})
@@ -376,15 +379,22 @@ function quote(){
  $("walletBuy").textContent="Buy with wallet · "+usd(data.billing?.credit_cents??0)+" available";
  $("buyUntil").textContent=data.billing?"Full price now. New IPs renew on "+localDay(data.billing.following)+" even if bought mid-month.":""
 }
+async function resumeQR(id){
+ const r=await paymentPost("/reseller/orders/"+encodeURIComponent(id)+"/resume",{},"resume");
+ hostedCheckout(r);
+}
 async function openQR(body){
- const r=await api(root+"/orders","POST",{...body,revision:data.price.revision});
- if(!r.qrImage){location.assign(r.payment_url);return}
+ const r=await paymentPost("/reseller/orders",{...body,revision:data.price.revision});
+ if(!r.qrImage){hostedCheckout(r);return}
  const dialog=$("checkout"),verify=$("verifyQR"),image=$("paymentQR");
  const end=Date.now()+r.expires_in*1000;
  $("qrStatus").textContent="Waiting for payment";
  $("qrAmount").textContent=usd(r.amountCents);
  $("hostedQR").disabled=false;
- $("hostedQR").onclick=()=>location.assign(r.payment_url);
+ $("hostedQR").onclick=()=>run(async()=>{
+   if(checking)return;
+   try{await resumeQR(r.id)}catch(error){$("qrStatus").textContent=error.message}
+ });
  $("dismissQR").onclick=()=>dialog.close();
  image.hidden=false;image.src=r.qrImage;
  const tick=()=>{
@@ -396,8 +406,9 @@ async function openQR(body){
  let checking=false,paid;
  verify.disabled=false;
  async function verifyOrder(){
-   if(checking||!dialog.open)return;
-   checking=true;verify.disabled=true;
+   if(busy||checking||!dialog.open)return;
+   checking=true;verify.disabled=$("hostedQR").disabled=true;
+   $("qrStatus").textContent="Checking payment…";
    try{
      const result=await api(root+"/orders/"+r.id+"/check","POST",{transaction_id:r.transaction_id});
      if(!dialog.open||verify.onclick!==verifyOrder)return;
@@ -405,7 +416,7 @@ async function openQR(body){
        paid=result;dialog.close()
      }else $("qrStatus").textContent="Payment "+result.state+". If charged, do not pay again."
    }catch(e){if(dialog.open&&verify.onclick===verifyOrder)$("qrStatus").textContent=e.message}
-   finally{checking=false;if(verify.onclick===verifyOrder)verify.disabled=false}
+   finally{checking=false;if(verify.onclick===verifyOrder){verify.disabled=false;$("hostedQR").disabled=Date.now()>=end}}
  }
  verify.onclick=verifyOrder;
  // Returning from the banking app can trigger a status check, never a new
@@ -668,7 +679,7 @@ $("purchase").onsubmit=e=>{e.preventDefault();run(async()=>{
  await openQR({quantity:Number($("quantity").value)})
 })};
 async function check(id,tx){
- const r=await api(root+"/orders/"+id+"/check","POST",{transaction_id:tx});
+ const r=await paymentPost("/reseller/orders/"+encodeURIComponent(id)+"/check",{transaction_id:tx},"check");
  await refresh();showPayment(r)
 }
 function showPayment(r){
@@ -686,7 +697,7 @@ function historyRows(){
    const state=o.paid_at?"Paid":o.closed||(o.expires_at<=now()?"Expired":"Pending");
    const actions=[];
    if(!admin&&state==="Pending"&&o.transaction_id){
-     actions.push(btn("Resume",()=>location.assign("https://khpay.site/pay/"+o.transaction_id)),btn("Check",()=>check(o.id)));
+     actions.push(btn("Resume",()=>resumeQR(o.id)),btn("Check",()=>check(o.id)));
    }
    row("orders",pair(o.kind==="credit"?"Wallet deposit":o.kind==="renew"?"Renewal · "+ipCount(o.quantity):purchaseLabel(o.quantity),stamp(o.created_at)),pair(usd(o.quantity*o.unit_cents),o.kind==="credit"?"Wallet funds":usd(o.unit_cents)+" per IP"),tag(state,state!=="Paid"),...actions)
  }

@@ -18,7 +18,7 @@ import { exchangeTelegram, telegramAuthUrl } from "./telegram";
 import { PLANS, getPlan, UUID, vlessLink } from "./plans";
 import { ContainerApi } from "./container";
 import { accountRoute, HttpError, settings, vpnHosts } from "./accounts";
-import { configured, createOrder, customerOrder, customerReturn, webhook, reconcilePayments, type CheckoutEnv } from "./checkout";
+import { configured, merchant, createOrder, customerOrder, customerReturn, webhook, reconcilePayments, type CheckoutEnv } from "./checkout";
 import { accountStatus, testQrApi, webhookPath } from "./khpay";
 import { adminPage } from "./admin";
 import { customerPage } from "./ui";
@@ -294,9 +294,9 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       if(sellers&&!sellers[1])return json(await directory(db,method,body));
       const owner=sellers?sellers[1]:actor.subject;
       const resource=(sellers?sellers[2]:seller?.[1])??"";
-      const key=paymentEnabled(env)?env.KHPAY_API_KEY!.trim():undefined;
+      const key=paymentEnabled(env)?merchant(env):undefined;
       const response=await resellerRoute({db,owner,admin:!!sellers,base,hosts:vpnHosts(base,env.VPN_CUSTOM_DOMAINS),key,
-        rate:()=>rate(db,"reseller:"+owner,resource==="/orders"?5:30,resource==="/orders"?600:60)
+        rate:()=>rate(db,(resource==="/orders"?"reseller-order:":"reseller:")+owner,resource==="/orders"?5:30,resource==="/orders"?600:60)
       },resource,method,body);
       return json(response,method==="POST"&&["/orders","/customers"].includes(resource)?201:200);
     }
@@ -380,11 +380,11 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       }
       if(path==="/api/portal/admin/khpay/qr-test"&&method==="POST"){
         if(!env.KHPAY_API_KEY?.trim())throw new HttpError(503,"Configure KHPAY_API_KEY first");
-        return json(await testQrApi(env.KHPAY_API_KEY.trim()));
+        return json(await testQrApi({key:env.KHPAY_API_KEY.trim(),route:env.paymentRoute}));
       }
       if(path==="/api/portal/admin/khpay"&&method==="GET"){
         if(!env.KHPAY_API_KEY?.trim())throw new HttpError(503,"Configure KHPAY_API_KEY first");
-        const status=await accountStatus(env.KHPAY_API_KEY.trim());
+        const status=await accountStatus({key:env.KHPAY_API_KEY.trim(),route:env.paymentRoute});
         const migrated=await db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='portal_khpay'").first();
         return json({...status,migrated:!!migrated,webhookConfigured:!!env.KHPAY_WEBHOOK_SECRET?.trim(),
           live:paymentEnabled(env),callback:base+webhookPath});

@@ -84,7 +84,7 @@ The public endpoint and client UUID stay unchanged. Authentication, account stat
 | Container first | Uses the Container until pressure, failed upgrade or a transfer cutoff, then tries eligible VPSs. |
 | Balance across both | Spreads connections over the Container and the top VPS candidates. |
 | VPS first | Prioritizes eligible VPSs and keeps a healthy, under-budget Container as a backup. |
-| VPS only | Sends relay traffic only to VPSs. Direct Worker traffic continues. The rollout percentage is ignored. |
+| VPS only | Ordinary relayed sessions require a VPS. Direct Worker traffic continues. The payment exception below still applies. The rollout percentage is ignored. |
 
 The rollout percentage selects accounts by stable hash for normal routing. A failed or unavailable Container can use an eligible backup outside the sample. Servers are ranked by stable account affinity, estimated network distance, observed handshake latency, CPU, memory, live sessions, bandwidth, transfer remaining, configured weight and cost per GB. Newly activated nodes ramp up over two minutes. The Worker attempts at most two VPSs plus the permitted Container. It retries only before sending a VLESS header or customer payload. There is no migration of a live call. If its host fails, the application must reconnect.
 
@@ -96,12 +96,24 @@ Container load signals use cgroup v2 when available and include session counts. 
 
 On an existing fleet installation, deploy the updated Worker with the same feature flags, secrets and D1 binding. The preferences use the existing policy JSON. No fleet migration, new client links or node reinstall is required.
 
-Open **Admin → Infrastructure → Games & payments**. Original routing pauses these preferences. The changes apply to new connections after the policy cache refreshes, usually within ten seconds.
+Open **Admin → Infrastructure → Games & payments**. Original routing pauses game preferences. The payment switch applies in every mode on a fleet deployment. The changes apply to new connections after the policy cache refreshes, usually within ten seconds.
 
-- **Prefer Container for KHPAY and ABA PayWay** is on by default. Recognized `khpay.site` and `payway.com.kh` hosts and their subdomains prefer a healthy Container for all accounts, including those outside the VPS rollout. A failed upgrade or budget cutoff can still send them through an eligible VPS. VPS only excludes the Container. This affects connections coming through the VPN. The Worker calls the KHPAY merchant API separately.
+- **Use only the Container for KHPAY and ABA PayWay** defaults to on. Existing explicit opt-outs are preserved. In every mode, including **VPS only**, recognized TCP and UDP to `khpay.site`, `payway.com.kh` and their subdomains go to the primary private Cloudflare Container. The portal uses the same instance for KHPAY API requests. A failed upgrade never retries through a VPS. The normal fleet policy still applies to other hosts.
 - **Game detection** starts off. **Automatic** uses the 20 listed game hostname presets and your additions. **Manual** uses only your additions. Use **Add game address** for a game hostname (including all subdomains) or an exact public IPv4 or IPv6 address. Save up to 32 unique entries. Avoid shared IPs, publisher-wide domains and CDNs that could also carry unrelated traffic.
 - **Preferred game relay** can be Automatic, Container first or a specific active VPS. Automatic ranks eligible VPSs by observed setup latency, region, load and the normal fleet weights. It remembers a successful game VPS locally for up to ten minutes per account, subject to health and budget checks. Selection is best effort across Worker instances. A preferred server can fall back before traffic starts.
 - The existing **Rollout** percentage applies to game detection. VPS only applies it to everyone. Matched TCP and UDP go through a relay, including UDP on port 443. Normal destination, account, quota and XUDP restrictions still apply. The Worker renews quiet game leases before expiry for up to two minutes of inactivity. A closed connection, denied renewal or failed relay still requires a reconnect.
+
+### Payment startup and recovery
+
+1. Build and deploy the **Worker and its updated Container image together**. The agent needs `/usr/bin/curl` in the Cloudflare image. Existing VPS agents are unchanged. Verify that the payment switch is on and the current transfer reading is below the cutoff. Test in staging with **Admin → Settings → KHPAY → Test QR API**. The dry run must be confirmed by the provider.
+2. A customer checkout, reseller IP order, renewal, wallet top-up or resume waits for a real private WebSocket upgrade and a local agent readiness check. Users see a waiting dialog. There is no warm-up on dashboard views or wallet-only actions. Concurrent checks share startup inside the Durable Object. Each purchase retains its own order reference. The portal opens a hosted checkout only after the server validates its URL.
+3. If startup fails or the fleet transfer reading is stale or over budget, new orders stop before QR generation. Check the transfer reading, Container pressure, latest image and relay probe. An existing QR may still have been paid. Check its status before paying again. Signed webhook verification, pending-order checks, cancellation and reconciliation still use the Container, even after the new-session transfer cutoff. Original routing has no fleet transfer cutoff.
+4. The fixed HTTPS agent runs inside the trusted primary Cloudflare relay. It receives the merchant key through process standard input for each call. No payment listener is opened, no key is stored in the image and no key is sent to the VPS fleet. Treat the private relay image and its execution access as part of the payment trust boundary. API requests can wake the Container and incur usage outside the VPN byte estimate.
+5. The portal cannot move an existing socket or control a banking app, direct device traffic or unrelated shared domains. Use a client that forwards destination names. DNS hints for IP-only clients are short-lived and best effort. The same Container does not guarantee a fixed public IP. A provider challenge still requires KHPAY support. Check the sanitized stage, transport, status and upstream Ray ID. Never share an API key or QR link.
+
+To roll back this feature, clear the payment switch and save. After the policy cache refreshes, new payment API requests use the original Worker path and new VPN connections follow ordinary routing. Payment generation is never automatically replayed.
+
+### Game testing
 
 **Test with a small rollout first.** Reconnect the VPN and restart the game. Compare several matches on the same device, network and game region. Check disconnects, in-game ping and relay usage. A server's upgrade latency cannot predict end-to-end game latency. To revert, switch Game detection to Off and save. To restore normal checkout routing too, clear the payment preference.
 

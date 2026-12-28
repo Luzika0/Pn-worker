@@ -1,3 +1,4 @@
+import {checkCheckout} from "./check-checkout.mjs";
 import assert from "node:assert/strict";
 import {build} from "esbuild";
 import {chromium} from "playwright";
@@ -10,6 +11,7 @@ const image=code.createDataURL(4,16);
 const checkout="https://khpay.site/pay/txn_mock";
 const browser=await chromium.launch({executablePath:process.env.BROWSER_PATH});
 try{
+  await checkCheckout(browser);
   for(const [width,height] of [[280,500],[320,568],[375,350],[390,844],[731,740],[768,1024],[844,390],[1280,720]]){
     const p=await browser.newPage({viewport:{width,height},isMobile:width<1000,hasTouch:width<1000});
     const errors=[];
@@ -34,7 +36,7 @@ try{
       if(r.url()===checkout)return route.fulfill({contentType:"text/html",body:"Mock QR checkout"});
       if(path==="/api/portal/reseller/orders"&&r.method()==="POST"){
         orders++;order=r.postDataJSON();
-        return route.fulfill({json:{payment_url:checkout,...(inline?{id:"mock",transaction_id:"txn_mock",
+        return route.fulfill({json:{payment_url:checkout,transaction_id:"txn_mock",...(inline?{id:"mock",
           amountCents:150,expires_in:180,qrImage:image}:{})}});
       }
       if(path==="/api/portal/reseller/orders/mock/check"){

@@ -603,3 +603,32 @@ it("identifies an upstream challenge without exposing KHPAY bodies or credential
     expect((await ok(route)).purchased).toBe(0);
   }finally{log.mockRestore()}
 });
+
+it("warms only for the owner before resuming and never creates another QR",async()=>{
+  const {id}=await buy();
+  await grant("77");
+  const prepare=vi.fn(async()=>{});
+  const send=vi.fn(async()=>{throw Error("unexpected provider request")});
+  const resume=(token=user)=>handlePortal(new Request(base+"/api/portal/reseller/orders/"+id+"/resume",{
+    method:"POST",body:"{}",headers:{Origin:base,"Content-Type":"application/json",Cookie:"__Host-pn_session="+token}
+  }),{...config,paymentRoute:{prepare,send}});
+  expect((await resume(other)).status).toBe(404);expect(prepare).not.toHaveBeenCalled();
+  expect(await (await resume()).json()).toEqual({payment_url:"https://khpay.site/pay/"+tx,transaction_id:tx});
+  prepare.mockImplementationOnce(async()=>{await notify()});
+  expect((await resume()).status).toBe(409);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(send).not.toHaveBeenCalled();
+});
+it("pauses reseller top-ups and IP sales before reserving any order on a failed startup",async()=>{
+  await grant();
+  const prepare=vi.fn(async()=>{throw Error("not ready")});
+  const send=vi.fn(async()=>{throw Error("unexpected dispatch")});
+  for(const order of [{kind:"credit",amountCents:100},{quantity:10}]){
+    const r=await handlePortal(new Request(base+"/api/portal/reseller/orders",{
+      method:"POST",body:JSON.stringify({...order,revision:0}),headers:{Origin:base,"Content-Type":"application/json",Cookie:"__Host-pn_session="+user}
+    }),{...config,paymentRoute:{prepare,send}});
+    expect(r.status).toBe(503);
+  }
+  expect(prepare).toHaveBeenCalledTimes(2);expect(send).not.toHaveBeenCalled();
+  expect(await db.prepare("SELECT id FROM reseller_orders").first()).toBeNull();
+});
