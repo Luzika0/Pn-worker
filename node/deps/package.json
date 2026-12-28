@@ -1,0 +1,7 @@
+{
+  "name": "pn-node-transport",
+  "private": true,
+  "dependencies": {
+    "ws": "8.23.1"
+  }
+}

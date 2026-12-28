@@ -67,3 +67,86 @@ test("authenticated upgrades relay binary frames, reject new work on drain, pres
   client.close();await once(client,"close");
   await new Promise(r=>setTimeout(r,30));assert.equal(state.sessions,0)
 });
+
+import net from "node:net";
+import {directSession} from "./direct.mjs";
+test("direct profile keeps application data on the node, renews, and settles exactly once",{timeout:8000},async t=>{
+  const peer="203.0.113.9",nonce="4".repeat(48);
+  const receipts=[],done=Promise.withResolvers();
+  const server=new WebSocketServer({host:"127.0.0.1",port:0});
+  const ingress=new WebSocketServer({host:"127.0.0.1",port:0});
+  const echo=net.createServer(s=>s.pipe(s));
+  echo.listen(0,"127.0.0.1");
+  await Promise.all([once(ingress,"listening"),once(server,"listening"),once(echo,"listening")]);
+  t.after(()=>{for(const s of [server,ingress]){for(const ws of s.clients)ws.terminate();s.close()}echo.close()});
+  const head=Buffer.alloc(26);head.set([1,1,187,1,8,8,8,8],18);
+  server.on("connection",(ws,r)=>{
+    const at=r.headers["x-pn-time"],auth=r.headers["x-pn-auth"];
+    assert.equal(auth,mac(config.key,["direct",config.id,at,peer].join(":")));
+    let stage=0;
+    const grant=i=>ws.send(JSON.stringify({kind:"tcp",ip:"8.8.8.8",port:443,
+      lease:{id:"lease"+i,generation:i,expiresAt:now()+28,byteBudget:8}}));
+    ws.on("message",b=>{
+      stage++;
+      if(stage===1)return assert.equal(b.toString(),mac(config.key,"prove:"+auth+":"+nonce));
+      if(stage===2){assert.deepEqual(b,head);grant(1);return}
+      const r=JSON.parse(b);receipts.push(r);
+      if(r.kind==="renew")grant(receipts.length+1);
+      else ws.send(JSON.stringify({kind:"settled"}))
+    });
+    ws.send(nonce)
+  });
+  ingress.on("connection",client=>directSession(client,config,peer,
+    (url,opts)=>new WebSocket("ws://127.0.0.1:"+server.address().port,opts),
+    (ip,port)=>{assert.equal(ip,"8.8.8.8");assert.equal(port,443);return net.connect(echo.address().port,"127.0.0.1")}
+  ).then(done.resolve,done.reject));
+  const client=new WebSocket("ws://127.0.0.1:"+ingress.address().port);
+  const received=[];
+  client.on("message",b=>{
+    received.push(b.toString("hex"));
+    if(received.length===2)client.send("hello",{binary:true});
+    if(received.length===3)client.close()
+  });
+  await once(client,"open");
+  client.send(head.subarray(0,8));client.send(Buffer.concat([head.subarray(8),Buffer.from("abc")]));
+  await done.promise;
+  assert.deepEqual(received,["0000","616263","68656c6c6f"]);
+  assert.deepEqual(receipts,[{kind:"renew",id:"lease1",up:3,down:3},{kind:"renew",id:"lease2",up:5,down:0},{kind:"end",id:"lease3",up:0,down:5}])
+});
+
+test("a disabled direct listener refuses upgrades even with a healthy private relay",async t=>{
+  const state={ready:true,max:20,until:now()+30,sessions:0,direct:false};
+  const srv=proxy(config,state);
+  srv.listen(0,"127.0.0.1");await once(srv,"listening");t.after(()=>srv.close());
+  const open=()=>new WebSocket("ws://127.0.0.1:"+srv.address().port+"/direct",{headers:{"X-PN-Peer":"8.8.4.4"}});
+  await assert.rejects(once(open(),"open"),/403/);
+  state.direct=true;state.until=0;
+  await assert.rejects(once(open(),"open"),/403/);
+  assert.equal(state.sessions,0)
+});
+
+for(const cmd of [1,2,3])test("gateway forwarding preserves the first bytes without a second TCP dial for command "+cmd,{timeout:5000},async t=>{
+  const ingress=new WebSocketServer({host:"127.0.0.1",port:0});
+  const gateway=new WebSocketServer({host:"127.0.0.1",port:0});
+  await Promise.all([once(ingress,"listening"),once(gateway,"listening")]);
+  t.after(()=>{for(const s of [ingress,gateway]){for(const ws of s.clients)ws.terminate();s.close()}});
+  const head=Buffer.alloc(26);head.set([cmd,1,187,1,8,8,8,8],18);
+  const data=Buffer.from([0,1,44]),all=Buffer.concat([head,data]),response=Buffer.from([0,0,0,1,42]);
+  const done=Promise.withResolvers();
+  gateway.on("connection",ws=>{
+    ws.send("a".repeat(48));let i=0;
+    ws.on("message",b=>{
+      if(++i===1)return;
+      if(cmd===1&&i===2){assert.deepEqual(b,head);ws.send(JSON.stringify({kind:"gateway"}));return}
+      assert.deepEqual(b,cmd===1?data:all);
+      ws.send(response)
+    })
+  });
+  ingress.on("connection",client=>directSession(client,config,"8.8.4.4",
+    (url,opts)=>new WebSocket("ws://127.0.0.1:"+gateway.address().port,opts),
+    ()=>assert.fail("unexpected TCP dial")).then(done.resolve,done.reject));
+  const client=new WebSocket("ws://127.0.0.1:"+ingress.address().port);
+  await once(client,"open");client.send(all);
+  assert.deepEqual((await once(client,"message"))[0],response);
+  client.close();await done.promise
+});

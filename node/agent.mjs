@@ -1,5 +1,5 @@
-// Small control/upgrade proxy. VLESS, XUDP and destination policy stay in the
-// existing Rust engine. Never accept a user UUID, destination or command via HTTP.
+// Private relay proxy plus an independently authorized, opt-in direct endpoint.
+import {directIngress} from "./direct.mjs";
 import http from "node:http";
 import {connect} from "node:net";
 import {createHmac,timingSafeEqual} from "node:crypto";
@@ -26,6 +26,7 @@ export function verifier({id,key},clock=epoch){
 const fail=(socket,status=403)=>socket.end("HTTP/1.1 "+status+" Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
 export function proxy(config,state,upstream={hostname:"vpn",port:8080}){
   const verify=verifier(config);
+  const direct=directIngress(config,state);
   const server=http.createServer({headersTimeout:6000,requestTimeout:10000,maxHeaderSize:8192},(req,res)=>{
     const proof=req.method==="GET"&&req.url==="/health"&&verify("health",req.headers["x-pn-auth"]);
     if(!proof){res.writeHead(404).end();return}
@@ -33,6 +34,7 @@ export function proxy(config,state,upstream={hostname:"vpn",port:8080}){
   });
   server.on("upgrade",(req,socket,head)=>{
     socket.on("error",()=>socket.destroy());
+    if(req.url==="/direct")return direct(req,socket,head);
     const key=req.headers["sec-websocket-key"];
     const proof=req.method==="GET"&&req.url==="/relay"&&verify("relay",req.headers["x-pn-auth"]);
     if(!proof||req.headers.upgrade?.toLowerCase()!=="websocket"||req.headers["sec-websocket-version"]!=="13"||
@@ -100,9 +102,10 @@ export async function report(config,state,sample,post=fetch){
     headers:{"Content-Type":"application/json","X-PN-Time":stamp,"X-PN-Auth":mac(config.key,"beat:"+config.id+":"+stamp+":"+body)}
   });
   if(!response.ok){if(response.status===403)state.until=0;throw Error("heartbeat refused")}
-  const {accept,max}=await response.json();
+  const {accept,max,direct}=await response.json();
   if(!Number.isSafeInteger(max)||max<=0||max>10000)throw Error("bad policy");
   state.max=Math.min(config.limit,max);
+  state.direct=direct===true&&accept===true;
   state.until=accept===true?epoch()+55:0
 }
 export async function run(){

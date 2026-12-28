@@ -5,6 +5,12 @@
   }
 }
 {$DOMAIN} {
+  @direct path /direct
+  handle @direct {
+    reverse_proxy agent:9080 {
+      header_up X-PN-Peer {http.request.remote.host}
+    }
+  }
   @relay path /relay /health
   handle @relay {
     reverse_proxy agent:9080

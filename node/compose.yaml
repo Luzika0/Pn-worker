@@ -40,9 +40,43 @@ services:
       interval: 5s
       timeout: 2s
       retries: 4
+  # Compatible with older pinned installers which only build the Rust image.
+  # Install the locked JS transport once per dependency version. The agent
+  # runs unprivileged with the resulting volume mounted read-only.
+  transport:
+    image: node:24-alpine
+    working_dir: /app
+    restart: "no"
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777,size=32m"]
+    volumes:
+      - ./deps/package.json:/input/package.json:ro
+      - ./deps/package-lock.json:/input/package-lock.json:ro
+      - ./agent.mjs:/input/agent.mjs:ro
+      - ./direct.mjs:/input/direct.mjs:ro
+      - ../src/network/relay.ts:/input/relay.ts:ro
+      - ../src/security/destination.ts:/input/destination.ts:ro
+      - transport:/app
+    command:
+      - sh
+      - -ec
+      - |
+        # Older updaters unpack new files root-only. Stage only public
+        # sources, never node.json or the service key, for uid 65532.
+        mkdir -p node src/network src/security
+        cp /input/*.json .
+        cp /input/*.mjs node/
+        cp /input/relay.ts src/network/
+        cp /input/destination.ts src/security/
+        chmod 644 package*.json node/*.mjs src/*/*.ts
+        if ! sha256sum -c node_modules/.ready >/dev/null 2>&1; then
+          npm ci --ignore-scripts --no-fund --no-audit --cache=/tmp/cache
+          sha256sum package-lock.json node_modules/ws/index.js > node_modules/.ready
+        fi
   agent:
     image: node:24-alpine
-    command: ["node","/app/agent.mjs"]
+    command: ["node","/app/node/agent.mjs"]
     user: "65532:65532"
     restart: unless-stopped
     cap_drop: [ALL]
@@ -51,8 +85,9 @@ services:
     depends_on:
       vpn: {condition: service_started}
       counters: {condition: service_healthy}
+      transport: {condition: service_completed_successfully}
     volumes:
-      - ./agent.mjs:/app/agent.mjs:ro
+      - transport:/app:ro
       - ${STATE}/node.json:/run/secrets/node.json:ro
       - stats:/host:ro
     ulimits:
@@ -69,6 +104,7 @@ services:
       - certs:/data
       - config:/config
 volumes:
+  transport:
   certs:
   config:
   stats:
