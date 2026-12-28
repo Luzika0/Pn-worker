@@ -313,10 +313,21 @@ try{
     }
     await p.setViewportSize({width:375,height:812});
     if(id==="v2box"||id==="v2rayng"){
-      // Exercise keyboard activation after the viewport sweep. Happ already
-      // covers the pointer path, which can race Chrome resizing the page.
-      await p.locator("#openClient").press("Enter");
-      await p.waitForSelector("#importTip");
+      // Capture the fallback message at activation, before any OS handoff.
+      // Never print a private import link in test diagnostics.
+      await p.locator("#openClient").evaluate(b=>{
+        window.importHint=false;
+        b.addEventListener("click",()=>{
+          const tip=document.querySelector("#importTip");
+          window.importHint=!!tip&&!tip.hidden&&tip.textContent.length>0;
+        },{once:true});
+      });
+      await p.locator("#openClient").click();
+      const handoff=await p.evaluate(()=>({
+        hint:window.importHint,app:document.querySelector("#vpnApp")?.value,
+        busy,guide:document.querySelector("#appHelp")?.open
+      }));
+      assert.ok(handoff.hint,JSON.stringify({id,handoff,requested:!!appNavigation}));
       const uri=new URL(appNavigation);
       assert.equal(uri.protocol,id+":");assert.equal(uri.host,"install-config");
       assert.equal(uri.hash,"");
