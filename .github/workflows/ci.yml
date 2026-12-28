@@ -23,6 +23,7 @@ jobs:
       - run: npm run test
       - run: node --test scripts/subscriptions-sqlite.mjs
       - run: node --experimental-transform-types scripts/gateway-sqlite.mjs
+      - run: node --experimental-transform-types scripts/fleet-ledger.mjs
       - run: npm run build
   relay:
     runs-on: ubuntu-latest

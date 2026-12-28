@@ -55,7 +55,7 @@ export class Ledger {
       WHEN m.quota_bytes>0 AND q.used>=m.quota_bytes THEN 'quota_exhausted'
       ELSE 'state_changed' END AS reason
       FROM vpn_access m LEFT JOIN vpn_meter q ON m.uuid=q.uuid AND m.quota_epoch=q.epoch
-      WHERE m.uuid=?`).bind(this.ip,this.uuid).first<string>("reason");
+      WHERE m.uuid=CAST(? AS TEXT)`).bind(this.ip,this.uuid).first<string>("reason");
     return reason??"unknown_account";
   }
   // Let a recently disconnected IP settle. Stagger concurrent app
@@ -88,11 +88,13 @@ export class Ledger {
       if(!row)throw Error(await this.denial());
       return {id,sessionId:this.session,generation:1,expiresAt:row.deadline,byteBudget:row.budget}
     }
+    // UUIDs are bound as text. Cast the parameter, keeping the indexed column
+    // bare so SQLite can reuse the compound vpn_access plan across accounts.
     const insert=this.db.prepare(`INSERT INTO vpn_leases(id,uuid,epoch,revision,ip,deadline,budget)
       SELECT ?,m.uuid,m.quota_epoch,m.revision,?,min(unixepoch()+30,m.expires_at),
         CASE WHEN m.quota_bytes>0 THEN min(4194304,m.quota_bytes-coalesce(q.used,0)) ELSE 16777216 END
       FROM vpn_access m LEFT JOIN vpn_meter q ON m.uuid=q.uuid AND m.quota_epoch=q.epoch
-      WHERE m.uuid=? AND m.blocked=0 AND m.expires_at>unixepoch()
+      WHERE m.uuid=CAST(? AS TEXT) AND m.blocked=0 AND m.expires_at>unixepoch()
       AND NOT (m.ip_limit>0 AND (SELECT count(DISTINCT a.ip) FROM vpn_leases a
         WHERE a.uuid=m.uuid AND a.spent IS NULL AND a.deadline>unixepoch() AND a.ip<>?)>=m.ip_limit)
       AND (m.quota_bytes=0 OR coalesce(q.used,0)<m.quota_bytes)

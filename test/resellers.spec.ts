@@ -567,16 +567,25 @@ it("shows January and February separately for 10 migrated IPs plus a new wallet 
   expect(await ok(route)).toMatchObject({purchased:11,billing:{coverage:[{ends_at:feb,quantity:10,slots:11}]}});
 });
 
-it("returns a local QR only for a validated purchase without granting access on generation",async()=>{
+const png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+it.each([
+  {name:"text",fields:{qr_string:"000201010212293700001234567890"},image:expect.stringMatching(/^data:image\/gif;base64,/)},
+  {name:"raw PNG",fields:{qr:png},image:"data:image/png;base64,"+png},
+  {name:"PNG data URI",fields:{qr_image:"data:image/png;base64,"+png},image:"data:image/png;base64,"+png},
+  {name:"untrusted URL",fields:{qr:"https://invalid.example/payment"},image:undefined},
+  {name:"markup",fields:{qr_image:"data:image/svg+xml;base64,PHN2Zy8+"},image:undefined},
+])("only returns safe QR data and grants no access before verification ($name)",async({fields,image})=>{
   await grant();
   const original=fetch;
   vi.stubGlobal("fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{
     const res=await original(input,init);
     if(!String(input).endsWith("/qr/generate"))return res;
-    return Response.json({success:true,data:{...await res.json<object>(),qr_string:"000201010212293700001234567890",secret:"ignored"}});
+    return Response.json({success:true,data:{...await res.json<object>(),...fields,secret:"ignored"}});
   });
   const r=await create({quantity:10});
-  expect(r).toMatchObject({qrImage:expect.stringMatching(/^data:image\/gif;base64,/),amountCents:150});
+  expect(r.amountCents).toBe(150);
+  expect(r.qrImage).toEqual(image);
+  expect(r.payment_url).toMatch(/^https:\/\/khpay\.site\/pay\/txn_/);
   expect(JSON.stringify(r)).not.toMatch(/ignored|qr_string/);
   expect((await ok(route)).purchased).toBe(0);
   expect((await notify()).status).toBe(200);

@@ -8,7 +8,7 @@ export async function reserveMany(db:D1Database,uuid:string,ip:string,ids:string
   const result=await db.prepare(`WITH access AS MATERIALIZED (
     SELECT m.uuid,m.quota_epoch,m.revision,m.expires_at,m.quota_bytes-coalesce(q.used,0) AS remaining,
       m.quota_bytes AS quota FROM vpn_access m LEFT JOIN vpn_meter q ON m.uuid=q.uuid AND m.quota_epoch=q.epoch
-    WHERE m.uuid=?1 AND m.blocked=0 AND m.expires_at>unixepoch()
+    WHERE m.uuid=CAST(?1 AS TEXT) AND m.blocked=0 AND m.expires_at>unixepoch()
     AND (m.ip_limit=0 OR (SELECT count(DISTINCT a.ip) FROM vpn_leases a
       WHERE a.uuid=m.uuid AND a.spent IS NULL AND a.deadline>unixepoch() AND a.ip<>?2)<m.ip_limit)
   )
