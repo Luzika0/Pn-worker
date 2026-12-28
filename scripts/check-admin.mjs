@@ -120,7 +120,8 @@ try{
   await p.waitForSelector("#accounts tr");
   await p.evaluate(()=>document.fonts.ready);
   assert.equal(await p.locator("#sellerBadge").innerText(),"2");
-  assert.equal(await p.locator(".sellerEntry").getAttribute("href"),"/admin/resellers");
+  assert.equal(await p.getByRole("link",{name:/^Resellers/}).getAttribute("href"),"/admin/resellers");
+  assert.equal(await p.getByRole("link",{name:"Servers",exact:true}).getAttribute("href"),"/admin/infrastructure");
   assert.equal(await p.locator("#reviewSellers").getAttribute("href"),"/admin/resellers?view=requests");
   assert.equal(await p.locator("#total").textContent(),"200");
   assert.equal(await p.locator("#accounts tr").count(),8);
