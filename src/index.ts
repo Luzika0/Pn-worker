@@ -25,7 +25,7 @@ export default {
       return (ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay.getByName(relayName(uuid,env.RELAY_INSTANCE_COUNT));
     };
     const configured=env.GATEWAY_MODE==="managed"&&!!env.PORTAL_DB&&!!env.PORTAL_ORIGIN&&!!ctx;
-    const path=new URL(request.url).pathname;
+    const {pathname:path,origin}=new URL(request.url);
     if(path==="/admin/infrastructure"||path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/"))return handlePortal(request,env,async()=>{
       if(!ctx)throw Error("Missing Worker context");
       const ns=(ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay;
@@ -57,7 +57,7 @@ export default {
     if(path==="/ready")return json({ready:false,reason:"Shared admission and trusted Container relay are not configured"},503);
     if(path==="/vless"||path==="/ws"){
       if(request.headers.get("upgrade")?.toLowerCase()!=="websocket")return json({error:"websocket_required"},426);
-      if(configured&&request.method==="GET"&&vpnHosts(env.PORTAL_ORIGIN!,env.VPN_CUSTOM_DOMAINS).some(host=>new URL(request.url).origin==="https://"+host)){
+      if(configured&&request.method==="GET"&&vpnHosts(env.PORTAL_ORIGIN!,env.VPN_CUSTOM_DOMAINS).some(host=>origin==="https://"+host)){
         const ip=canonicalIp(request.headers.get("CF-Connecting-IP")??"");
         if(!ip)return json({error:"missing_ip"},403);
         const [client,server]=Object.values(new WebSocketPair());
@@ -68,6 +68,11 @@ export default {
         ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay,request.headers.get("Sec-WebSocket-Protocol"),env,String(request.cf?.colo??""),shard).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
         return new Response(null,{status:101,webSocket:client});
       }
+      const colo=String(request.cf?.colo??"");
+      console.warn("[VPN Gateway] upgrade unavailable",{
+        colo:/^[A-Z]{3}$/.test(colo)?colo:"unknown",
+        reason:!configured?"configuration":request.method!=="GET"?"method":"origin",status:503
+      });
       return json({error:"gateway_unavailable",message:"Live VPN gateway remains disabled until shared admission and relay verification"},503);
     }
     return json({error:"not_found"},404);

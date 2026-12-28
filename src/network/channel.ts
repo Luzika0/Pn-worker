@@ -61,24 +61,62 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
     const side = upstream ? backend : "client";
     const stop = new AbortController();
     const {signal} = stop;
-    let received = false, wake: undefined | (() => void);
-    const finish = (code: number, reason: Error = new PeerClosed()) => {
+    let receivedBytes = 0;
+    // One pump reads each channel. Deliver a waiting read directly instead of
+    // enqueueing, scheduling another continuation, then shifting every frame.
+    let pending:PromiseWithResolvers<Uint8Array|null>|undefined;
+    const finish = (code: number, reason?:Error) => {
         if (signal.aborted) return;
+        reason??=new PeerClosed();
         stop.abort(reason);
-        wake?.();
+        if (pending) {
+            if (reason instanceof PeerClosed) pending.resolve(null);
+            else pending.reject(reason);
+            pending=undefined;
+        }
+        if (ws.readyState===3) return;
         try { ws.close(code, code === 1000 ? "closed" : "Unavailable"); } catch { }
     };
-    const close = () => finish(1000);
+    const close = (code:1000|1011=1000) => finish(code);
     const ensureOpen = () => {
         signal.throwIfAborted();
         if (ws.readyState !== 1) {
-            if (upstream && !received) throw new SocketFault("relay_closed_early", side);
+            if (upstream && !receivedBytes) throw new SocketFault("relay_closed_early", side);
             throw new PeerClosed();
         }
     };
+    function send(b:Uint8Array) {
+        try { ws.send(b); } catch (error) {
+            ensureOpen();
+            throw error;
+        }
+    }
+    // Workers WebSockets have no drain event. Only a backlogged writer
+    // needs a timer or a Promise. Preserve the hard timeout and byte limits.
+    async function drain(b:Uint8Array) {
+        const deadline = Date.now() + DRAIN_TIMEOUT;
+        let delay = 4;
+        while (ws.bufferedAmount > SEND_LOW || ws.bufferedAmount + b.byteLength > SEND_HIGH) {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) throw new SocketFault("write_backpressure", side);
+            const before = ws.bufferedAmount;
+            await new Promise<void>(resolve => {
+                const resume = () => {
+                    clearTimeout(timer);
+                    signal.removeEventListener("abort",resume);
+                    resolve();
+                };
+                const timer = setTimeout(resume, Math.min(delay, remaining));
+                signal.addEventListener("abort",resume,{once:true});
+            });
+            ensureOpen();
+            delay = ws.bufferedAmount < before ? 4 : Math.min(32, delay * 2);
+        }
+        send(b);
+    }
     ws.binaryType = "arraybuffer";
     ws.addEventListener("close", event => {
-        if (upstream && !received) return finish(1011, new SocketFault("relay_closed_early", side, event.code));
+        if (upstream && !receivedBytes) return finish(1011, new SocketFault("relay_closed_early", side, event.code));
         if (![1000,1001,1005].includes(event.code)) return finish(1011, new SocketFault("websocket_error", side, event.code));
         close();
     });
@@ -87,53 +125,46 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
         if (signal.aborted) return;
         if (!(e.data instanceof ArrayBuffer)) return finish(1003, new ProtocolError("binary_required"));
         if (!e.data.byteLength) return;
-        if (!q.enqueue(new Uint8Array(e.data))) return finish(1009, new SocketFault("receive_limit", side));
-        received = true;
-        wake?.();
+        if (e.data.byteLength>RECEIVE_BYTES) return finish(1009,new SocketFault("receive_limit",side));
+        const bytes=new Uint8Array(e.data);
+        receivedBytes += bytes.byteLength;
+        if (pending) {
+            pending.resolve(bytes);
+            pending=undefined;
+        } else if (!q.enqueue(bytes)) return finish(1009,new SocketFault("receive_limit",side));
     });
     ws.accept();
     return {
         close, fail: finish, signal,
+        get receivedBytes() { return receivedBytes; },
         prepend(b: Uint8Array) {
+            if (pending && b.byteLength) {
+                if (b.byteLength>RECEIVE_BYTES) throw new SocketFault("receive_limit",side);
+                pending.resolve(b);
+                pending=undefined;
+                return;
+            }
             if (!q.enqueue(b, true)) throw new SocketFault("receive_limit", side);
         },
-        async read() {
-            while (!signal.aborted && q.empty) await new Promise<void>(r => { wake = r; });
+        read():Promise<Uint8Array|null> {
             if (signal.aborted) {
-                if (!(signal.reason instanceof PeerClosed)) throw signal.reason;
-                if (!upstream || q.empty) return null;
+                // Preserve complete upstream frames queued before a transport
+                // loss. Surface the fault on the following read. Never flush
+                // client data after disconnect, overflow or a protocol error.
+                const fault=signal.reason;
+                if (!(fault instanceof PeerClosed) &&
+                    !(upstream && !q.empty && fault instanceof SocketFault && fault.message==="websocket_error")) return Promise.reject(fault);
+                if (!upstream || q.empty) return Promise.resolve(null);
             }
-            return q.shift();
+            if (!q.empty) return Promise.resolve(q.shift());
+            if (pending) return Promise.reject(Error("Concurrent channel read"));
+            pending=Promise.withResolvers<Uint8Array|null>();
+            return pending.promise;
         },
-        async write(b: Uint8Array) {
+        write(b: Uint8Array) {
             ensureOpen();
-            // Workers WebSockets have no drain event. Wait for a low-water
-            // mark on short stalls and keep a hard cap on a non-reading peer.
-            if (ws.bufferedAmount + b.byteLength > SEND_HIGH) {
-                const deadline = Date.now() + DRAIN_TIMEOUT;
-                let delay = 4;
-                while (ws.bufferedAmount > SEND_LOW || ws.bufferedAmount + b.byteLength > SEND_HIGH) {
-                    const remaining = deadline - Date.now();
-                    if (remaining <= 0) throw new SocketFault("write_backpressure", side);
-                    const before = ws.bufferedAmount;
-                    await new Promise<void>(resolve => {
-                        const resume = () => {
-                            clearTimeout(timer);
-                            signal.removeEventListener("abort",resume);
-                            resolve();
-                        };
-                        const timer = setTimeout(resume, Math.min(delay, remaining));
-                        signal.addEventListener("abort",resume,{once:true});
-                    });
-                    ensureOpen();
-                    // React quickly to a draining peer, back off only while stalled.
-                    delay = ws.bufferedAmount < before ? 4 : Math.min(32, delay * 2);
-                }
-            }
-            try { ws.send(b); } catch (error) {
-                ensureOpen();
-                throw error;
-            }
+            if (ws.bufferedAmount + b.byteLength > SEND_HIGH) return drain(b);
+            send(b);
         }
-    } satisfies ByteChannel & {signal:AbortSignal; fail: typeof finish; prepend(b:Uint8Array):void};
+    } satisfies ByteChannel & {signal:AbortSignal; readonly receivedBytes:number; fail: typeof finish; prepend(b:Uint8Array):void};
 }

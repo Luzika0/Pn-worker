@@ -92,9 +92,39 @@ export async function signedOpen(env:FleetEnv,n:RelayNode,kind:"relay"|"health",
   }
   return {res,key:(await mac(key,"service")).slice(0,32)}
 }
+// Upgrade health alone misses an upstream which accepts the WebSocket
+// but repeatedly drops it before returning any TCP payload. Limit that
+// feedback to this account, policy revision and colo. Never replay traffic.
+const losses=new Map<number,{name:string;until:number;repeated:boolean}>();
+export function tcpPreference(s:Snapshot,caller:string,colo:string,containerKey:string,profile?:Profile){
+  const p=s.policy;
+  if(p.mode==="off"||profile==="payment"||profile==="game"&&p.gameTarget!=="auto"||
+    p.mode!=="vps-only"&&hash("canary:"+caller)*100>=p.canary)return;
+  const key=hash("loss:"+s.revision+":"+colo+":"+caller);
+  const backend=(target:Target)=>target?.id??containerKey;
+  return {
+    order(order:Target[],now=time()){
+      const last=losses.get(key);
+      if(order.length>1&&last?.repeated&&last.until>now&&last.name===backend(order[0])){
+        return [...order.slice(1),order[0]];
+      }
+      return order;
+    },
+    observe(target:Target,code:number|undefined,receivedBytes:number,elapsedMs:number,now=time()){
+      // The internal VLESS service sends a two-byte acknowledgement.
+      if(code!==1006||receivedBytes>2||elapsedMs>5000)return;
+      const name=backend(target),last=losses.get(key);
+      const repeated=!!last&&last.name===name&&last.until>now;
+      if(losses.size>=2048&&!last)losses.delete(losses.keys().next().value!);
+      losses.set(key,{name,until:now+15,repeated});
+    }
+  };
+}
 export async function choose<T>(s:Snapshot,caller:string,colo:string,signal:AbortSignal,
-  open:(target:Target,signal:AbortSignal)=>Promise<T>,history=health,containerKey="container",profile?:Profile){
-  const order=rank(s,caller,colo,time(),history,containerKey,profile);
+  open:(target:Target,signal:AbortSignal)=>Promise<T>,history=health,containerKey="container",profile?:Profile,
+  preference?:ReturnType<typeof tcpPreference>){
+  const ranked=rank(s,caller,colo,time(),history,containerKey,profile);
+  const order=preference?.order(ranked)??ranked;
   if(!order.length)throw Error("No eligible relay");
   for(let i=0;i<order.length;i++){
     signal.throwIfAborted();

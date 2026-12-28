@@ -166,3 +166,40 @@ it("uses a split WebSocket early header and DNS answer through a full IPv6 UDP r
     expect(spent).toEqual([8]);
   }finally{vi.unstubAllGlobals();}
 });
+
+it("reports a pre-header client 1006 without admission or surfacing it as a relay failure",async()=>{
+  const ws=Object.assign(new EventTarget(),{readyState:1,accept(){},send:vi.fn(),close:vi.fn()});
+  const prepare=vi.fn(),relay=vi.fn(),warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try{
+    const task=serve(ws as unknown as WebSocket,{prepare} as unknown as D1Database,"8.8.8.8",relay,null,{},"SIN");
+    ws.dispatchEvent(Object.assign(new Event("close"),{code:1006}));
+    await task;
+    expect(warn).toHaveBeenCalledExactlyOnceWith("[VPN Disconnect] client 1006",
+      expect.objectContaining({stage:"header",code:1006,clientData:false,side:"client",colo:"SIN"}));
+    expect(prepare).not.toHaveBeenCalled();
+    expect(relay).not.toHaveBeenCalled();
+  }finally{warn.mockRestore()}
+});
+
+it("settles a mid-stream client 1006 once and attributes the loss to the client",async()=>{
+  const ws=Object.assign(new EventTarget(),{readyState:1,accept(){},send:vi.fn(),close:vi.fn()});
+  const {db,spent}=mockDb(),sent=Promise.withResolvers<void>();
+  const [peer,worker]=Object.values(new WebSocketPair());
+  peer.accept();
+  let count=0;
+  peer.addEventListener("message",()=>{if(++count===2)sent.resolve()});
+  const stub={fetch:vi.fn(async()=>new Response(null,{status:101,webSocket:worker,headers:{"X-Relay-Key":fakeKey}}))};
+  const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try{
+    const task=serve(ws as unknown as WebSocket,db,"8.8.8.8",()=>stub as unknown as ReturnType<Parameters<typeof serve>[3]>,null,{},"PNH");
+    ws.dispatchEvent(new MessageEvent("message",{data:packet().buffer}));
+    await sent.promise;
+    ws.dispatchEvent(Object.assign(new Event("close"),{code:1006}));
+    await task;
+    expect(spent).toEqual([3]);
+    expect(stub.fetch).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledExactlyOnceWith("[VPN Disconnect] client 1006",
+      expect.objectContaining({stage:"relay",code:1006,clientData:true,side:"client",colo:"PNH",backend:"container"}));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("8.8.8.8");
+  }finally{warn.mockRestore();peer.close()}
+});

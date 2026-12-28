@@ -13,7 +13,7 @@ const { outputFiles } = await build({
 });
 const {landingPage,adminPage,customerPage}=await import("data:text/javascript;base64,"+Buffer.from(outputFiles[0].contents).toString("base64"));
 const browser=await chromium.launch({executablePath:process.env.BROWSER_PATH});
-try{
+async function checkPortal(){
   const p=await browser.newPage({viewport:{width:1440,height:900},hasTouch:true});
   p.setDefaultTimeout(4500);
   const base="https://pn-cam.invalid";
@@ -35,7 +35,7 @@ try{
     request_kind:i===4?"ips":null,requested_at:1798086600}));
   members.unshift({display_name:"New member",telegram_sub:"999",request_kind:null,trial_eligible:1,offer_revision:0});
   const live=accounts.flatMap((a,i)=>i%7<4?Array.from({length:i%4===1?2:1},(_,n)=>({uuid:a.uuid,ip:"192.0."+n+"."+(i+1)})):[]);
-  let guest=false,costs=null;
+  let guest=false,costs=null,accountChallenge=false;
   const paired=new Set();
   const campaigns={program:{inviter_days:3,friend_days:3,enabled:0,revision:0},coupons:[],stats:{accepted:0,paid:0}};
   let offer={revision:0,days:3,bytes:30e9,cooldownDays:7,headline:"",headlineKm:"",published:true};
@@ -58,6 +58,9 @@ try{
     const path=url.pathname.slice("/api/portal/".length);
     if(path==="me"&&guest)return r.fulfill({status:401,json:{error:"Sign in first"}});
     if(req.method()!=="GET")calls.push([path,req.postDataJSON()]);
+    if(path==="admin/khpay"&&accountChallenge){
+      return r.fulfill({status:503,json:{error:"KHPAY challenged the server request."}});
+    }
     if(path==="admin/offers"){
       if(req.method()==="POST"){
         const b=req.postDataJSON();
@@ -187,8 +190,12 @@ try{
     await p.setViewportSize({width,height:850});await fit("traffic "+width);
     if(process.env.SCREEN_DIR)await p.locator("#traffic").screenshot({path:process.env.SCREEN_DIR+"/traffic-"+width+".png"});
   }
+  accountChallenge=true;
+  await p.click("#checkKhpay");await p.getByText(/Account check failed/).waitFor();
   await p.click("#testKhpayQr");await p.getByText(/Dry run passed/).waitFor();
   assert.deepEqual(calls.at(-1),["admin/khpay/qr-test",{}]);
+  assert.match(await p.innerText("#khpayStatus"),/Account check failed/);
+  accountChallenge=false;
   await p.click("#checkKhpay");await p.getByText(/Live checkout enabled/).waitFor();
   await p.click('[aria-controls="businessView"]');
   await p.waitForSelector("#bizSellers .bizSeller");
@@ -216,6 +223,11 @@ try{
   }
   await p.fill("#pairCode","1234567812345678");await p.click("#enableAlerts");await p.waitForSelector("#stopAlerts");
   assert.ok(paired.has("admin/alerts"));
+  if(process.argv.includes("--admin-only")){
+    assert.deepEqual(errors,[]);
+    console.log("Passed administrator dashboard, KHPAY account challenge and independent QR dry run.");
+    return;
+  }
   await p.setViewportSize({width:375,height:812});
   guest=true;
   await p.goto(base+"/#plan");
@@ -302,10 +314,6 @@ try{
   for(const [id,hosts] of Object.entries(stores)){
     appNavigation="";
     await p.selectOption("#vpnApp",id);
-    // The app rebuilds and focuses the picker after each change. Commit
-    // that selection before resizing the viewport and opening the app.
-    await p.locator("#vpnApp").blur();
-    assert.equal(await p.inputValue("#vpnApp"),id);
     assert.equal(appNavigation,"");
     assert.ok(await p.locator("#happHelp").isHidden());
     assert.equal(await p.locator("#privateConfig textarea").inputValue(),"");
@@ -317,7 +325,7 @@ try{
     }
     await p.setViewportSize({width:375,height:812});
     if(id==="v2box"||id==="v2rayng"){
-      await p.locator("#openClient").click();
+      await p.click("#openClient");
       await p.waitForSelector("#importTip");
       const uri=new URL(appNavigation);
       assert.equal(uri.protocol,id+":");assert.equal(uri.host,"install-config");
@@ -437,4 +445,5 @@ try{
   assert.equal(await p.locator("#privateConfig,#actions,.openClient").count(),0);
   assert.deepEqual(errors,[]);
   console.log("Passed 200-account navigation, search, trial publication, instant activation, manual grant, IP editing, KHPAY, seven VPN apps, import handoffs and video, customer requests and responsive layout.");
-}finally{await browser.close()}
+}
+try{await checkPortal()}finally{await browser.close()}

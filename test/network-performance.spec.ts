@@ -103,6 +103,33 @@ it("never caches missing TTL, private, no-store, zero TTL, rejected or failed lo
   expect(await addresses(host,443,async()=>Response.json({Answer:[{type:1,data:ips[0]}]}))).toEqual([ips[0]]);
 });
 
+const authority=[{type:6,TTL:10,data:"ns.example.org. hostmaster.example.org. 1 2 3 4 4"}];
+it("distinguishes NXDOMAIN from empty A and AAAA, limiting repeat lookups to the negative TTL",async()=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  for(const status of [3,0]){
+    vi.setSystemTime(100000);
+    const name="negative"+status+".example.org";
+    const lookup=vi.fn(async()=>Response.json({Status:status,Authority:authority},{headers:{Age:"2"}}));
+    const reason=status?"dns_nxdomain":"dns_no_address";
+    await expect(addresses(name,443,lookup)).rejects.toMatchObject({reason,cached:false});
+    vi.setSystemTime(101999);
+    await expect(addresses(name.toUpperCase(),80,lookup)).rejects.toMatchObject({reason,cached:true});
+    await expect(addresses(name,25,lookup)).rejects.toThrow("blocked_port");
+    expect(lookup).toHaveBeenCalledTimes(status?1:2);
+    vi.setSystemTime(102000);
+    expect(await addresses(name,443,async()=>Response.json({Status:0,Answer:[{type:1,data:ips[0]}]}))).toEqual([ips[0]]);
+  }
+});
+it("does not cache incomplete negatives, no-store, truncation or SERVFAIL",async()=>{
+  for(const [i,reply] of [{Status:3},{Status:3,Authority:authority},{Status:2,Authority:authority},
+    {Status:3,TC:true,Authority:authority},{Status:0,Authority:[{type:6,TTL:15,data:"invalid"}]}].entries()){
+    const lookup=vi.fn(async()=>Response.json(reply,{headers:{"Cache-Control":i===1?"no-store":"max-age=60"}}));
+    for(let n=0;n<2;n++)await expect(addresses("retry-negative"+i+".example.org",80,lookup))
+      .rejects.toThrow(i===2||i===3?"DNS unavailable":i===4?"dns_no_address":"dns_nxdomain");
+    expect(lookup).toHaveBeenCalledTimes(i===4?4:2);
+  }
+});
+
 it("keeps D1 failure categories safe and returns 503 without leaking exception text",async()=>{
   const spy=vi.spyOn(console,"error").mockImplementation(()=>{});
   const error=Error("D1_ERROR: redacted",{cause:Error("D1 DB is overloaded. Too many requests queued.")});

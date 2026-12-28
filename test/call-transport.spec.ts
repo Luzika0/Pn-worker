@@ -154,3 +154,80 @@ it("avoids an accidental shared 48-peer bottleneck even with legacy settings",()
   expect(relayLimits(16,{})).toEqual({maxPerIp:16,maxHandshakes:16});
   expect(relayLimits(512,{RELAY_MAX_CONNECTIONS_PER_IP:"48"}).maxPerIp).toBe(512);
 });
+
+it("drains complete upstream frames before reporting 1006 and never sends a reserved close code",async()=>{
+  const {channel,ws,receive}=socket(true);
+  receive(Uint8Array.of(0,0));
+  receive(Uint8Array.of(8,9));
+  ws.dispatchEvent(Object.assign(new Event("close"),{code:1006}));
+  expect(await channel.read()).toEqual(Uint8Array.of(0,0));
+  expect(await channel.read()).toEqual(Uint8Array.of(8,9));
+  await expect(channel.read()).rejects.toMatchObject({message:"websocket_error",code:1006,side:"container"});
+  expect(ws.close).toHaveBeenCalledExactlyOnceWith(1011,"Unavailable");
+  const client=socket();
+  client.receive(Uint8Array.of(12));
+  client.ws.dispatchEvent(Object.assign(new Event("close"),{code:1006}));
+  await expect(client.channel.read()).rejects.toMatchObject({side:"client",code:1006});
+});
+
+it("closes the client with 1011 on upstream loss without replay or duplicate settlement",async()=>{
+  const client=socket(),relay=socket(true);
+  const release=vi.fn(async()=>{}),renew=vi.fn();
+  const sent=Promise.withResolvers<void>();
+  relay.ws.send.mockImplementation(()=>sent.resolve());
+  const initial={id:"a",sessionId:"s",generation:1,expiresAt:30,byteBudget:30};
+  const task=relayTcp(client.channel,relay.channel,initial,{release,renew},{signal:client.channel.signal,now:()=>1});
+  client.receive(Uint8Array.of(1,2,3));
+  await sent.promise;
+  relay.ws.dispatchEvent(Object.assign(new Event("close"),{code:1006}));
+  await expect(task).rejects.toMatchObject({message:"relay_closed_early",side:"container",code:1006});
+  expect(client.ws.close).toHaveBeenCalledExactlyOnceWith(1011,"Unavailable");
+  expect(relay.ws.send).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledExactlyOnceWith(initial,{uploadedBytes:3,downloadedBytes:0});
+});
+
+it("serializes both directions behind a pending renewal even when one packet fits the old lease",async()=>{
+  const client=socket(),remote=socket(true),ready=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>();
+  const initial={id:"a",sessionId:"s",generation:1,expiresAt:30,byteBudget:3};
+  const next={...initial,id:"b",generation:2,byteBudget:8};
+  const release=vi.fn(async()=>{}),renew=vi.fn(async()=>{ready.resolve();await resume.promise;return next});
+  const task=relayTcp(client.channel,remote.channel,initial,{release,renew},{now:()=>1,signal:client.channel.signal});
+  client.receive(new Uint8Array(5));
+  await ready.promise;
+  remote.receive(new Uint8Array(2));
+  await Promise.resolve();await Promise.resolve();
+  expect(client.ws.send).not.toHaveBeenCalled();
+  const written=Promise.withResolvers<void>();
+  client.ws.send.mockImplementation(()=>written.resolve());
+  resume.resolve();await written.promise;
+  client.channel.close();await task;
+  expect(renew).toHaveBeenCalledExactlyOnceWith(initial,{uploadedBytes:0,downloadedBytes:0});
+  expect(release).toHaveBeenCalledExactlyOnceWith(next,{uploadedBytes:5,downloadedBytes:2});
+  expect(remote.ws.send).toHaveBeenCalledTimes(1);
+});
+
+it("delivers waiting WebSocket reads in order without relaxing the frame limit",async()=>{
+  const {channel,receive,ws}=socket();
+  const first=channel.read();
+  receive(Uint8Array.of(1));
+  receive(Uint8Array.of(2));
+  expect(await first).toEqual(Uint8Array.of(1));
+  expect(await channel.read()).toEqual(Uint8Array.of(2));
+  const next=channel.read();
+  receive(new Uint8Array(1024*1024+1));
+  await expect(next).rejects.toMatchObject({message:"receive_limit",side:"client"});
+  expect(ws.close).toHaveBeenCalledExactlyOnceWith(1009,"Unavailable");
+});
+
+it("keeps immediate sends synchronous and applies the drain guard only during backpressure",async()=>{
+  const {ws,channel}=socket();
+  const part=Uint8Array.of(9);
+  expect(channel.write(part)).toBeUndefined();
+  ws.bufferedAmount=1024*1024;
+  const drain=channel.write(part);
+  expect(ws.send).toHaveBeenCalledTimes(1);
+  ws.bufferedAmount=0;
+  await drain;
+  expect(ws.send).toHaveBeenCalledTimes(2);
+  channel.close();
+});

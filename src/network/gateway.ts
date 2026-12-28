@@ -1,6 +1,6 @@
 import type {Profile} from "../fleet/profiles";
 import {canonicalIp} from "../security/destination";
-import {choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor} from "../fleet/routing";
+import {choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference} from "../fleet/routing";
 import {configured,type Policy} from "../fleet/model";
 import { connect } from "cloudflare:sockets";
 import { classifyVless, type RouteDecision } from "../vless/hybrid";
@@ -9,7 +9,7 @@ import { ProtocolError } from "../vless/protocol";
 import { preferTcp, relayName, type NetworkOptions } from "./tuning";
 import { dnsChannel, dohEndpoint } from "./worker-dns";
 import { routeFor, type Transport } from "./traffic";
-import { addresses, planDial, type DialPlan } from "./dns";
+import { addresses, NegativeAnswer, planDial, type DialPlan } from "./dns";
 export { addresses } from "./dns";
 import { databaseReason } from "./database";
 import { SocketFault, webChannel } from "./channel";
@@ -26,7 +26,7 @@ const policy = new Set([
 const safeReasons = new Set([
     ...policy, "Extensions unsupported", "Incomplete header", "Disable mux for hybrid transport", "Unsupported VLESS version",
     "Unsupported VLESS command", "Invalid domain encoding", "Invalid domain length", "Invalid early data",
-    "No eligible relay", "DNS unavailable", "DNS no A records", "Relay unavailable", "Relay listener unavailable",
+    "No eligible relay", "DNS unavailable", "Relay unavailable", "Relay listener unavailable",
     "invalid renewal", "Invalid port", "Unsupported address type", "header_timeout",
     "Invalid XUDP datagram", "Incomplete XUDP frame", "XUDP target limit",
     "binary_required", "receive_limit", "write_backpressure", "websocket_error", "relay_closed_early",
@@ -36,6 +36,7 @@ export function isWorkerEgressBlocked(error: unknown): boolean {
 }
 export function gatewayReason(error: unknown) {
     if (!(error instanceof Error)) return "unexpected";
+    if (error instanceof NegativeAnswer) return error.reason;
     if (safeReasons.has(error.message)) return error.message;
     if (/D1_|SQLITE/i.test(error.message)) return databaseReason(error);
     if (isWorkerEgressBlocked(error) || /prohibited|disallowed|forbidden|not allowed/i.test(error.message)) return "egress_restricted";
@@ -57,7 +58,7 @@ export function earlyData(protocol:string):Uint8Array {
 }
 
 export async function header(client: ByteChannel): Promise<RouteDecision & {xudp?:boolean}> {
-    let first = new Uint8Array(0);
+    let first:Uint8Array = new Uint8Array(0);
     for (let i = 0; i < XUDP_HEADER_LIMIT; i++) {
         const bytes = await client.read();
         if (!bytes) {
@@ -65,8 +66,11 @@ export async function header(client: ByteChannel): Promise<RouteDecision & {xudp
             if (first[18]===3) throw new ProtocolError("Disable mux for hybrid transport");
             throw new ProtocolError("Incomplete header");
         }
-        const joined = new Uint8Array(first.length + bytes.length);
-        joined.set(first); joined.set(bytes,first.length); first = joined;
+        if (!first.length) first=bytes;
+        else {
+            const joined = new Uint8Array(first.length + bytes.length);
+            joined.set(first); joined.set(bytes,first.length); first = joined;
+        }
         if (first[0] !== 0) throw new ProtocolError("Unsupported VLESS version");
         if (first.length < 19) continue;
         if (first[17] !== 0) throw new ProtocolError("Extensions unsupported");
@@ -162,7 +166,7 @@ async function tcp(hostname: string, port: number, signal: AbortSignal): Promise
     } catch (e) { close(); throw e; }
     finally { clearTimeout(timer); signal.removeEventListener("abort",cancel); }
     const reader = socket.readable.getReader(), writer = socket.writable.getWriter();
-    return { async read() { const r = await reader.read(); return r.done ? null : r.value; }, async write(b) { await writer.write(b); }, close };
+    return { async read() { const r = await reader.read(); return r.done ? null : r.value; }, write(b) { return writer.write(b); }, close };
 }
 
 export function relayFrame(key: string, ip: string, port: number, command: 1 | 2 | 3) {
@@ -191,8 +195,10 @@ async function privateUpgrade(stub:DurableObjectStub<PnRelay>,signal:AbortSignal
 export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>) {
     const client = webChannel(ws);
     const {signal} = client;
+    const began=Date.now();
     const timeout = setTimeout(()=>client.fail(1008,new ProtocolError("header_timeout")),10000);
     let stage = "header", transport = "unknown", backend="worker";
+    let relayChannel:ReturnType<typeof webChannel>|undefined;
     if(!/^[A-Z]{3}$/.test(colo))colo="unknown";
     try {
         if (protocol && protocol !== "binary" && protocol !== "vless") client.prepend(earlyData(protocol));
@@ -214,12 +220,23 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         async function openRelay(targetIp:string,cmd:1|2|3,kind:Transport){
             const table=configured(tuning)?await routingTable(db):null;
             signal.throwIfAborted();
+            const containerKey=relayName(v.uuid,tuning.RELAY_INSTANCE_COUNT);
+            const preference=cmd===1&&table?tcpPreference(table,v.uuid,colo,containerKey,profile):undefined;
             const {target,value}=table&&table.policy.mode!=="off"
               ?await choose(table,v.uuid,colo,signal,(node,attempt)=>node
                 ?signedOpen(tuning,node,"relay",attempt)
-                :privateUpgrade(relay(v.uuid),attempt,table.policy),undefined,relayName(v.uuid,tuning.RELAY_INSTANCE_COUNT),profile)
+                :privateUpgrade(relay(v.uuid),attempt,table.policy),undefined,containerKey,profile,preference)
               :{target:null,value:await privateUpgrade(relay(v.uuid),signal)};
             const channel=webChannel(value.res.webSocket!,true,target?"vps":"container");
+            relayChannel=channel;
+            if(preference){
+                const opened=Date.now();
+                channel.signal.addEventListener("abort",()=>{
+                    const fault=channel.signal.reason;
+                    if(!signal.aborted && fault instanceof SocketFault && fault.side!=="client")
+                        preference.observe(target,fault.code,channel.receivedBytes,Date.now()-opened);
+                },{once:true});
+            }
             try{
                 signal.throwIfAborted();
                 backend=target?.id??"container";
@@ -289,7 +306,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     if (!isWorkerEgressBlocked(error)) throw error;
                     stage = "tcp-fallback";
                     routeTraffic("tcp-fallback");
-                    console.info("[VPN Gateway] tcp-fallback","egress_restricted");
+                    // Routine fallback also has full byte counters in D1.
+                    if(Math.random()<0.01)console.info("[VPN Gateway] tcp-fallback","egress_restricted",colo);
                     return openRelay(ips[0],1,"tcp-fallback");
                 }
             };
@@ -324,6 +342,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             started = true;
             stage = "relay";
             await relayTcp(source,upstream,lease,ledger,{signal,gameIdle:profile==="game"});
+            // Both pumps may be between reads when the client disappears.
+            if(signal.reason instanceof SocketFault)throw signal.reason;
         } finally {
             if (!started) {
                 try { await upstream?.close(); }
@@ -333,6 +353,11 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
     } catch (error) {
         if (error instanceof PeerClosed) return;
         const reason = gatewayReason(error);
+        if (error instanceof NegativeAnswer) {
+            console.warn("[VPN DNS]",reason,{stage,transport,colo,cached:error.cached});
+            client.fail(1011);
+            return;
+        }
         if (policy.has(reason)) {
             console.info("[VPN Policy]",stage,reason,transport);
             client.fail(1008);
@@ -344,7 +369,14 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             return;
         }
         if (error instanceof SocketFault) {
-            console.error("[VPN Gateway]",stage,reason,transport,error.side,error.code ?? "no_code",colo,backend);
+            const detail={stage,reason,transport,side:error.side,code:error.code??"no_code",colo,backend,
+                elapsedMs:Date.now()-began,clientData:client.receivedBytes>0,
+                relayPayload:relayChannel?relayChannel.receivedBytes>2:undefined};
+            if(error.side==="client"&&error.code===1006){
+                console.warn("[VPN Disconnect] client 1006",detail);
+                return;
+            }
+            console.error("[VPN Gateway]",stage,reason,detail);
         } else {
             console.error("[VPN Gateway]",stage,reason,transport,colo,backend);
         }

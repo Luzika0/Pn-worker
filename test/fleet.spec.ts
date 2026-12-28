@@ -5,7 +5,7 @@ import {defaults,GB,mac,nodeKey,release,snapshot,unavailable,time,type RelayNode
 import {manage,newNode,nodeEndpoint,overview} from "../src/fleet/control";
 import {forecast,monitor,provision} from "../src/fleet/monitor";
 import {parseCounters,pressure} from "../src/fleet/pressure";
-import {choose,invalidate,measureContainer,rank,signedOpen,profileFor,learnRoute,learnedRoute} from "../src/fleet/routing";
+import {choose,invalidate,measureContainer,rank,signedOpen,profileFor,learnRoute,learnedRoute,tcpPreference} from "../src/fleet/routing";
 import {reserveMany,settleMany} from "../src/network/shard";
 import {serve} from "../src/network/gateway";
 import {billingPeriod,trafficReport} from "../src/network/traffic";
@@ -280,6 +280,38 @@ it("keeps Container overload cooldowns local to their shard and rescues a failed
   expect(chosen.target).toBeTruthy();
   expect(rank(s,"a","PNH",now,history,"shard-one")).not.toContain(null);
   expect(rank(s,"a","PNH",now,history,"shard-two")[0]).toBeNull()
+});
+
+it("steers only new TCP sessions after repeated early losses on the same relay",async()=>{
+  const s=table();s.policy.mode="container";
+  const pref=tcpPreference(s,"member","SIN","shard-a")!;
+  const ranked=rank(s,"member","SIN",now,new Map(),"shard-a");
+  expect(ranked[0]).toBeNull();
+  pref.observe(null,1006,0,400,now);
+  pref.observe(null,1006,3,400,now);
+  pref.observe(null,1000,0,400,now);
+  pref.observe(null,1006,0,6000,now);
+  expect(pref.order(ranked,now)).toEqual(ranked);
+  pref.observe(null,1006,2,500,now);
+  const open=vi.fn(async()=>"ok");
+  const result=await choose(s,"member","SIN",new AbortController().signal,open,new Map(),"shard-a",undefined,pref);
+  expect(result.target).toBe(ranked[1]);
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(pref.order(ranked,now+15)).toEqual(ranked);
+  expect(pref.order([null],now)).toEqual([null]);
+  expect(pref.order([],now)).toEqual([]);
+  expect(tcpPreference(s,"member","PNH","shard-a")!.order(ranked,now)).toEqual(ranked);
+  expect(tcpPreference(s,"other","SIN","shard-a")!.order(ranked,now)).toEqual(ranked);
+  expect(tcpPreference(s,"member","SIN","shard-b")!.order(ranked,now)).toEqual(ranked);
+  expect(tcpPreference(s,"member","SIN","shard-a","payment")).toBeUndefined();
+  s.policy.gameTarget="container";
+  expect(tcpPreference(s,"member","SIN","shard-a","game")).toBeUndefined();
+  s.revision++;
+  expect(tcpPreference(s,"member","SIN","shard-a")!.order(ranked,now)).toEqual(ranked);
+  s.policy.mode="vps-only";
+  expect(pref.order(rank(s,"member","SIN",now),now)).not.toContain(null);
+  s.policy.mode="off";
+  expect(tcpPreference(s,"member","SIN","shard-a")).toBeUndefined();
 });
 
 it("honors budget, staged rollout, selected nodes and payment preference without reviving unhealthy relays",async()=>{

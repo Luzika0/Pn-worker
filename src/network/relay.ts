@@ -6,8 +6,8 @@ export class PeerClosed extends Error {}
 
 export interface ByteChannel {
   read():Promise<Uint8Array|null>;
-  write(data:Uint8Array):Promise<void>;
-  close():void|Promise<void>;
+  write(data:Uint8Array):void|Promise<void>;
+  close(code?:1000|1011):void|Promise<void>;
 }
 type LeaseService=Pick<WorkerAdmissionClient,"renew"|"release">;
 const MAX_CHUNK=256*1024;
@@ -29,8 +29,15 @@ function isClosedSocket(error: unknown): boolean {
 export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:Lease,service:LeaseService,options:RelayOptions={}):Promise<void>{
   let lease=initial,usage:LeaseUsage={uploadedBytes:0,downloadedBytes:0},closed=false;
   const clock=options.now??(()=>Math.floor(Date.now()/1000)),timeout=options.deadlineMs??65000;
-  let chain=Promise.resolve(),timer:ReturnType<typeof setTimeout>|undefined;
-  const abort=async()=>{if(closed)return;closed=true;await Promise.allSettled([Promise.resolve().then(()=>client.close()),Promise.resolve().then(()=>upstream.close())]);};
+  let chain=Promise.resolve(),queued=0,timer:ReturnType<typeof setTimeout>|undefined;
+  const abort=async(failed=false)=>{
+    if(closed)return;
+    closed=true;
+    await Promise.allSettled([
+      Promise.resolve().then(()=>client.close(failed?1011:1000)),
+      Promise.resolve().then(()=>upstream.close())
+    ]);
+  };
   let lastActivity=clock(),refresh:ReturnType<typeof setTimeout>|undefined;
   function arm(){
     clearTimeout(timer??null);clearTimeout(refresh??null);
@@ -57,22 +64,37 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
     if(lease.expiresAt<=clock())throw new Error("lease expired");
     arm();
   }
-  function locked(action:()=>Promise<void>):Promise<void>{const next=chain.then(action);chain=next.catch(()=>{void abort();});return next;}
+  function locked(action:()=>Promise<void>):Promise<void>{
+    queued++;
+    const next=chain.then(action);
+    chain=next.then(()=>{queued--;},()=>{queued--;void abort(true);});
+    return next;
+  }
   // Serialize accounting and renewals only. A slow device must not block
   // microphone traffic in the opposite direction. Each pump still waits for
   // its own write and never replays a partially sent chunk.
-  const reserve=(chunk:Uint8Array,side:keyof LeaseUsage)=>locked(async()=>{
+  const reserve=(bytes:number,side:keyof LeaseUsage)=>{
     if(closed)return;
-    if(lease.expiresAt<=clock())throw new Error("lease expired");
-    if(usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget||lease.expiresAt-clock()<=5){
-      await renew();
-      if(closed)return;
+    const now=clock();
+    // A synchronous check and increment cannot interleave with the other
+    // pump. Never use this path during a queued or in-flight renewal.
+    if(!queued && lease.expiresAt-now>5 && usage.uploadedBytes+usage.downloadedBytes+bytes<=lease.byteBudget){
+      if(options.gameIdle)lastActivity=now;
+      usage[side]+=bytes;
+      return;
     }
-    if(closed||lease.expiresAt<=clock()||usage.uploadedBytes+usage.downloadedBytes+chunk.byteLength>lease.byteBudget)throw new Error("lease exhausted");
-    // Reserve before write. If a socket fails mid-write, conservatively count the attempt.
-    if(options.gameIdle)lastActivity=clock();
-    usage[side]+=chunk.byteLength;
-  });
+    return locked(async()=>{
+      if(closed)return;
+      if(lease.expiresAt<=clock())throw new Error("lease expired");
+      if(usage.uploadedBytes+usage.downloadedBytes+bytes>lease.byteBudget||lease.expiresAt-clock()<=5){
+        await renew();
+        if(closed)return;
+      }
+      if(lease.expiresAt<=clock()||usage.uploadedBytes+usage.downloadedBytes+bytes>lease.byteBudget)throw new Error("lease exhausted");
+      if(options.gameIdle)lastActivity=clock();
+      usage[side]+=bytes;
+    });
+  };
   const pump=async(source:ByteChannel,target:ByteChannel,side:keyof LeaseUsage)=>{
     try{
       while(!closed){
@@ -80,9 +102,12 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
         if(chunk===null)break;
         // TCP reads are streams and can exceed the per-write bound.
         for(let i=0;!closed && i<chunk.byteLength;i+=MAX_CHUNK){
-          const part=chunk.subarray(i,i+MAX_CHUNK);
-          await reserve(part,side);
-          if(!closed)await target.write(part);
+          const part=chunk.byteLength<=MAX_CHUNK?chunk:chunk.subarray(i,i+MAX_CHUNK);
+          const reservation=reserve(part.byteLength,side);
+          if(reservation)await reservation;
+          if(closed)break;
+          const write=target.write(part);
+          if(write)await write;
         }
       }
     }
@@ -90,7 +115,9 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
       // Closing either peer also closes the other channel. Its pending read/write
       // can reject with this runtime TypeError after an otherwise normal disconnect.
       if(error instanceof PeerClosed)return;
-      if(!closed||!isClosedSocket(error))throw error;
+      if(!closed)await abort(true);
+      else if(isClosedSocket(error))return;
+      throw error;
     }finally{await abort();}
   };
   const disconnect=()=>{void abort();};

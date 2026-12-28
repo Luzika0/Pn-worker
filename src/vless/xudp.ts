@@ -85,7 +85,7 @@ export function xudpChannel(client:ByteChannel, initial:{address:string;port:num
   }
 
   return {
-    close:()=>client.close(),
+    close:code=>client.close(code),
     write:b=>client.write(b), // The Rust peer already returns VLESS + XUDP response frames.
     async read(){
       const length=await take(2,true);

@@ -2,12 +2,18 @@ import type { NetworkOptions } from "./tuning";
 import { canonicalIp, destinationDenial, isAllowedDestination } from "../security/destination";
 
 type RecordData = {type:number; data:string; TTL?:number};
+type DnsReply = {Status?:number; TC?:boolean; Answer?:RecordData[]; Authority?:RecordData[]};
+type NegativeReason = "dns_nxdomain" | "dns_no_address";
+export class NegativeAnswer extends Error {
+    constructor(readonly reason:NegativeReason, readonly cached=false) { super(reason); }
+}
 
 // Only plain public answers can be reused. No per-request promises, fetch
 // objects, client identity or admission state can cross Worker requests.
 type Answer = { until:number; ips:string[]; ports?:Map<number,{ip:string;ms:number}> };
 const cache = new Map<string, Answer>();
 const MAX_NAMES = 512;
+const negatives = new Map<string,{until:number;reason:NegativeReason}>();
 
 function lifetime(records: RecordData[], headers: Headers) {
     const policy = headers.get("cache-control") ?? "";
@@ -23,6 +29,16 @@ function lifetime(records: RecordData[], headers: Headers) {
         ttl = Math.min(ttl,record.TTL);
     }
     return Math.max(0,ttl-age)*1000;
+}
+
+// RFC 2308. Missing SOA, TTL or MINIMUM means no reuse. Bound a negative
+// answer by the CNAME chain, HTTP freshness and five seconds in this isolate.
+function negativeLifetime(data:DnsReply, headers:Headers) {
+    const soa=data.Authority?.find(x=>x.type===6);
+    if (!soa || typeof soa.data!=="string") return 0;
+    const fields=soa.data.trim().split(/\s+/);
+    if (fields.length!==7 || !/^\d+$/.test(fields[6])) return 0;
+    return Math.min(5000,lifetime([...(data.Answer??[]),soa,{...soa,TTL:Number(fields[6])}],headers));
 }
 
 export async function addresses(host: string, port: number,
@@ -42,6 +58,12 @@ export async function addresses(host: string, port: number,
         cache.delete(name);
     }
 
+    const negative=negatives.get(name);
+    if (negative) {
+        if (negative.until>Date.now()) throw new NegativeAnswer(negative.reason,true);
+        negatives.delete(name);
+    }
+    let reason:NegativeReason="dns_no_address", validUntil=Infinity;
     // Keep IPv4 first, and use AAAA only for names without A records.
     for (const type of [1,28]) {
         const started = Date.now();
@@ -50,11 +72,15 @@ export async function addresses(host: string, port: number,
             headers: {accept:"application/dns-json"}, redirect:"manual", signal:AbortSignal.timeout(5000)
         });
         if (!r.ok) throw Error("DNS unavailable");
-        const data = await r.json() as { Status?: number; Answer?: RecordData[] };
-        if (data.Status === 3) break;
-        if (data.Status) throw Error("DNS unavailable");
+        const data = await r.json() as DnsReply;
+        if (!data || data.TC || (data.Status!==0 && data.Status!==3 &&
+            !(data.Status===undefined && Array.isArray(data.Answer)))) throw Error("DNS unavailable");
         const records = data.Answer?.filter(x=>x.type === type) ?? [];
-        if (!records.length) continue;
+        if (data.Status===3 || !records.length) {
+            validUntil=Math.min(validUntil,started+negativeLifetime(data,r.headers));
+            if (data.Status===3) { reason="dns_nxdomain"; break; }
+            continue;
+        }
         const ips = new Set<string>();
         for (const {data} of records) {
             if (typeof data !== "string" || (type === 28) !== data.includes(":")) continue;
@@ -63,6 +89,7 @@ export async function addresses(host: string, port: number,
         }
         if (!ips.size) throw Error("Blocked DNS result");
         const selected = [...ips].slice(0,3);
+        negatives.delete(name);
         // An IPv6 fallback depends on the preceding empty A reply. Avoid
         // persisting that negative result beyond this request.
         const until = started + (type===1 ? lifetime(data.Answer!,r.headers) : 0);
@@ -72,7 +99,11 @@ export async function addresses(host: string, port: number,
         }
         return selected;
     }
-    throw Error("DNS no A records");
+    if (validUntil>Date.now() && !cache.has(name)) {
+        if (negatives.size>=128) negatives.delete(negatives.keys().next().value!);
+        negatives.set(name,{until:validUntil,reason});
+    }
+    throw new NegativeAnswer(reason);
 }
 
 export type DialPlan = { ips:string[]; delay:number; won(ip:string,ms:number):void };
