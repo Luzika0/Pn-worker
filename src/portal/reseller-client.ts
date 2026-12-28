@@ -393,9 +393,9 @@ async function openQR(body){
    if(!left){image.hidden=true;$("hostedQR").disabled=true;clearInterval(timer)}
  };
  const timer=setInterval(tick,1000);tick();
- let checking=false;
+ let checking=false,paid;
  verify.disabled=false;
- verify.onclick=async()=>{
+ async function verifyOrder(){
    if(checking||!dialog.open)return;
    checking=true;verify.disabled=true;
    try{
@@ -406,10 +406,19 @@ async function openQR(body){
      }else $("qrStatus").textContent="Payment "+result.state+". If charged, do not pay again."
    }catch(e){if(dialog.open&&verify.onclick===verifyOrder)$("qrStatus").textContent=e.message}
    finally{checking=false;if(verify.onclick===verifyOrder)verify.disabled=false}
- };
- const verifyOrder=verify.onclick;
- let paid;
+ }
+ verify.onclick=verifyOrder;
+ // Returning from the banking app can trigger a status check, never a new
+ // purchase. Do not poll KHPAY while the user is away.
+ let lastReturn=0;
+ function onReturn(){
+   if(document.visibilityState!=="visible"||Date.now()-lastReturn<5000)return;
+   lastReturn=Date.now();
+   void verifyOrder()
+ }
+ document.addEventListener("visibilitychange",onReturn);
  dialog.onclose=()=>{
+   document.removeEventListener("visibilitychange",onReturn);
    clearInterval(timer);image.removeAttribute("src");verify.onclick=$("hostedQR").onclick=null;
    run(async()=>{await refresh();if(paid)showPayment(paid)})
  };

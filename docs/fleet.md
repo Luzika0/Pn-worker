@@ -76,7 +76,7 @@ No vendor account, VPS order or paid autoscaling is needed to use this code. Kee
 
 ## How routing works
 
-The public endpoint and client UUID stay unchanged. Authentication, account status, public-IP checks, usage reservations, destination validation and XUDP address handling remain in the Worker. Direct TCP and supported Worker DNS still use their normal path. Only existing TCP fallback, UDP and XUDP relay requests use this policy.
+The public endpoint and client UUID stay unchanged. Authentication, account status, public-IP checks, usage reservations, destination validation and XUDP address handling remain in the Worker. Supported Worker DNS keeps its normal path. Unmatched TCP still attempts a direct Worker connection first. The table applies to normal TCP fallback, UDP and XUDP. See the game and checkout preferences below for exceptions.
 
 | Mode | New relay connections |
 | --- | --- |
@@ -91,6 +91,21 @@ The rollout percentage selects accounts by stable hash for normal routing. A fai
 A server signs a heartbeat approximately every 20 seconds. The Worker checks a signed HTTPS probe every five minutes and keeps routing snapshots for up to ten seconds per isolate. Individual handshake failures trigger a short local cooldown. Heartbeats older than 60 seconds or absent or failed probes remove a node from eligibility. The local agent stops accepting new work if the control grant expires. Drain and revocation affect new connections. Stop the host for an immediate emergency disconnect.
 
 Container load signals use cgroup v2 when available and include session counts. Missing cgroup access leaves upgrade failure and timeouts as the fallback signal. The Worker never executes operator-supplied shell commands. Keep Docker and the managed host patched.
+
+## Games and payments
+
+On an existing fleet installation, deploy the updated Worker with the same feature flags, secrets and D1 binding. The preferences use the existing policy JSON. No fleet migration, new client links or node reinstall is required.
+
+Open **Admin → Infrastructure → Games & payments**. Original routing pauses these preferences. The changes apply to new connections after the policy cache refreshes, usually within ten seconds.
+
+- **Prefer Container for KHPAY and ABA PayWay** is on by default. Recognized `khpay.site` and `payway.com.kh` hosts and their subdomains prefer a healthy Container for all accounts, including those outside the VPS rollout. A failed upgrade or budget cutoff can still send them through an eligible VPS. VPS only excludes the Container. This affects connections coming through the VPN. The Worker calls the KHPAY merchant API separately.
+- **Game detection** starts off. **Automatic** uses the 20 listed game hostname presets and your additions. **Manual** uses only your additions. Use **Add game address** for a game hostname (including all subdomains) or an exact public IPv4 or IPv6 address. Save up to 32 unique entries. Avoid shared IPs, publisher-wide domains and CDNs that could also carry unrelated traffic.
+- **Preferred game relay** can be Automatic, Container first or a specific active VPS. Automatic ranks eligible VPSs by observed setup latency, region, load and the normal fleet weights. It remembers a successful game VPS locally for up to ten minutes per account, subject to health and budget checks. Selection is best effort across Worker instances. A preferred server can fall back before traffic starts.
+- The existing **Rollout** percentage applies to game detection. VPS only applies it to everyone. Matched TCP and UDP go through a relay, including UDP on port 443. Normal destination, account, quota and XUDP restrictions still apply. The Worker renews quiet game leases before expiry for up to two minutes of inactivity. A closed connection, denied renewal or failed relay still requires a reconnect.
+
+**Test with a small rollout first.** Reconnect the VPN and restart the game. Compare several matches on the same device, network and game region. Check disconnects, in-game ping and relay usage. A server's upgrade latency cannot predict end-to-end game latency. To revert, switch Game detection to Off and save. To restore normal checkout routing too, clear the payment preference.
+
+Matching uses the destination supplied by the VPN client. If Worker DNS handles a supported query, a direct public A or AAAA answer may also supply an account-specific hint on the same Worker instance for up to 30 seconds, bounded by DNS lifetime. This does not change DNS answers. Encrypted client DNS, CNAME chains, cached addresses and IP-only game servers can evade detection. A game website match alone does not identify every match server. Use an exact dedicated server IP if known.
 
 ## Usage, costs and alerts
 

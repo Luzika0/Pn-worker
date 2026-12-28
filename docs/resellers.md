@@ -89,6 +89,18 @@ All times use Cambodia time (UTC+7). A new IP purchase costs the full listed pri
 - **Wallet → Top up wallet with QR** adds USD credit. The wallet carries unused funds forward. At $0.13 per IP, an existing $0.13 deposit can buy one more IP. Enter 1 and choose **Buy with wallet**. An account with 11 slots now has 12. If one is assigned, 11 are available.
 - **QR payments** records verified external payments. **Wallet spending** shows debits separately. Spending the same money never creates additional cash revenue.
 
+### QR checkout on a VPN
+
+The reseller page displays a QR directly when KHPAY supplies supported QR data. Check the merchant and amount in your banking app before authorizing. Return to the open page for a status check or press **Check payment**. Closing the dialog clears the image. **QR payments** lists orders you can check later. Use the hosted page when needed. If you already approved payment, check the original order before creating another.
+
+A failure before the QR appears can be a merchant API error or a browser request failure. Look for `[KHPAY] API failure` with its stage and HTTP status. A hosted page failing only on a VPS can also involve the browser's outgoing network. See [Games and payments](fleet.md#games-and-payments) for the routing preference. No payment secrets, QR images or private links are needed for troubleshooting.
+
+### Reading a migrated account
+
+Compare the **Renew** tab's funded dates with the outstanding invoices. Older purchases retain their paid coverage through the transition to calendar billing. A slot count includes bonuses. Only paid IPs need renewal. A wallet deposit becomes capacity only when spent on IPs.
+
+For example, a migrated 10 + 1 purchase originally ending January 27 stays funded until February 1. A separate IP bought in December with wallet funds brings usable capacity to 12. At $0.13 per IP, only $0.13 is due January 1. The other 10 paid IPs cost $1.30 on February 1. If you renew the extra IP in January, it also rolls into February for $1.43 total at the same rate. Paying the same legacy term again in January would double-charge the reseller.
+
 ### Renew and restore service
 
 1. Three days before the 1st, choose the quantity to renew with **Renew with QR** or **Renew with wallet**. The bill counts paid IPs only. Each ten paid IPs on that month's renewal earn a bonus, including payments split across multiple transactions. A partial payment leaves the rest available for manual renewal during that month. A payment after the grace period restores those slots through the next 1st.
