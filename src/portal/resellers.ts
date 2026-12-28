@@ -1,7 +1,7 @@
 import {resellerUsage} from "./business";
-import qr from "qrcode-generator";
-import {HttpError,settings} from "./accounts";
-import {UUID,vlessLink} from "./plans";
+import {customerConfig,issueCard,replaceCard} from "./customer-card";
+import {HttpError} from "./accounts";
+import {UUID} from "./plans";
 import type {Merchant} from "./khpay";
 import {buy,checkPurchase,resumePurchase} from "./reseller-pay";
 import {billingAction,billingDashboard,billingReady,price,sellerPrice,upcomingShortfall,upcomingShortfalls} from "./reseller-billing";
@@ -228,21 +228,25 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
       SELECT ?,?,owner,?,unixepoch(),?,?,?,? FROM reseller_balance WHERE owner=? AND enabled=1
       AND purchased-allocated>=? AND NOT EXISTS(SELECT 1 FROM vpn_access WHERE uuid=?)
       AND NOT EXISTS(SELECT 1 FROM vpn_manual WHERE uuid=?) RETURNING handle`)
-      .bind(uuid,crypto.randomUUID(),a.name,a.limit,a.quota,a.expiry,a.blocked,owner,a.limit,uuid,uuid).first();
+      .bind(uuid,crypto.randomUUID(),a.name,a.limit,a.quota,a.expiry,a.blocked,owner,a.limit,uuid,uuid).first<{handle:string}>();
     if(!row)throw new HttpError(409,"Not enough available IPs. Refresh your balance.");
-    return row;
+    return {...row,cardUrl:await issueCard(db,base,owner,row.handle)};
   }
-  const m=path.match(/^\/customers\/([0-9a-f-]+)(\/config)?$/);
+  const m=path.match(/^\/customers\/([0-9a-f-]+)(\/config|\/card)?$/);
   if(!m||!UUID.test(m[1]))throw new HttpError(404,"Unknown resource");
   const old=await db.prepare("SELECT * FROM reseller_customers WHERE owner=? AND handle=? AND deleted_at IS NULL")
     .bind(owner,m[1]).first<Customer>();
   if(!old)throw new HttpError(404,"Customer not found");
   const id=old.uuid;
-  if(m[2]&&method==="GET"){
-    const {host,address}=await settings(db,hosts);
-    const link=vlessLink(id,host,address).split("#")[0]+"#"+encodeURIComponent("PN-CAM · "+old.name);
-    const code=qr(0,"M");code.addData(link);code.make();
-    return {link,image:code.createDataURL(4,16)};
+  if(m[2]==="/card"&&method==="GET"){
+    return {name:old.name,cardUrl:await issueCard(db,base,owner,m[1])};
+  }
+  if(m[2]==="/config"&&method==="GET"){
+    return customerConfig(db,hosts,old);
+  }
+  if(m[2]==="/card"&&method==="POST"){
+    await scope.rate();
+    return {cardUrl:await replaceCard(db,base,owner,m[1],b.token)};
   }
   if(m[2]||!["DELETE","PATCH"].includes(method))throw new HttpError(405,"Method unavailable");
   if(b.revision!==old.revision)throw new HttpError(409,"Customer changed. Refresh first.");

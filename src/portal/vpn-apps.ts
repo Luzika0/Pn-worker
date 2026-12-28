@@ -34,6 +34,20 @@ export const clientStyles=`
 @media(max-width:360px){.appMeta div{gap:0 9px}.appMeta a{font-size:13px}}
 `;
 
+export const launchClientScript=String.raw`
+function launchClient(id,link){
+  if(id==="happ")location.assign("happ://add/"+link);
+  if(id==="v2box")location.assign("v2box://install-config?url="+encodeURIComponent(link));
+  if(id==="v2rayng"){
+    // v2rayNG decodes the query twice, then accepts Base64 or text profiles.
+    // Base64url preserves the WS path, percent escapes and UTF-8 name across both decoders.
+    const encoded=btoa(String.fromCharCode(...new TextEncoder().encode(link)))
+      .replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
+    location.assign("v2rayng://install-config?url="+encoded);
+  }
+}
+`;
+
 export const clientScript=String.raw`
 const vpnApps=${JSON.stringify(clients)};
 function initialApp(){
@@ -79,15 +93,5 @@ function instructions(id){
   }
 }
 
-function launchClient(id,link){
-  if(id==="happ")location.assign("happ://add/"+link);
-  if(id==="v2box")location.assign("v2box://install-config?url="+encodeURIComponent(link));
-  if(id==="v2rayng"){
-    // v2rayNG decodes the query twice, then accepts Base64 or text profiles.
-    // Base64url preserves the WS path, percent escapes and UTF-8 name across both decoders.
-    const encoded=btoa(String.fromCharCode(...new TextEncoder().encode(link)))
-      .replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
-    location.assign("v2rayng://install-config?url="+encoded);
-  }
-}
+${launchClientScript}
 `;

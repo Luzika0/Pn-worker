@@ -9,6 +9,8 @@ import {notify,preferences,receiveTelegram,type NotificationEnv} from "./notific
 import {checkTraffic, trafficReport, type TrafficOptions} from "../network/traffic";
 import {sellerProfile, pendingApplications, applyForReseller, directory, resellerRoute} from "./resellers";
 import {resellerPage} from "./reseller-page";
+import {customerCardPage} from "./customer-card-page";
+import {readCustomerCard} from "./customer-card";
 import {sweepLeases} from "../network/database";
 import { getOffer, publicOffer, saveOffer } from "./trial-offer";
 import { activateTrial, memberControls, requestMoreIps, reviewRequest } from "./member-controls";
@@ -220,6 +222,7 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     if(!db)throw new HttpError(503,"Portal database is not configured");
     const base=origin(env);
     if(url.origin!==base)throw new HttpError(403,"Use the configured portal domain");
+    if(path.startsWith("/card/")&&method==="GET"&&UUID.test(path.slice(6)))return customerCardPage();
     const nodePath=path.match(/^\/api\/portal\/nodes\/([a-f0-9]{24})\/(join|heartbeat|release)$/);
     if(nodePath){
       const [,id,action]=nodePath;
@@ -234,6 +237,9 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       return json({ok:true});
     }
     if(method!=="GET"&&request.headers.get("Origin")!==base)throw new HttpError(403,"Invalid request origin");
+    if(path==="/api/portal/customer-card"&&method==="POST"){
+      return json(await readCustomerCard(db,vpnHosts(base,env.VPN_CUSTOM_DOMAINS),await readBody(request)));
+    }
     if(path==="/api/portal/login/admin"&&method==="POST"){
       if(!env.PORTAL_ADMIN_USERNAME||!env.PORTAL_ADMIN_PASSWORD||env.PORTAL_ADMIN_PASSWORD.length<12)throw new HttpError(503,"Administrator credentials not configured");
       const ip=request.headers.get("CF-Connecting-IP")??"unknown";

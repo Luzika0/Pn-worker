@@ -125,6 +125,17 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
 #qr{display:block;width:min(100%,252px);height:auto;aspect-ratio:1;margin:0 auto;image-rendering:pixelated}
 .share{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .share div{display:grid;gap:10px;align-content:center;min-width:0}
+#shareMenu{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;background:#eef6f6;padding:4px;margin-bottom:16px;border-radius:14px}
+#shareMenu button{padding:6px;background:transparent;font-size:14px}
+#shareMenu button[aria-pressed=true]{background:white;box-shadow:0 2px 6px #16303f17}
+#cardDetails{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+#shareName,#shareNotice{overflow-wrap:anywhere}
+#shareNotice:empty{display:none}
+#shareNotice{color:#963d13;margin-top:10px}
+#cardTools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+#cardTools a{padding:11px 0}
+#cardTools button{font-size:13px;padding-inline:9px}
+#cardUrl{font-size:16px}
 #copy{width:100%;font-weight:800}
 @media(max-width:360px){
  .fieldPair label{font-size:13px}
@@ -500,8 +511,19 @@ ${paymentWaitStyle}</style></head><body data-admin="${Number(admin)}"><nav><div>
 <small>Scan in ABA Mobile. Confirm the merchant and amount before paying. Use the payment page on this phone.</small></div>
 <div class="dialogActions"><button id="hostedQR">Open payment page</button><button id="verifyQR" class="primary">Check payment</button></div>
 </dialog>
-<dialog id="config" aria-label="VPN configuration"><div class="dialogHead"><h2>Private VLESS link</h2><button id="hide">Close</button></div>
-<div class="dialogBody share"><img id="qr" alt="VLESS configuration QR"><div><input id="link" aria-label="Private VLESS link" readonly><small>Share only with this customer.</small><button id="copy" class="primary">Copy link</button></div></div></dialog>
+<dialog id="config" aria-label="Share VPN access"><div class="dialogHead"><h2>Share access</h2><button id="hide">Close</button></div>
+<div class="dialogBody">
+<div id="shareMenu"><button id="showCard" aria-pressed="true">Customer card</button><button id="showVpn" aria-pressed="false">VPN link &amp; QR</button></div>
+<section id="cardDetails">
+<strong id="shareName"></strong>
+<p>Send this private page to your customer. They can check usage, expiry and IP slots, then import their VPN.</p>
+<label>Private customer URL<input id="cardUrl" type="text" readonly autocomplete="off" spellcheck="false"></label>
+<button id="copyCard" class="primary">Copy customer link</button>
+<small>Anyone with the full link can use this VPN. Keep the part after # when sharing.</small>
+<div id="cardTools"><a id="openCard" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open card ↗</a><button id="rotateCard" class="danger">Replace link</button></div>
+</section>
+<section class="share" id="vpnDetails" hidden><img id="qr" alt="VLESS configuration QR"><div><input id="link" aria-label="Private VLESS link" readonly><small>Share only with this customer.</small><button id="copy" class="primary">Copy VLESS link</button></div></section>
+<p id="shareNotice" role="status"></p></div></dialog>
 </main>${paymentWaitMarkup}<script nonce="${nonce}">${sellerScript}</script></body></html>`,{headers:{
   "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer",
   "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; img-src data:; font-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"

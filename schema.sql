@@ -284,6 +284,14 @@ CREATE TABLE IF NOT EXISTS reseller_customers (
  deleted_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS reseller_members ON reseller_customers(owner,deleted_at,expires_at);
+CREATE TABLE IF NOT EXISTS reseller_cards (
+ handle TEXT PRIMARY KEY REFERENCES reseller_customers(handle) ON DELETE CASCADE,
+ token TEXT NOT NULL CHECK(length(token)=64)
+);
+CREATE TRIGGER IF NOT EXISTS reseller_drop_card AFTER UPDATE OF deleted_at ON reseller_customers
+WHEN NEW.deleted_at IS NOT NULL BEGIN
+ DELETE FROM reseller_cards WHERE handle=NEW.handle;
+END;
 CREATE TRIGGER IF NOT EXISTS reseller_uuid_reserved BEFORE INSERT ON vpn_manual
 WHEN EXISTS(SELECT 1 FROM reseller_customers WHERE uuid=NEW.uuid) BEGIN
  SELECT RAISE(ABORT,'UUID already used');

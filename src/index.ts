@@ -39,7 +39,7 @@ export default {
     };
     const configured=env.GATEWAY_MODE==="managed"&&!!env.PORTAL_DB&&!!env.PORTAL_ORIGIN&&!!ctx;
     const {pathname:path,origin}=new URL(request.url);
-    if(path==="/admin/infrastructure"||path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/"))
+    if(path==="/admin/infrastructure"||path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/")||path.startsWith("/card/"))
       return handlePortal(request,forPortal(env,ctx),()=>primaryRelay(ctx).probe());
     if(path==="/"&&(request.method==="GET"||request.method==="HEAD")){
       const accept=request.headers.get("Accept")??"";

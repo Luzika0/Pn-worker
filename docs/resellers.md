@@ -13,14 +13,27 @@ npx wrangler d1 execute "$STAGING_DB" --remote --file=upgrade-reseller-requests.
 npx wrangler d1 execute "$STAGING_DB" --remote --file=upgrade-reseller-monthly.sql
 npx wrangler d1 execute "$STAGING_DB" --remote --file=upgrade-reseller-calendar.sql
 npx wrangler d1 execute "$STAGING_DB" --remote --file=upgrade-reseller-prices.sql
+npx wrangler d1 execute "$STAGING_DB" --remote --file=upgrade-reseller-cards.sql
 npx wrangler d1 execute "$STAGING_DB" --remote --command="SELECT count(*) AS sellers FROM reseller_balance"
 ```
 
 Set the staging Worker name, portal origin, D1 binding, container name and Telegram callback to independent staging resources before deploying. Do not use production merchant credentials for testing. The automated suite simulates KHPAY and never charges a card.
 
-If calendar billing is already installed, back up D1, apply only `upgrade-reseller-prices.sql` and deploy the new Worker. The price migration is safe to repeat. Existing sellers inherit the current default until you assign a custom price. If you still have per-purchase billing, install `upgrade-reseller-calendar.sql` before `upgrade-reseller-prices.sql`. Do not reapply the older access or monthly migrations afterwards. Check the existing five-minute scheduled trigger. A fresh database needs only `schema.sql`.
+If calendar billing is already installed, back up D1, apply `upgrade-reseller-prices.sql` if needed, then apply `upgrade-reseller-cards.sql` and deploy the new Worker. The price migration is safe to repeat. Existing sellers inherit the current default until you assign a custom price. If you still have per-purchase billing, install `upgrade-reseller-calendar.sql` before `upgrade-reseller-prices.sql`. Do not reapply the older access or monthly migrations afterwards. Check the existing five-minute scheduled trigger. A fresh database needs only `schema.sql`.
 
 When upgrading from per-purchase billing, lifetime purchases retain their original terms. Existing monthly packages move forward to the first of the month at or after their final paid expiry. A package paid through January 27 stays valid until February 1. Existing prepaid USD becomes the wallet balance. Previous per-purchase permissions do not authorize charges for the whole account. Resellers who want automatic payments must enable them again.
+
+## Share a customer card
+
+On an existing installation with calendar billing and reseller prices, run only the card upgrade before deploying the new Worker. The migration is safe to repeat. It creates a table and a cleanup trigger without changing customer UUIDs, usage, or billing. A missing migration leaves **VPN link & QR** available.
+
+1. In **Reseller → Customers**, choose **Add customer** or open **Card & QR** on an existing account. The admin can do this in the selected reseller’s dashboard too.
+2. Choose **Copy customer link** and send it privately. The URL uses the configured portal origin followed by `/card/<customer-handle>#<private-key>`. Copy the complete link including the fragment. A preview or the path alone has no access.
+3. The customer opens it without a Telegram login. The card shows remaining data, used or reserved data, the expiry time in Cambodia, assigned and funded capacity, and distinct live public IP counts. **Refresh** gets a new snapshot. One device can have many sessions on one public IP.
+4. Choose **Show QR code & VPN link**. Scan the QR in a VPN app on a second device, open a supported app directly, or copy the VLESS link. Expired, paused, unfunded and exhausted accounts cannot retrieve a profile. A disabled seller or deleted account makes the page unavailable.
+5. **Replace link** invalidates the old page key for future reads. It preserves the VPN UUID and activity history. If the VPN credential itself was copied by someone else, pause the account and issue a replacement profile.
+
+Anyone holding the complete link can retrieve an active profile. Keep card links out of public posts and analytics. The shell sends the fragment key only in a same-origin POST body, without cookies. Do not log that body. The card does not expose IP addresses, Telegram identifiers, reseller finances or other accounts.
 
 ## Handling requests
 
@@ -67,7 +80,7 @@ The dashboard shows available IPs, wallet balance, this month's traffic and the 
 1. A future reseller signs in at `/portal` using Telegram. From `/admin`, open **Resellers**, choose **All members**, find the member and choose **Enable**. An enabled member can refresh their portal and open **Reseller dashboard** at `/reseller`.
 2. Admin sets a default USD price per IP per calendar month and can override it per reseller. The initial default is $0.15. A purchase grants one extra slot per complete group of 10 paid IPs in that order. For example, 10 costs $1.50 for 11 slots and 20 costs $3.00 for 22. Two orders of five do not earn a bonus. New prices apply to future purchases and renewals. Pending QR orders retain their quoted price.
 3. The reseller chooses a quantity and opens the hosted ABA QR page. Use the existing `/api/portal/khpay/webhook` for signed payment notifications. Only server verification of the registered transaction, approved status, USD and matching price credits slots. The return page, payment history check and scheduled reconciliation recover missed callbacks. One paid order always counts once.
-4. Use **Add customer** to issue one UUID and private VLESS link with QR. One account with three public IPs uses three slots. These are concurrent public IP limits, not dedicated server addresses or physical device counts. Data is measured in decimal GB including reservations. Set 0 for unlimited data. Leave the local expiration field blank for no expiry. A rename, date extension or quota change preserves the UUID and previous usage.
+4. Use **Add customer** to issue one UUID and open the private customer card. **VPN link & QR** shows the VLESS profile. One account with three public IPs uses three slots. These are concurrent public IP limits, not dedicated server addresses or physical device counts. Data is measured in decimal GB including reservations. Set 0 for unlimited data. Leave the local expiration field blank for no expiry. A rename, date extension or quota change preserves the UUID and previous usage.
 5. All new purchases renew on the first of the following month. Pausing a customer or reaching their bandwidth cap keeps the assigned slots. Deleting or expiring an account releases its slots once existing leases drain, normally within 30 seconds. Renewing an expired customer needs sufficient capacity again. Admin suspension disables the dashboard and VPN renewals for that seller without deleting purchases. Admin can inspect and manage the seller's customers and see their latest 25 purchases under **Manage**.
 
 ## Monthly billing

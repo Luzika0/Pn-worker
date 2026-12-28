@@ -22,6 +22,10 @@ async function run(action){
      $("error").textContent=e.message;
      $("error").scrollIntoView({block:"nearest"})
    }
+   else if($("config").open){
+     $("shareNotice").textContent=e.message;
+     $("shareNotice").scrollIntoView({block:"nearest"})
+   }
    else {notice(e.message);$("note").scrollIntoView({block:"nearest"})}
  }finally{busy=false}
 }
@@ -589,7 +593,7 @@ function customers(){
   };
   label.append(pick,pair(c.name,stamp(c.expires_at)+(c.funded<c.ip_limit&&state!=="Expired"?" · "+c.ip_limit+" assigned":"")));
   row("customers",label,pair(c.live+" / "+(c.funded??c.ip_limit)+" IPs",(c.used/1e9).toFixed(2)+" / "+(c.quota_bytes?c.quota_bytes/1e9:"∞")+" GB"),
-   tag(state,state!=="Active"),btn("Link & QR",()=>showLink(c.handle)),btn("Edit",()=>edit(c)))
+   tag(state,state!=="Active"),btn("Card & QR",()=>showLink(c.handle)),btn("Edit",()=>edit(c)))
  }
  if(!list.length)$("customers").append(node("p",restricted?"No matching customers.":"Add a customer to generate a VLESS link.","empty"))
 }
@@ -642,12 +646,55 @@ function edit(c){
  $("status").value=c?.blocked??0;$("remove").hidden=!c;
  $("save").textContent=c?"Save changes":"Create UUID";openDialog($("edit"))
 }
-async function showLink(id){
- const c=await api(endpoint()+"/customers/"+id+"/config");
- $("qr").src=c.image;$("link").value=c.link;$("copy").textContent="Copy link";openDialog($("config"))
+let sharing="";
+function shareTab(card){
+ $("showCard").setAttribute("aria-pressed",String(card));
+ $("showVpn").setAttribute("aria-pressed",String(!card));
+ $("cardDetails").hidden=!card||!$("cardUrl").value;
+ $("vpnDetails").hidden=card;
+ $("shareNotice").textContent=card&&!$("cardUrl").value?"Card unavailable. Use VPN link & QR or ask the administrator to check the card upgrade.":"";
+ $("config").querySelector(".dialogBody").scrollTop=0
 }
-$("config").onclose=()=>{$("link").value="";$("qr").removeAttribute("src")};
-$("copy").onclick=async()=>{try{await navigator.clipboard.writeText($("link").value);$("copy").textContent="Copied"}catch{$("link").select();$("copy").textContent="Copy selected link"}};
+function setCard(url){
+ $("cardUrl").value=url||"";
+ if(url)$("openCard").href=url;else $("openCard").removeAttribute("href");
+ $("copyCard").textContent="Copy customer link";
+ shareTab(true)
+}
+async function showLink(id,fresh){
+ const item=endpoint()+"/customers/"+id;
+ const c=fresh??await api(item+"/card");
+ sharing=item;$("shareName").textContent=c.name;
+ setCard(c.cardUrl);openDialog($("config"))
+}
+$("showCard").onclick=()=>shareTab(true);
+$("showVpn").onclick=()=>run(async()=>{
+ const item=sharing;
+ if(!$("link").value){
+   $("shareNotice").textContent="Loading VPN link…";
+   const c=await api(item+"/config");
+   if(item!==sharing||!$("config").open)return;
+   $("qr").src=c.image;$("link").value=c.link;$("copy").textContent="Copy VLESS link"
+ }
+ shareTab(false)
+});
+$("rotateCard").onclick=()=>run(async()=>{
+ if(!confirm("Replace this link? The old page will stop working. VPN profiles already copied will still work."))return;
+ const item=sharing,token=new URL($("cardUrl").value).hash.slice(1);
+ const c=await api(item+"/card","POST",{token});
+ if(item!==sharing||!$("config").open)return;
+ setCard(c.cardUrl);$("shareNotice").textContent="Link replaced. Send the new link to this customer."
+});
+$("config").onclose=()=>{
+ sharing="";$("shareName").textContent="";$("cardUrl").value="";$("openCard").removeAttribute("href");
+ $("link").value="";$("qr").removeAttribute("src");$("shareNotice").textContent=""
+};
+async function copyPrivate(field,button){
+ try{await navigator.clipboard.writeText($(field).value);$(button).textContent="Copied"}
+ catch{$(field).focus();$(field).select();$(button).textContent="Copy selected link"}
+}
+$("copy").onclick=()=>copyPrivate("link","copy");
+$("copyCard").onclick=()=>copyPrivate("cardUrl","copyCard");
 $("hide").onclick=()=>$("config").close();$("close").onclick=()=>$("edit").close();
 $("new").onclick=()=>run(()=>edit(null));
 $("customer").onsubmit=e=>{e.preventDefault();run(async()=>{
@@ -656,7 +703,8 @@ $("customer").onsubmit=e=>{e.preventDefault();run(async()=>{
    expiresAt:$("expiry").value?Math.floor(new Date($("expiry").value).valueOf()/1000):null,
    blocked:$("status").value==="1",revision:editing?.revision
  });
- $("edit").close();await refresh();if(!editing)await showLink(x.handle)
+ const created=!editing,customerName=$("name").value.trim();
+ $("edit").close();await refresh();if(created)await showLink(x.handle,{name:customerName,cardUrl:x.cardUrl})
 })};
 $("remove").onclick=()=>run(async()=>{
  if(!confirm("Permanently delete "+editing.name+" and revoke this UUID?"))return;

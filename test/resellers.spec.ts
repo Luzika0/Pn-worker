@@ -6,6 +6,7 @@ import {Ledger} from "../src/network/ledger";
 import schema from "../schema.sql?raw";
 import requests from "../upgrade-reseller-requests.sql?raw";
 import rates from "../upgrade-reseller-prices.sql?raw";
+import cards from "../upgrade-reseller-cards.sql?raw";
 import calendar from "../upgrade-reseller-calendar.sql?raw";
 import monthly from "../upgrade-reseller-monthly.sql?raw";
 import {monthlyPeriod,autoRenew} from "../src/portal/reseller-billing";
@@ -24,6 +25,7 @@ async function migrate(sql:string){
 }
 beforeAll(async()=>{await migrate(schema);await migrate(upgrade);await migrate(upgrade);await migrate(requests);await migrate(requests);await migrate(monthly);await migrate(monthly);
   await migrate(calendar);await migrate(calendar);await migrate(rates);await migrate(rates);
+  await migrate(cards);await migrate(cards);
   await db.prepare("CREATE TABLE test_time(t INTEGER)").run();
   await db.prepare("INSERT INTO test_time VALUES(NULL)").run();
   await db.prepare("DROP VIEW reseller_clock").run();
@@ -134,6 +136,85 @@ it("prevents over-allocation, unauthorized UUID changes, unlimited IPs and expir
   expect((await ok(route)).allocated).toBe(0);
   expect((await add()).status).toBe(201);
   expect((await call(item,user,{revision:2,expiresAt:null},"PATCH")).status).toBe(409);
+});
+function cardRequest(url:string,connect=false,origin=base){
+  const u=new URL(url);
+  return handlePortal(new Request(base+"/api/portal/customer-card",{method:"POST",
+    headers:{"Content-Type":"application/json",Origin:origin},
+    body:JSON.stringify({handle:u.pathname.slice(6),token:u.hash.slice(1),connect})}),config);
+}
+async function cardData(url:string,connect=false){
+  const r=await cardRequest(url,connect);
+  expect(r.status).toBe(200);expect(r.headers.get("cache-control")).toContain("no-store");
+  return r.json<Record<string,any>>();
+}
+it("issues a private customer page, scopes it to one seller and replaces only its share key",async()=>{
+  await buy(3);await notify();await grant("77");
+  const path=route+"/customers",a=await ok(path,user,{name:"Customer A",ipLimit:1});
+  const b=await ok(path,user,{name:"Customer B",ipLimit:1});
+  const item=path+"/"+a.handle,url=new URL(a.cardUrl),token=url.hash.slice(1);
+  const vpn=await ok(item+"/config"),uuid=vpn.link.split("@")[0].slice(8);
+  expect(url.origin+url.pathname).toBe(base+"/card/"+a.handle);
+  expect(token).toMatch(/^[a-f0-9]{64}$/);expect(a.cardUrl).not.toContain(uuid);
+  expect(a.cardUrl).not.toBe(b.cardUrl);expect(JSON.stringify(await ok(route))).not.toContain(token);
+  const shell=await handlePortal(new Request(base+url.pathname),config);
+  expect(shell.status).toBe(200);expect(shell.headers.get("Referrer-Policy")).toBe("no-referrer");
+  expect(shell.headers.get("Cache-Control")).toContain("no-store");
+  expect(shell.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+  const html=await shell.text();for(const value of [token,uuid,"Customer A"])expect(html).not.toContain(value);
+  for(const wrong of [base+url.pathname,a.cardUrl.replace(a.handle,b.handle),a.cardUrl.replace(token,"0".repeat(64))]){
+    const r=await cardRequest(wrong,true);expect(r.status).toBe(404);
+    expect(await r.text()).not.toMatch(/Customer A|Customer B|vless:|data:image/);
+  }
+  expect((await cardRequest(a.cardUrl,true,"https://other.example")).status).toBe(403);
+  expect((await call(item+"/card",other)).status).toBe(404);
+  expect((await call(item+"/card",other,{token})).status).toBe(404);
+  expect((await ok(list+"/42/customers/"+a.handle+"/card",admin)).cardUrl).toBe(a.cardUrl);
+  const info=await cardData(a.cardUrl);
+  expect(info).toMatchObject({name:"Customer A",remainingBytes:null,limitBytes:null,expiresAt:null,status:"active"});
+  for(const secret of [token,uuid,"profile","owner","vless:"])expect(JSON.stringify(info)).not.toContain(secret);
+  expect((await cardData(a.cardUrl,true)).profile).toEqual(vpn);
+  const rotated=await ok(item+"/card",user,{token});
+  expect(rotated.cardUrl).not.toBe(a.cardUrl);
+  expect((await cardRequest(a.cardUrl,true)).status).toBe(404);
+  expect((await call(item+"/card",user,{token})).status).toBe(409);
+  expect((await cardData(rotated.cardUrl,true)).profile).toEqual(vpn);
+  expect((await cardData(b.cardUrl)).name).toBe("Customer B");
+  await grant("42",false);
+  expect((await cardRequest(rotated.cardUrl,true)).status).toBe(404);
+  await grant();
+  await ok(item,user,{revision:1},"DELETE");
+  expect((await cardRequest(rotated.cardUrl,true)).status).toBe(404);
+  expect(await db.prepare("SELECT token FROM reseller_cards WHERE handle=?").bind(a.handle).first()).toBeNull();
+});
+it("issues stable links for existing customers and counts live IPs, reservations, expiry and suspension",async()=>{
+  await buy(3);await notify();
+  const path=route+"/customers",expiry=Math.floor(Date.now()/1000)+86400;
+  const a=await ok(path,user,{name:"Sok",ipLimit:3,gb:2,expiresAt:expiry});
+  const item=path+"/"+a.handle;
+  await db.prepare("DELETE FROM reseller_cards").run();
+  const [one,two]=await Promise.all([ok(item+"/card"),ok(item+"/card")]);
+  const url=one.cardUrl;expect(url).toBeTruthy();expect(two.cardUrl).toBe(url);
+  const uuid=await db.prepare("SELECT uuid FROM reseller_customers WHERE handle=?").bind(a.handle).first<string>("uuid");
+  for(const [i,ip] of ["192.0.2.5","192.0.2.5","192.0.2.6","192.0.2.7"].entries()){
+    await db.prepare("INSERT INTO vpn_leases(id,uuid,epoch,revision,ip,deadline,budget) VALUES(?,?,1,1,?,unixepoch()+?,1000)")
+      .bind(String(i),uuid,ip,i===3?-60:600).run();
+  }
+  const info=await cardData(url);
+  expect(info).toMatchObject({expiresAt:expiry,usedBytes:4000,remainingBytes:1999996000,activeIps:2,availableIps:1,usableIps:3,assignedIps:3});
+  expect(JSON.stringify(info)).not.toContain("192.0.2.");
+  await db.prepare("UPDATE vpn_leases SET spent=250 WHERE id='2'").run();
+  expect(await cardData(url)).toMatchObject({usedBytes:3250,activeIps:1,availableIps:2});
+  await ok(item,user,{revision:1,name:"New",blocked:true},"PATCH");
+  expect((await ok(item+"/card")).cardUrl).toBe(url);
+  const paused=await cardData(url,true);
+  expect(paused).toMatchObject({name:"New",status:"paused",availableIps:0,usableIps:0});
+  expect(paused.profile).toBeUndefined();
+  await db.prepare("UPDATE reseller_customers SET blocked=0,quota_bytes=2000").run();
+  const full=await cardData(url,true);expect(full).toMatchObject({status:"exhausted",remainingBytes:0,usableIps:0});
+  expect(full.profile).toBeUndefined();
+  await db.prepare("UPDATE reseller_customers SET expires_at=unixepoch()-1").run();
+  const expired=await cardData(url,true);expect(expired.status).toBe("expired");expect(expired.profile).toBeUndefined();
 });
 it("enforces reseller limits at admission and drains open leases before reusing deleted slots",async()=>{
   await buy(1);await notify();
@@ -311,7 +392,7 @@ it("bills additions once together on the first, never auto-debits a partial bala
 it("holds the exact two-day grace and restores only paid capacity without changing UUIDs or suspensions",async()=>{
   await startJanuary();await paid({quantity:10});
   await ok(route+"/customers",user,{name:"First",ipLimit:3,gb:5});
-  await ok(route+"/customers",user,{name:"Second",ipLimit:8});
+  const secondCard=await ok(route+"/customers",user,{name:"Second",ipLimit:8});
   const users=await db.prepare("SELECT uuid FROM reseller_customers ORDER BY rowid").all<{uuid:string}>();
   const ledger=new Ledger(db,users.results[0].uuid,"192.0.2.1","a");
   const second=new Ledger(db,users.results[1].uuid,"192.0.2.2","b");
@@ -329,6 +410,9 @@ it("holds the exact two-day grace and restores only paid capacity without changi
   await clock(feb+172800);
   const locked=await ok(route);
   expect(locked).toMatchObject({purchased:3,allocated:11});
+  const unfunded=await cardData(secondCard.cardUrl,true);
+  expect(unfunded).toMatchObject({status:"unfunded",usableIps:0,assignedIps:8});
+  expect(unfunded.profile).toBeUndefined();
   await expect(second.issue()).rejects.toThrow("blocked");
   expect((await call(route+"/customers",user,{name:"No",ipLimit:1})).status).toBe(409);
   const first=locked.customers.find((c:any)=>c.name==="First");
@@ -336,6 +420,7 @@ it("holds the exact two-day grace and restores only paid capacity without changi
   await ok(route+"/customers/"+first.handle,user,{revision:1,blocked:true},"PATCH");
   await paid(renew(1,3));
   expect((await ok(route)).purchased).toBe(4);
+  expect(await cardData(secondCard.cardUrl)).toMatchObject({status:"active",fundedIps:1,usableIps:1,assignedIps:8});
   await expect(ledger.issue()).rejects.toThrow("blocked");
   expect((await second.issue()).byteBudget).toBeGreaterThan(0);
   await expect(new Ledger(db,users.results[1].uuid,"192.0.2.3","c").issue()).rejects.toThrow("ip_mismatch");

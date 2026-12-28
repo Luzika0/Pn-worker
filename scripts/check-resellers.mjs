@@ -5,6 +5,8 @@ import {chromium} from "playwright";
 import QR from "qrcode-generator";
 const bundle=await build({entryPoints:["src/portal/reseller-page.ts"],bundle:true,write:false,platform:"node",format:"esm",loader:{".woff2":"dataurl"}});
 const {resellerPage}=await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+const cardBundle=await build({entryPoints:["src/portal/customer-card-page.ts"],bundle:true,write:false,platform:"node",format:"esm",loader:{".woff2":"dataurl"}});
+const {customerCardPage}=await import("data:text/javascript;base64,"+Buffer.from(cardBundle.outputFiles[0].contents).toString("base64"));
 const code=QR(0,"M"), link="vless://example.invalid:443?security=tls&type=ws#"+ "a".repeat(100);
 code.addData(link);code.make();
 const image=code.createDataURL(4,16);
@@ -28,11 +30,36 @@ try{
     directory.members.push({name:"Another member",owner:"241",enabled:null,request_id:"request-2",requested_at:1798086700});
     const data={...directory,usage:{month:"2026-12",bytes:2.9e9,today:"2026-12-27",days:[{day:"2026-12-02",bytes:1e9},{day:"2026-12-25",bytes:1.2e9},{day:"2026-12-27",bytes:7e8}]},enabled:1,purchased:11,allocated:3,checkout:true,orders:[],history:[{action:"Created",name:"Sok Dara",ip_limit:3,occurred_at:1798086600}],customers:[{expires_at:Math.floor(Date.now()/1000)+3600,name:"Sok Dara",handle:"11111111-1111-4111-8111-111111111111",blocked:0,ip_limit:3,quota_bytes:5000000000,used:0,live:2,revision:1}]};
     const t=Math.floor(Date.now()/1000);
+    const handle=data.customers[0].handle,cardPage="https://test.invalid/card/"+handle;
+    let key="1".repeat(64),cardUrl=cardPage+"#"+key,connects=0,reads=0;
+    await p.addInitScript(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>window.copied=v}}));
     data.billing={credit_cents:75,lifetime:0,confirmed:11,monthly:11,observed:t,first_day:t-2000000,
       following:t+86400,max_cents:null,invoices:[{due_at:t+86400,paid:0,quantity:10}],
       charges:[{quantity:5,charged_at:t-300,ends_at:t+86400,unit_cents:15,method:"auto"}]};
     await p.route("**/*",async route=>{
       const r=route.request(),path=new URL(r.url()).pathname;
+      if(path==="/card/"+handle){
+        const response=customerCardPage();
+        return route.fulfill({body:await response.text(),headers:Object.fromEntries(response.headers)});
+      }
+      if(path==="/api/portal/customer-card"){
+        const body=r.postDataJSON();
+        assert.equal(r.method(),"POST");assert.equal(body.handle,handle);
+        assert.equal(r.headers()["origin"],"https://test.invalid");
+        assert.equal(r.headers()["cookie"],undefined);
+        assert.ok(!r.url().includes(key));
+        if(body.token!==key)return route.fulfill({status:404,json:{error:"Missing"}});
+        reads++;if(body.connect)connects++;
+        return route.fulfill({json:{name:"<b>Sok</b> "+"x".repeat(50),status:"active",asOf:t,expiresAt:t+86400*5,
+          activeIps:1,assignedIps:4,fundedIps:3,usableIps:3,availableIps:2,remainingBytes:1500000000,limitBytes:2000000000,
+          usedBytes:500000000,...(body.connect?{profile:{image,link}}:{})}});
+      }
+      if(path.endsWith("/card")){
+        if(r.method()==="POST"){
+          assert.equal(r.postDataJSON().token,key);key="2".repeat(64);cardUrl=cardPage+"#"+key;
+        }
+        return route.fulfill({json:{name:"New member",cardUrl}});
+      }
       if(r.url()===checkout)return route.fulfill({contentType:"text/html",body:"Mock QR checkout"});
       if(path==="/api/portal/reseller/orders"&&r.method()==="POST"){
         orders++;order=r.postDataJSON();
@@ -72,7 +99,7 @@ try{
       if(path.endsWith("/customers")){
         const b=r.postDataJSON();
         assert.equal(b.name,"New member");assert.equal(b.ipLimit,2);created=true;
-        return route.fulfill({json:{handle:data.customers[0].handle}});
+        return route.fulfill({json:{handle,cardUrl}});
       }
       if(r.method()==="PATCH"&&path==="/api/portal/admin/resellers"){
         const {owner,decision,requestId}=r.postDataJSON();
@@ -251,9 +278,20 @@ try{
     await p.locator("#new").click();await checkDialog("close","name","save");
     await p.locator("#name").fill("New member");
     await p.locator("#limit").fill("2");await p.locator("#save").click();
-    await p.locator("#link").waitFor();assert.ok(created);
+    await p.locator("#copyCard").waitFor();assert.ok(created);
+    const oldCard=cardUrl;
+    assert.equal(await p.inputValue("#cardUrl"),cardUrl);
+    await p.click("#copyCard");
+    assert.equal(await p.evaluate(()=>window.copied),cardUrl);
+    await p.click("#rotateCard");
+    await p.getByText(/Link replaced/).waitFor();
+    assert.notEqual(oldCard,cardUrl);assert.equal(await p.getAttribute("#openCard","href"),cardUrl);
+    await p.click("#showVpn");await p.locator("#link").waitFor();
     await p.locator("#qr").evaluate(img=>img.decode());
-    await checkDialog("hide","qr","link","copy");
+    for(const id of ["qr","link","copy"]){
+      await p.locator("#"+id).scrollIntoViewIfNeeded();
+      await checkDialog("hide",id);
+    }
     await p.locator("#hide").click();await p.getByText("Edit",{exact:true}).click();
     assert.equal(await p.locator("#name").inputValue(),"Sok Dara");
     await checkDialog("close","name","remove","save");
@@ -308,6 +346,27 @@ try{
     inline=false;
     await pay.click();await p.waitForURL(checkout);
     assert.deepEqual(order,{quantity:10,revision:0});
+    assert.deepEqual(errors,[]);
+    await p.context().addCookies([{name:"session",value:"fixture",url:"https://test.invalid"}]);
+    await p.goto(cardPage);await p.getByText(/incomplete or no longer works/).waitFor();
+    assert.equal(reads,0);
+    await p.goto(oldCard);await p.getByText(/incomplete or no longer works/).waitFor();
+    await p.goto(cardUrl);await p.locator("#card").waitFor();await fits();
+    assert.equal(await p.innerText("#remaining"),"1.5 GB");
+    assert.equal(await p.innerText("#days"),"5 days left");
+    assert.equal(await p.innerText("#ips"),"1 / 3");
+    assert.equal(await p.locator("#name b").count(),0);
+    assert.equal(await p.inputValue("#link"),"");assert.equal(connects,0);
+    await p.click("#connect");await p.locator("#connection").waitFor();
+    await p.locator("#qr").evaluate(img=>img.decode());
+    assert.equal(await p.inputValue("#link"),link);assert.equal(connects,1);
+    await p.click("#copy");assert.equal(await p.evaluate(()=>window.copied),link);
+    await p.click("#language");await fits();assert.equal(await p.getAttribute("html","lang"),"km");
+    await p.click("#language");await p.click("#refresh");await p.locator("#card").waitFor();
+    assert.equal(await p.inputValue("#link"),"");assert.equal(await p.getAttribute("#qr","src"),null);
+    assert.equal(reads,3);assert.equal(connects,1);
+    await p.goto(oldCard);await p.getByText(/incomplete or no longer works/).waitFor();
+    assert.equal(await p.isVisible("#card"),false);assert.equal(await p.innerText("#name"),"");
     assert.deepEqual(errors,[]);
     await p.close();console.log(width,"OK");
   }
