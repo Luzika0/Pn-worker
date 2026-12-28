@@ -20,6 +20,7 @@ jobs:
           PN_BATCHING: '1'
       - run: BROWSER_PATH="$(command -v google-chrome)" node scripts/check-fleet.mjs
       - run: BROWSER_PATH="$(command -v google-chrome)" node scripts/check-resellers.mjs
+      - run: BROWSER_PATH="$(command -v google-chrome)" node scripts/check-admin.mjs
       - run: npm run test
       - run: node --test scripts/subscriptions-sqlite.mjs
       - run: node --experimental-transform-types scripts/gateway-sqlite.mjs

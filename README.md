@@ -227,8 +227,10 @@ npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-khpay.sql
 npx cf deploy --secrets-file .dev.vars.deploy
 ```
 
-5. Sign in at `/admin` and select **Settings → Test connection**. This reads KHPAY account status without creating a charge. Confirm ABA availability, link setup, signing secret presence and database migration. This probe cannot validate actual webhook delivery. Check Telegram login, the VPN and `/ready` before enabling sales.
+5. Sign in at `/admin` and open **Settings → KHPAY**. **Test QR API** sends an authenticated `X-Dry-Run: true` request to `POST /qr/generate` and requires explicit dry-run confirmation. It creates no local order and cannot confirm live ABA availability or webhook delivery. **Test connection** separately reads `GET /me` to check account status, link setup, signing secret presence and database migration. Customer and reseller orders call the QR endpoint directly. Check Telegram login, the VPN and `/ready` before enabling sales.
 6. To accept real payments, set `KHPAY_MODE: bindings.text("live")` in `cloudflare.config.ts` and repeat the deploy command. Switch it back to `disabled` to pause new purchases. Keep the secrets in place to allow verification of previously issued QRs.
+
+If the provider returns a Cloudflare challenge, look for `[KHPAY] API failure` in Worker logs. Share the timestamp with timezone, stage, HTTP status, dry-run flag, request ID and optional upstream Ray ID with KHPAY support. A challenge on `me` only affects the account diagnostic. A challenge on `qr/generate` prevents QR creation. If `qr/check` fails, check the existing order before paying again. Keep keys, payment links, QR images and authorization headers private.
 
 Use `npm test -- test/khpay.spec.ts` to exercise checkout locally with simulated KHPAY responses and a local D1 database. The Worker has no sandbox checkout. **The three plan amounts can create real transactions**, even under KHPAY's special-amount test scheme.
 

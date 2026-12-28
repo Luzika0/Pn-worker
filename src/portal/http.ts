@@ -19,7 +19,7 @@ import { PLANS, getPlan, UUID, vlessLink } from "./plans";
 import { ContainerApi } from "./container";
 import { accountRoute, HttpError, settings, vpnHosts } from "./accounts";
 import { configured, createOrder, customerOrder, customerReturn, webhook, reconcilePayments, type CheckoutEnv } from "./checkout";
-import { accountStatus, webhookPath } from "./khpay";
+import { accountStatus, testQrApi, webhookPath } from "./khpay";
 import { adminPage } from "./admin";
 import { customerPage } from "./ui";
 import { hybridGatewayReady } from "../vless/hybrid";
@@ -377,6 +377,10 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
       if(path==="/api/portal/admin/trial-offer"){
         if(method==="GET")return json(await getOffer(db));
         if(method==="PUT")return json(await saveOffer(db,await readBody(request)));
+      }
+      if(path==="/api/portal/admin/khpay/qr-test"&&method==="POST"){
+        if(!env.KHPAY_API_KEY?.trim())throw new HttpError(503,"Configure KHPAY_API_KEY first");
+        return json(await testQrApi(env.KHPAY_API_KEY.trim()));
       }
       if(path==="/api/portal/admin/khpay"&&method==="GET"){
         if(!env.KHPAY_API_KEY?.trim())throw new HttpError(503,"Configure KHPAY_API_KEY first");

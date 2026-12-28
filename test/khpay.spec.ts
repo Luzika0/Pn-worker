@@ -15,7 +15,7 @@ const api="https://khpay.site/api/v1";
 const user="a".repeat(64),admin="b".repeat(64),another="c".repeat(64);
 const statuses={paid:true,action:"approved",status:"paid",amount:"0.89",currency:"USD",transaction_id:tx};
 let status:Record<string,unknown>,generated:Record<string,unknown>,calls:string[],payload:Record<string,unknown>;
-let available=true;
+let accountChallenged=false;
 
 async function sql(source:string){
   const statements=source.replace(/^--.*$/gm,"").trim().split(/;\s*(?=CREATE\s|$)/).filter(Boolean);
@@ -34,7 +34,7 @@ beforeEach(async()=>{
       .bind(await sha256(token),token===admin?"admin":"user",subject).run();
     if(token!==admin)await db.prepare("INSERT INTO portal_members(telegram_sub,display_name,created_at) VALUES(?, 'Member',1)").bind(subject).run();
   }
-  available=true;calls=[];
+  accountChallenged=false;calls=[];
   status={...statuses};
   generated={transaction_id:tx,payment_url:url,amount:"0.89",expires_in:180};
   vi.stubGlobal("fetch",async(input:RequestInfo|URL,init:RequestInit)=>{
@@ -44,10 +44,18 @@ beforeEach(async()=>{
     const path=r.url.slice(api.length);
     expect(r.url.startsWith(api+"/")).toBe(true);
     calls.push(path);
-    if(path==="/me")return Response.json({success:true,data:{payway_link_set:true,aba_available:available,
+    expect(r.headers.get("X-Request-ID")).toMatch(/^[a-f0-9-]{36}$/);
+    if(path==="/me"&&accountChallenged)return new Response("challenge page",{status:403,
+      headers:{"cf-mitigated":"challenge","cf-ray":"abcdef0123456789-SIN"}});
+    if(path==="/me")return Response.json({success:true,data:{payway_link_set:true,aba_available:true,
       plan:"basic",usage:{today:1,month:2},api_key:"provider-private"}});
     if(path==="/qr/generate"){
       expect(r.method).toBe("POST");
+      if(r.headers.has("X-Dry-Run")){
+        expect(r.headers.get("X-Dry-Run")).toBe("true");
+        expect(await r.json()).toEqual({amount:1,currency:"USD",note:"PN-CAM API check"});
+        return Response.json({success:true,data:generated});
+      }
       expect(r.headers.get("Idempotency-Key")).toMatch(/^pncam-[a-f0-9]{20}$/);
       payload=await r.json();
       return Response.json({success:true,data:generated},{status:201});
@@ -95,7 +103,7 @@ it("creates a server-priced hosted QR, reuses it and checks ownership and status
   expect(first.payment_url).toBe(url);
   expect(payload).toMatchObject({currency:"USD",amount:0.89,metadata:{order_id:first.id},callback_url:origin+webhookPath});
   expect((await start()).id).toBe(first.id);
-  expect(calls).toEqual(["/me","/qr/generate"]);
+  expect(calls).toEqual(["/qr/generate"]);
   const path="/orders/"+first.id+"/check";
   expect((await request(path,{},another)).status).toBe(404);
   expect((await request(path,{transaction_id:"txn_wrong"})).status).toBe(409);
@@ -114,7 +122,7 @@ it("accepts transaction-only returns for the signed-in owner and ignores browser
   expect((await request(path,body,another)).status).toBe(404);
   expect((await request(path,{transaction_id:"txn_unknown"})).status).toBe(404);
   expect((await request(path,{transaction_id:"../../me"})).status).toBe(400);
-  expect(calls).toEqual(["/me","/qr/generate"]);
+  expect(calls).toEqual(["/qr/generate"]);
   status={...statuses,paid:false,status:"pending",action:"request_qr"};
   expect(await (await request(path,body)).json()).toMatchObject({id,state:"pending"});
   expect(await managed()).toBeNull();
@@ -128,7 +136,7 @@ it("authenticates exact webhook bytes and settles once across deliveries and cus
   expect((await notify(id,"tamper")).status).toBe(401);
   expect((await notify(id,"flat",{amount:8.99})).status).toBe(409);
   expect((await notify(id,"flat",{transaction_id:"txn_other"})).status).toBe(409);
-  expect(calls).toHaveLength(2);
+  expect(calls).toEqual(["/qr/generate"]);
   status={...statuses,paid:false,action:"request_qr",status:"pending"};
   expect((await notify(id)).status).toBe(503);
   expect(await managed()).toBeNull();
@@ -149,10 +157,73 @@ it("rejects mismatched verification data, test charges and unsafe checkout URLs"
     expect(await managed()).toBeNull();
   }
 });
-it("does not open checkout if ABA is offline",async()=>{
-  available=false;
-  expect((await request("/orders",{planId:"14d"})).status).toBe(503);
-  expect(calls).toEqual(["/me"]);
+it("keeps customer checkout independent of a challenged merchant account diagnostic",async()=>{
+  accountChallenged=true;
+  const log=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try{
+    const result=await request("/admin/khpay",undefined,admin);
+    expect(result.status).toBe(503);
+    expect(log).toHaveBeenCalledWith("[KHPAY] API failure",expect.objectContaining({
+      stage:"me",status:403,ray:"abcdef0123456789-SIN",requestId:expect.any(String),dryRun:false
+    }));
+    const order=await start();
+    expect(calls).toEqual(["/me","/qr/generate"]);
+    expect(await managed()).toBeNull();
+    expect((await notify(order.id)).status).toBe(200);
+    expect(calls.at(-1)).toBe("/qr/check/"+tx);
+  }finally{log.mockRestore()}
+});
+it("runs a fixed admin-only dry run with no stored order or payment secrets",async()=>{
+  const path="/admin/khpay/qr-test";
+  expect((await request(path,{})).status).toBe(401);
+  expect(calls).toEqual([]);
+  generated={dry_run:true,transaction_id:"txn_dryrun_123",qr_string:"private",payment_url:null};
+  const response=await request(path,{amount:999,callback_url:"https://invalid.example"},admin);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({dryRun:true});
+  expect(calls).toEqual(["/qr/generate"]);
+  expect(await db.prepare("SELECT count(*) n FROM portal_checkouts").first("n")).toBe(0);
+  expect(await managed()).toBeNull();
+  generated={dry_run:false};
+  expect((await request(path,{},admin)).status).toBe(502);
+});
+it("rejects simulated responses during live creation and verification",async()=>{
+  generated.dry_run=true;
+  expect((await request("/orders",{planId:"14d"})).status).toBe(502);
+  delete generated.dry_run;
+  const {id}=await start();
+  status={...statuses,dry_run:true};
+  expect((await notify(id)).status).toBe(502);
+  expect(await managed()).toBeNull();
+});
+it.each(["GATEWAY_UNAVAILABLE","PAYWAY_NOT_CONFIGURED","PAYWAY_CACHE_MISSING"])(
+  "fails closed on provider rejection %s",async code=>{
+    generated={success:false,code,error:"sensitive"};
+    vi.stubGlobal("fetch",async(input:RequestInfo|URL)=>{
+      calls.push(String(input).slice(api.length));
+      return Response.json(generated,{status:code==="PAYWAY_NOT_CONFIGURED"?402:code==="PAYWAY_CACHE_MISSING"?422:503})
+    });
+    const response=await request("/orders",{planId:"14d"});
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain("sensitive");
+    expect(calls).toEqual(["/qr/generate"]);
+    expect(await managed()).toBeNull();
+    expect(await db.prepare("SELECT closed FROM portal_khpay").first("closed")).toBe("failed");
+});
+it("keeps an order unpaid when Cloudflare challenges its status check, then verifies the existing order",async()=>{
+  const {id}=await start();
+  const original=fetch,log=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try{
+    vi.stubGlobal("fetch",async()=>new Response("blocked",{status:403,headers:{"cf-mitigated":"challenge","cf-ray":"bad-data"}}));
+    const path="/orders/"+id+"/check";
+    expect((await request(path,{})).status).toBe(503);
+    expect(await managed()).toBeNull();
+    expect(log).toHaveBeenCalledWith("[KHPAY] API failure",expect.objectContaining({stage:"qr/check",status:403,ray:undefined}));
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/bad-data|txn_abc|test-api-key/);
+    vi.stubGlobal("fetch",original);
+    expect(await (await request(path,{})).json()).toMatchObject({state:"paid"});
+    expect(await managed()).toMatchObject({revision:1});
+  }finally{log.mockRestore()}
 });
 it("expires only an owned unpaid QR",async()=>{
   const {id}=await start();

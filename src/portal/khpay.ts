@@ -24,28 +24,35 @@ function rejectProvider(data:Json,status:number):never {
     throw new HttpError(503,"KHPAY credentials rejected. Contact the administrator.");
   if(code==="TRANSACTION_NOT_FOUND") throw new HttpError(502,"KHPAY could not find this transaction.");
   if(code==="CURRENCY_MUST_BE_USD") throw new HttpError(502,"KHPAY requires USD.");
+  if(code==="PAYWAY_NOT_CONFIGURED")throw new HttpError(503,"The KHPAY merchant needs to configure ABA PayWay.");
+  if(code==="PAYWAY_CACHE_MISSING")throw new HttpError(503,"KHPAY needs a refreshed ABA PayWay session. Contact the administrator.");
+  if(code==="PAYWAY_QR_FAILED")throw new HttpError(502,"ABA PayWay could not create the QR. Check your orders before retrying.");
   if(code==="GATEWAY_UNAVAILABLE")throw new HttpError(503,"KHPAY reports that ABA QR is unavailable. Try again later.");
   if(code==="MERCHANT_NOT_ALLOWED")throw new HttpError(503,"KHPAY merchant access denied. Contact the administrator.");
   if(status===403)throw new HttpError(503,"KHPAY rejected the server request. Contact the administrator.");
   throw new HttpError(503,"KHPAY is unavailable. Try again later.");
 }
 
-async function call(key:string,path:string,body?:Json,idempotency?:string):Promise<Json>{
+async function call(key:string,path:string,body?:Json,idempotency?:string,dryRun=false):Promise<Json>{
   // Never include a provider response, credentials, transaction, or customer
   // identifiers in logs. The stage distinguishes API errors from client egress.
   const stage=path.split("/").slice(1,3).join("/");
-  let status=0;
+  const requestId=crypto.randomUUID();
+  let status=0,ray:string|undefined;
   let data:unknown, response:Response;
   try{
     response=await fetch(API+path,{
       method:body?"POST":"GET",
       headers:{Authorization:"Bearer "+key,Accept:"application/json","Content-Type":"application/json",
+        "X-Request-ID":requestId,...(dryRun?{"X-Dry-Run":"true"}:{}),
         ...(idempotency?{"Idempotency-Key":"pncam-"+idempotency}:{})},
       body:body?JSON.stringify(body):undefined,redirect:"manual",signal:AbortSignal.timeout(8500)
     });
     status=response.status;
+    const edge=response.headers.get("cf-ray");
+    if(edge&&/^[0-9a-f]{16}(?:-[A-Z]{3})?$/i.test(edge))ray=edge;
     if(response.headers.get("cf-mitigated")==="challenge"){
-      await response.body?.cancel();
+      await response.body?.cancel().catch(()=>{});
       throw new HttpError(503,"KHPAY challenged the server request. Contact the administrator.");
     }
     if(!response.ok) {
@@ -57,13 +64,27 @@ async function call(key:string,path:string,body?:Json,idempotency?:string):Promi
     if(data.success===false || data.error) rejectProvider(data,response.status);
     const result=data.data??data;
     if(!object(result))throw invalid();
+    // The diagnostic endpoint accepts only an explicit dry run. Never use
+    // simulated responses as evidence for a live payment.
+    const simulated=data.dry_run===true||result.dry_run===true;
+    if(dryRun){
+      if(!simulated)throw new HttpError(502,"KHPAY did not confirm dry-run mode. Check the merchant dashboard.");
+    }else if(simulated||data.test_mode===true||data.source==="test"||
+      (typeof result.transaction_id==="string"&&result.transaction_id.startsWith("txn_dryrun_")))throw invalid();
     return result;
   }catch(error){
-    console.warn("[KHPAY] API failure",{stage,status,reason:error instanceof HttpError?error.message:status?"response":"network"});
+    console.warn("[KHPAY] API failure",{stage,status,requestId,ray,dryRun,reason:error instanceof HttpError?error.message:status?"response":"network"});
     if(error instanceof HttpError)throw error;
     throw new HttpError(503,"KHPAY is unavailable. Check your payment history before retrying.");
   }
 
+}
+
+// Check the documented QR endpoint independently of merchant account info.
+// Fixed server-side parameters, no return URLs, order, webhook or D1 writes.
+export async function testQrApi(key:string){
+  await call(key,"/qr/generate",{amount:1,currency:"USD",note:"PN-CAM API check"},undefined,true);
+  return {dryRun:true};
 }
 
 // Return an explicit allowlist only. /me can include a copy of the API key.
@@ -96,6 +117,8 @@ function paymentImage(data:Json){
   }
 }
 
+// GET /me is an optional admin diagnostic. POST /qr/generate authenticates
+// the merchant and reports availability for this specific purchase.
 export async function generate(key:string,origin:string,id:string,plan:{label:string;cents:number},page:"/portal"|"/reseller"="/portal"){
   const result=await call(key,"/qr/generate",{
     amount:plan.cents/100,currency:"USD",note:"PN-CAM "+plan.label+" #"+id,

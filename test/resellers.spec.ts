@@ -44,7 +44,7 @@ beforeEach(async()=>{
   approved=true;amount=undefined;
   vi.stubGlobal("fetch",async(input:RequestInfo|URL,init:RequestInit)=>{
     const r=new Request(input,init);
-    if(r.url.endsWith("/me"))return Response.json({aba_available:true,payway_link_set:true});
+    if(r.url.endsWith("/me"))return new Response(null,{status:403,headers:{"cf-mitigated":"challenge"}});
     if(r.url.endsWith("/qr/generate")){
       generated=await r.json();
       return Response.json({transaction_id:tx,payment_url:"https://khpay.site/pay/"+tx,amount:generated.amount,expires_in:180},{status:201});
@@ -598,7 +598,7 @@ it("identifies an upstream challenge without exposing KHPAY bodies or credential
     vi.stubGlobal("fetch",async()=>new Response("sensitive",{status:403,headers:{"cf-mitigated":"challenge"}}));
     const r=await call(route+"/orders",user,{quantity:1,revision:0});
     expect(r.status).toBe(503);expect(await r.text()).toMatch(/challenged/);
-    expect(log).toHaveBeenCalledWith("[KHPAY] API failure",expect.objectContaining({stage:"me",status:403}));
+    expect(log).toHaveBeenCalledWith("[KHPAY] API failure",expect.objectContaining({stage:"qr/generate",status:403,dryRun:false}));
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/sensitive|fixture|txn_/);
     expect((await ok(route)).purchased).toBe(0);
   }finally{log.mockRestore()}

@@ -155,7 +155,9 @@ ${businessPanel}
 <label>Server address<input id="vpnAddress" required></label>
 <label>TLS SNI and WebSocket host<select id="vpnSniHost"></select></label>
 <button class="primary" id="saveVpnHost">Save settings</button></form>
-<section class="card formCard"><h2>KHPAY · ABA KHQR</h2><p>Check payment readiness without creating a charge.</p>
+<section class="card formCard"><h2>KHPAY · ABA KHQR</h2>
+<p>Test QR creation separately from account status. Neither check takes a payment.</p>
+<button id="testKhpayQr" class="primary">Test QR API</button><p id="khpayQrStatus" role="status"></p>
 <button id="checkKhpay">Test connection</button><p id="khpayStatus" role="status"></p></section>
 </section>
 </main></div>

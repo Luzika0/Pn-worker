@@ -108,6 +108,7 @@ try{
         container:410e9,worker:1e12,current:2.7e9,alerts:[{kind:"spike"}],
         routes:["Worker TCP","Worker DNS","TCP fallback","UDP · other","UDP · 443","UDP · DNS port","XUDP · other","XUDP · 443"].map(label=>({label,uploaded:1234567,downloaded:55555555}))},
       "admin/settings":{address:"104.18.36.89",host:"pn-cam.invalid",hosts:["pn-cam.invalid"]},
+      "admin/khpay/qr-test":{dryRun:true},
       "admin/khpay":{usage:{},payway_link_set:true,aba_available:true,webhookConfigured:true,migrated:true,live:true,callback:base},
       "config-qr":{image:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"},me:profile,trial:profile,"ip-request":profile
     }[path]??{ok:true};
@@ -185,6 +186,8 @@ try{
     await p.setViewportSize({width,height:850});await fit("traffic "+width);
     if(process.env.SCREEN_DIR)await p.locator("#traffic").screenshot({path:process.env.SCREEN_DIR+"/traffic-"+width+".png"});
   }
+  await p.click("#testKhpayQr");await p.getByText(/Dry run passed/).waitFor();
+  assert.deepEqual(calls.at(-1),["admin/khpay/qr-test",{}]);
   await p.click("#checkKhpay");await p.getByText(/Live checkout enabled/).waitFor();
   await p.click('[aria-controls="businessView"]');
   await p.waitForSelector("#bizSellers .bizSeller");

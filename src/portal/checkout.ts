@@ -67,8 +67,6 @@ export async function createOrder(db:D1Database,env:CheckoutEnv,owner:string,pla
     return {id:old.id,transaction_id:old.transaction_id,payment_url:khpay.hostedUrl(old.transaction_id),expires_in:old.expires_at-t};
   }
   try {
-    const status=await khpay.accountStatus(key);
-    if(!status.payway_link_set||!status.aba_available)throw new HttpError(503,"ABA QR is unavailable for this KHPAY account");
     const cents=plan.cents-(code?batch[2].results[0].discount:0);
     if(!Number.isSafeInteger(cents)||cents<=0)throw new HttpError(409,"Invalid checkout price.");
     const qr=await khpay.generate(key,origin,id,{label:plan.label,cents});

@@ -455,9 +455,19 @@ $("adminForm").onsubmit=action(async()=>{
 $("logout").onclick=action(async()=>{await api("admin/logout","POST",{});location.reload()});
 $("generateUuid").onclick=()=>$("uuid").value=crypto.randomUUID();
 $("generateUuid").click();
+$("testKhpayQr").onclick=action(async()=>{
+  const line=$("khpayQrStatus");
+  line.textContent="Testing QR API…";
+  try{
+    const result=await api("admin/khpay/qr-test","POST",{});
+    line.textContent=result.dryRun===true
+      ?"QR API reached. Dry run passed. Live ABA payments and webhooks still need verification."
+      :"KHPAY did not confirm dry-run mode.";
+  }catch(error){line.textContent="QR API check failed. "+error.message}
+});
 $("checkKhpay").onclick=action(async()=>{
   const line=$("khpayStatus");
-  line.textContent="Checking KHPAY…";
+  line.textContent="Checking KHPAY account status…";
   try{
     const data=await api("admin/khpay");
     const issues=[];
@@ -468,7 +478,7 @@ $("checkKhpay").onclick=action(async()=>{
     if(!data.live)issues.push("Checkout disabled");
     line.textContent=["Connected",data.plan,"Today "+(data.usage.today??"—"),"This month "+(data.usage.month??"—"),
       ...(issues.length?issues:["Live checkout enabled"]),"Webhook URL "+data.callback].filter(Boolean).join(" · ");
-  }catch(error){line.textContent=error.message;}
+  }catch(error){line.textContent="Account check failed. "+error.message+" Test QR API separately.";}
 });
 $("vpnSettings").onsubmit=action(async()=>{
  await api("admin/settings","PUT",{address:$("vpnAddress").value.trim().toLowerCase(),host:$("vpnSniHost").value});
