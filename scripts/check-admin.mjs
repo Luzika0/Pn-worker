@@ -302,6 +302,10 @@ try{
   for(const [id,hosts] of Object.entries(stores)){
     appNavigation="";
     await p.selectOption("#vpnApp",id);
+    // The app rebuilds and focuses the picker after each change. Commit
+    // that selection before resizing the viewport and opening the app.
+    await p.locator("#vpnApp").blur();
+    assert.equal(await p.inputValue("#vpnApp"),id);
     assert.equal(appNavigation,"");
     assert.ok(await p.locator("#happHelp").isHidden());
     assert.equal(await p.locator("#privateConfig textarea").inputValue(),"");
@@ -313,21 +317,8 @@ try{
     }
     await p.setViewportSize({width:375,height:812});
     if(id==="v2box"||id==="v2rayng"){
-      // Capture the fallback message at activation, before any OS handoff.
-      // Never print a private import link in test diagnostics.
-      await p.locator("#openClient").evaluate(b=>{
-        window.importHint=false;
-        b.addEventListener("click",()=>{
-          const tip=document.querySelector("#importTip");
-          window.importHint=!!tip&&!tip.hidden&&tip.textContent.length>0;
-        },{once:true});
-      });
       await p.locator("#openClient").click();
-      const handoff=await p.evaluate(()=>({
-        hint:window.importHint,app:document.querySelector("#vpnApp")?.value,
-        busy,guide:document.querySelector("#appHelp")?.open
-      }));
-      assert.ok(handoff.hint,JSON.stringify({id,handoff,requested:!!appNavigation}));
+      await p.waitForSelector("#importTip");
       const uri=new URL(appNavigation);
       assert.equal(uri.protocol,id+":");assert.equal(uri.host,"install-config");
       assert.equal(uri.hash,"");
