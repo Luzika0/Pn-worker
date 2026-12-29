@@ -31,7 +31,7 @@ try{
     const data={...directory,usage:{month:"2026-12",bytes:2.9e9,today:"2026-12-27",days:[{day:"2026-12-02",bytes:1e9},{day:"2026-12-25",bytes:1.2e9},{day:"2026-12-27",bytes:7e8}]},enabled:1,purchased:11,allocated:3,checkout:true,orders:[],history:[{action:"Created",name:"Sok Dara",ip_limit:3,occurred_at:1798086600}],customers:[{expires_at:Math.floor(Date.now()/1000)+3600,name:"Sok Dara",handle:"11111111-1111-4111-8111-111111111111",blocked:0,ip_limit:3,quota_bytes:5000000000,used:0,live:2,revision:1}]};
     const t=Math.floor(Date.now()/1000);
     const handle=data.customers[0].handle,cardPage="https://test.invalid/card/"+handle;
-    let key="1".repeat(64),cardUrl=cardPage+"#"+key,connects=0,reads=0;
+    let key="1".repeat(64),cardUrl=cardPage+"#"+key,connects=0,reads=0,branding={cardName:"",revision:0};
     await p.addInitScript(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>window.copied=v}}));
     data.billing={credit_cents:75,lifetime:0,confirmed:11,monthly:11,observed:t,first_day:t-2000000,
       following:t+86400,max_cents:null,invoices:[{due_at:t+86400,paid:0,quantity:10}],
@@ -41,6 +41,13 @@ try{
       if(path==="/card/"+handle){
         const response=customerCardPage();
         return route.fulfill({body:await response.text(),headers:Object.fromEntries(response.headers)});
+      }
+      if(path==="/api/portal/reseller/card-settings"){
+        if(r.method()==="PUT"){
+          const {cardName,revision}=r.postDataJSON();
+          assert.equal(revision,branding.revision);branding={cardName,revision:revision+1}
+        }
+        return route.fulfill({json:branding})
       }
       if(path==="/api/portal/customer-card"){
         const body=r.postDataJSON();
@@ -52,7 +59,8 @@ try{
         reads++;if(body.connect)connects++;
         return route.fulfill({json:{name:"<b>Sok</b> "+"x".repeat(50),status:"active",asOf:t,expiresAt:t+86400*5,
           activeIps:1,assignedIps:4,fundedIps:3,usableIps:3,availableIps:2,remainingBytes:1500000000,limitBytes:2000000000,
-          usedBytes:500000000,...(body.connect?{profile:{image,link}}:{})}});
+          cardName:branding.cardName,usedBytes:500000000,directAvailable:true,...(body.connect?{profile:body.direct?
+            {image,link:link+"-direct",server:"East"}:{image,link}}:{})}});
       }
       if(path.endsWith("/card")){
         if(r.method()==="POST"){
@@ -256,6 +264,12 @@ try{
     await p.locator("#quantity").fill("20");
     assert.match(await p.locator("#quote").textContent(),/22 slots .*3.00/);
     await task("customers");
+    await p.click("#cardSettings summary");
+    await p.fill("#brandName","A".repeat(48));await fits();
+    await p.click("#brandReset");assert.equal(await p.inputValue("#brandName"),"");
+    await p.fill("#brandName","មេឃ VPN");assert.equal(await p.innerText("#brandSample"),"មេឃ VPN");
+    await p.click("#brandSave");await p.locator("#brandNote").filter({hasText:"Saved."}).waitFor();
+    await p.click("#cardSettings summary");
     if(width<=760)await p.click("#customerMore");
     await p.fill("#search","dArA  SOK");await p.selectOption("#customerIPs","few");
     await p.selectOption("#customerFilter","today");await fits();
@@ -352,6 +366,8 @@ try{
     assert.equal(reads,0);
     await p.goto(oldCard);await p.getByText(/incomplete or no longer works/).waitFor();
     await p.goto(cardUrl);await p.locator("#card").waitFor();await fits();
+    assert.equal(await p.innerText("#cardBrand"),"មេឃ VPN");
+    assert.match(await p.title(),/មេឃ VPN/);assert.doesNotMatch(await p.innerText("body"),/PN-CAM/i);
     assert.equal(await p.innerText("#remaining"),"1.5 GB");
     assert.equal(await p.innerText("#days"),"5 days left");
     assert.equal(await p.innerText("#ips"),"1 / 3");
@@ -365,6 +381,10 @@ try{
     await p.click("#language");await p.click("#refresh");await p.locator("#card").waitFor();
     assert.equal(await p.inputValue("#link"),"");assert.equal(await p.getAttribute("#qr","src"),null);
     assert.equal(reads,3);assert.equal(connects,1);
+    await p.click("#direct");await p.locator("#connection").waitFor();
+    assert.equal(await p.inputValue("#link"),link+"-direct");assert.equal(connects,2);
+    assert.match(await p.innerText("#scan"),/East/);await fits();
+    await p.click("#connect");assert.equal(await p.inputValue("#link"),"");
     await p.goto(oldCard);await p.getByText(/incomplete or no longer works/).waitFor();
     assert.equal(await p.isVisible("#card"),false);assert.equal(await p.innerText("#name"),"");
     assert.deepEqual(errors,[]);

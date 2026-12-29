@@ -1,4 +1,5 @@
 import {type FleetEnv} from "../fleet/model";
+import {directOffer,issueDirect} from "../fleet/direct";
 import {nodeEndpoint,overview,manage} from "../fleet/control";
 import {forecast} from "../fleet/monitor";
 import {fleetPage} from "../fleet/page";
@@ -201,6 +202,7 @@ async function profile(db:D1Database,env:PortalEnv,s:Session){
   const plans=extendFrom?PLANS.map(p=>({...p,extendsTo:new Date(1000*(p.id==="1m"?
     monthlyPeriod(extendFrom).end:extendFrom+p.days*86400)).toISOString()})):PLANS;
   return {role:"user",serverTime:Date.now(),offers:offers?await memberOffers(db,s.subject):null,...await sellerProfile(db,s.subject),name:member.display_name,plan:managed?.plan_id==="trial"?TRIAL.label:getPlan(managed?.plan_id??member.plan_id)?.label??null,
+    directAvailable:!!(link&&uuid&&liveReady(env)&&await directOffer(db,env,uuid)),
     expiresAt:expiry,status,vless:link,orders:orders.results,plans,paymentsEnabled:controlsReady&&migrated&&paymentEnabled(env)&&!member.vpn_uuid&&!managed?.blocked,
     request:controls?.request_kind==="ips"?{kind:"ips",declined:!!controls.declined}:null,
     canRequestIps:controlsReady&&liveReady(env)&&!!managed&&managed.plan_id!=="trial"&&status==="Active",
@@ -238,7 +240,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     if(method!=="GET"&&request.headers.get("Origin")!==base)throw new HttpError(403,"Invalid request origin");
     if(path==="/api/portal/customer-card"&&method==="POST"){
-      return json(await readCustomerCard(db,vpnHosts(base,env.VPN_CUSTOM_DOMAINS),await readBody(request)));
+      return json(await readCustomerCard(db,vpnHosts(base,env.VPN_CUSTOM_DOMAINS),await readBody(request),
+        liveReady(env)?env:undefined,String(request.cf?.colo??"")));
     }
     if(path==="/api/portal/login/admin"&&method==="POST"){
       if(!env.PORTAL_ADMIN_USERNAME||!env.PORTAL_ADMIN_PASSWORD||env.PORTAL_ADMIN_PASSWORD.length<12)throw new HttpError(503,"Administrator credentials not configured");
@@ -305,6 +308,14 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
         rate:()=>rate(db,(resource==="/orders"?"reseller-order:":"reseller:")+owner,resource==="/orders"?5:30,resource==="/orders"?600:60)
       },resource,method,body);
       return json(response,method==="POST"&&["/orders","/customers"].includes(resource)?201:200);
+    }
+    if(path==="/api/portal/direct-profile"&&method==="POST"){
+      const user=requireRole(s,"user");
+      await readBody(request);
+      await rate(db,"direct:"+user.subject,10,60);
+      const p=await profile(db,env,user);
+      if(!p.vless||!p.directAvailable)throw new HttpError(409,"Direct server unavailable. Use your regular profile.");
+      return json(await issueDirect(db,env,new URL(p.vless).username,String(request.cf?.colo??"")));
     }
     if(path==="/api/portal/config-qr"&&method==="GET"){
       const user=requireRole(s,"user");

@@ -23,7 +23,7 @@ chmod 644 "$STATE/"{vless,node.json,mock.mjs}
 cat > "$STATE/override.yaml" <<'OVERRIDE'
 services:
   agent:
-    command: ["node","--import","/mock.mjs","/app/agent.mjs"]
+    command: ["node","--import","/mock.mjs","/app/node/agent.mjs"]
     volumes: ["${STATE}/mock.mjs:/mock.mjs:ro"]
   https:
     ports: !override ["127.0.0.1::443"]

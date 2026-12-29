@@ -4,6 +4,7 @@ import type { Transport } from "./traffic";
 // A rolling deploy can encounter the old schema. Only retry a known missing
 // view (a failed D1 batch is atomic), never an ambiguous write or timeout.
 const missingUntil=new WeakMap<D1Database,number>();
+const legacyCloseUntil=new WeakMap<D1Database,number>();
 export type Settlement={id:string;up:number;down:number;route?:string};
 export interface Shard {
   reserve(uuid:string,ip:string,id:string):Promise<{deadline:number;budget:number}|null>;
@@ -38,6 +39,18 @@ export class Ledger {
       this.total(l,u);
       await this.shard.settle(this.uuid,{id:l.id,up:u.uploadedBytes,down:u.downloadedBytes,route:this.transport});
       return
+    }
+    if((legacyCloseUntil.get(this.db)??0)<=Date.now()){
+      const total=this.total(l,u);
+      try{
+        await this.db.prepare("INSERT INTO vpn_close(id,uuid,route,uploaded,downloaded) VALUES(?,?,?,?,?)")
+          .bind(l.id,this.uuid,total&&this.transport?this.transport:null,u.uploadedBytes,u.downloadedBytes).run();
+        return;
+      }catch(e){
+        // Fallback only on a missing view. Never replay an ambiguous write.
+        if(!(e instanceof Error)||!/no such table: (?:main\.)?vpn_(?:close|settlement)\b/i.test(e.message+" "+String(e.cause)))throw e;
+        legacyCloseUntil.set(this.db,Date.now()+60000);
+      }
     }
     await this.settled(monitor=>this.db.batch([
       this.settle(l,u,monitor),
@@ -101,12 +114,10 @@ export class Ledger {
       AND (? IS NULL OR EXISTS(SELECT 1 FROM vpn_leases WHERE id=? AND revision=m.revision AND uuid=m.uuid AND deadline>unixepoch() AND spent IS NOT NULL AND successor IS NULL))
       RETURNING deadline,budget`).bind(id,this.ip,this.uuid,this.ip,previous?.l.id??null,previous?.l.id??null);
     // vpn_reserve refreshes the display IP in the same write as the reservation.
-    const result=await this.settled(monitor=>{
-      const batch=previous?[this.settle(previous.l,previous.u,monitor),insert]:[insert];
-      if(previous)batch.push(this.db.prepare("UPDATE vpn_leases SET successor=? WHERE id=? AND successor IS NULL AND EXISTS(SELECT 1 FROM vpn_leases WHERE id=?)").bind(id,previous.l.id,id));
-      return this.db.batch<{deadline:number;budget:number}>(batch);
-    });
-    const row=result[previous?1:0].results[0];
+    const row=previous?(await this.settled(monitor=>this.db.batch<{deadline:number;budget:number}>([
+      this.settle(previous.l,previous.u,monitor),insert,
+      this.db.prepare("UPDATE vpn_leases SET successor=? WHERE id=? AND successor IS NULL AND EXISTS(SELECT 1 FROM vpn_leases WHERE id=?)").bind(id,previous.l.id,id)
+    ])))[1].results[0]:(await insert.run<{deadline:number;budget:number}>()).results[0];
     if(!row)throw Error(await this.denial());
     return {id,sessionId:this.session,generation:(previous?.l.generation??0)+1,expiresAt:row.deadline,byteBudget:row.budget};
   }

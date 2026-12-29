@@ -1,5 +1,5 @@
 import {resellerUsage} from "./business";
-import {customerConfig,issueCard,replaceCard} from "./customer-card";
+import {cardSettings,saveCardSettings,customerConfig,issueCard,replaceCard} from "./customer-card";
 import {HttpError} from "./accounts";
 import {UUID} from "./plans";
 import type {Merchant} from "./khpay";
@@ -184,6 +184,12 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
   const {db,owner,admin,hosts,base,key}=scope;
   const balance=await db.prepare("SELECT * FROM reseller_balance WHERE owner=?").bind(owner).first<Balance>();
   if(!balance||(!admin&&!balance.enabled))throw new HttpError(403,"Reseller access is disabled");
+  if(path==="/card-settings"){
+    if(admin)throw new HttpError(403,"Only the reseller can manage their card name.");
+    if(method==="GET")return cardSettings(db,owner);
+    if(method==="PUT"){await scope.rate();return saveCardSettings(db,owner,b)}
+    throw new HttpError(405,"Method unavailable");
+  }
   if(admin&&path==="/price"&&method==="PUT")return setSellerPrice(db,owner,b);
   if(!path&&method==="GET"){
     const monthly=await billingReady(db);
@@ -242,7 +248,7 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
     return {name:old.name,cardUrl:await issueCard(db,base,owner,m[1])};
   }
   if(m[2]==="/config"&&method==="GET"){
-    return customerConfig(db,hosts,old);
+    return customerConfig(db,hosts,{...old,cardName:(await cardSettings(db,owner)).cardName});
   }
   if(m[2]==="/card"&&method==="POST"){
     await scope.rate();

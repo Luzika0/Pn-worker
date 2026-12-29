@@ -148,6 +148,48 @@ async function cardData(url:string,connect=false){
   expect(r.status).toBe(200);expect(r.headers.get("cache-control")).toContain("no-store");
   return r.json<Record<string,any>>();
 }
+it("keeps each seller's card name private to their customers and changes labels without changing access",async()=>{
+  const settings=route+"/card-settings";
+  expect((await call(settings)).status).toBe(403);
+  await buy(2);await notify();await grant("77");
+  const created=await ok(route+"/customers",user,{name:"Dara",ipLimit:1});
+  const url=created.cardUrl,item=route+"/customers/"+created.handle;
+  const before=await cardData(url,true);
+  expect(before.cardName).toBe("");
+  expect(decodeURIComponent(before.profile.link.split("#")[1])).toBe("VPN · Dara");
+  expect(await ok(settings)).toEqual({cardName:"",revision:0});
+  const update=(cardName:string,revision=0)=>({cardName,revision});
+  for(const bad of ["<script>","A\nB","a".repeat(49),"A\u202eB","\ud800A"])
+    expect((await call(settings,user,update(bad),"PUT")).status).toBe(400);
+  expect((await call(settings,other,{owner:"42",...update("Wrong")},"PUT")).status).toBe(400);
+  expect((await call(list+"/42/card-settings",admin,update("Wrong"),"PUT")).status).toBe(403);
+  expect(await ok(settings,user,update("  មេឃ  VPN  "),"PUT")).toEqual({cardName:"មេឃ VPN",revision:1});
+  expect((await call(settings,user,update("Conflict"),"PUT")).status).toBe(409);
+  expect(await ok(settings,other)).toEqual({cardName:"",revision:0});
+  await ok(settings,other,update("Blue sky"),"PUT");
+  const after=await cardData(url,true);
+  expect(after.cardName).toBe("មេឃ VPN");
+  expect(after.profile.link.split("#")[0]).toBe(before.profile.link.split("#")[0]);
+  expect(decodeURIComponent(after.profile.link.split("#")[1])).toBe("មេឃ VPN · Dara");
+  expect(after.profile.image).not.toBe(before.profile.image);
+  expect(await ok(item+"/config")).toEqual(after.profile);
+  expect((await ok(item+"/card")).cardUrl).toBe(url);
+  expect((await ok(settings,user,update("",1),"PUT")).revision).toBe(2);
+  expect((await cardData(url,true)).profile).toEqual(before.profile);
+  await grant("42",false);
+  expect((await call(settings,user,update("Disabled",2),"PUT")).status).toBe(403);
+});
+it("keeps older customer cards online until the reseller reruns the migration",async()=>{
+  await buy(2);await notify();
+  const a=await ok(route+"/customers",user,{name:"Dara",ipLimit:1});
+  await db.prepare("DROP TABLE reseller_card_settings").run();
+  try{
+    const result=await cardData(a.cardUrl,true);
+    expect(result.cardName).toBe("");
+    expect(result.profile.link).not.toMatch(/PN-CAM/i);
+    expect((await ok(route+"/card-settings")).unavailable).toBe(true);
+  }finally{await migrate(cards)}
+});
 it("issues a private customer page, scopes it to one seller and replaces only its share key",async()=>{
   await buy(3);await notify();await grant("77");
   const path=route+"/customers",a=await ok(path,user,{name:"Customer A",ipLimit:1});
@@ -161,7 +203,7 @@ it("issues a private customer page, scopes it to one seller and replaces only it
   expect(shell.status).toBe(200);expect(shell.headers.get("Referrer-Policy")).toBe("no-referrer");
   expect(shell.headers.get("Cache-Control")).toContain("no-store");
   expect(shell.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
-  const html=await shell.text();for(const value of [token,uuid,"Customer A"])expect(html).not.toContain(value);
+  const html=await shell.text();for(const value of [token,uuid,"Customer A","PN-CAM"])expect(html).not.toContain(value);
   for(const wrong of [base+url.pathname,a.cardUrl.replace(a.handle,b.handle),a.cardUrl.replace(token,"0".repeat(64))]){
     const r=await cardRequest(wrong,true);expect(r.status).toBe(404);
     expect(await r.text()).not.toMatch(/Customer A|Customer B|vless:|data:image/);

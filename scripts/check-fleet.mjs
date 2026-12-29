@@ -58,7 +58,12 @@ try{
     assert.equal(submitted.at(-1).gameTarget,fixture.nodes[1].id);
     assert.equal(submitted.at(-1).paymentContainer,true);
     await click("Routing settings");await fit();
+    await page.getByText("TCP performance & direct profiles",{exact:true}).click();
+    assert.equal(await page.inputValue("[name=tcpRollout]"),"5");
+    assert.equal(await page.inputValue("[name=directRollout]"),"0");
+    await page.fill("[name=tcpRollout]","20");await page.fill("[name=directRollout]","5");await fit();
     await page.selectOption("[name=mode]","balanced");await click("Save routing");await page.locator("dialog").waitFor({state:"hidden"});
+    assert.equal(submitted.at(-1).tcpRollout,20);assert.equal(submitted.at(-1).directRollout,5);
     assert.equal(submitted.at(-1).mode,"balanced");assert.equal(submitted.at(-1).automatic,false);
     await click("+ Add VPS");await fit();
     for(const [key,value] of Object.entries({name:"Test",host:"sg2.example.org",mbps:"500",allowance:"750",cost:"4.50"}))

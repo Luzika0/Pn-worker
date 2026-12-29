@@ -81,9 +81,15 @@ it("wakes a blocked WebSocket writer on close without waiting for the next poll"
 });
 
 it("uses just the reservation statement for a new admission",async()=>{
-    const batch=vi.fn(async(_rows:unknown[])=>[{results:[{deadline:10,budget:100}]}]);
-    const db={batch,prepare:(sql:string)=>({bind:()=>sql})} as unknown as D1Database;
-    await new Ledger(db,"abc","1.1.1.1","s").issue();
-    expect(batch.mock.calls[0][0]).toHaveLength(1);
-    expect(batch.mock.calls[0][0][0]).toMatch(/^INSERT INTO vpn_leases/);
+    const run=vi.fn(async()=>({results:[{deadline:10,budget:100}]}));
+    const prepare=vi.fn((_sql:string)=>({bind:()=>({run})}));
+    const db={prepare} as unknown as D1Database;
+    const ledger=new Ledger(db,"abc","1.1.1.1","s");
+    const lease=await ledger.issue();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare.mock.calls[0][0]).toMatch(/^INSERT INTO vpn_leases/);
+    await ledger.release(lease,{uploadedBytes:3,downloadedBytes:4});
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(prepare.mock.calls[1][0]).toMatch(/^INSERT INTO vpn_close/);
+    expect(run).toHaveBeenCalledTimes(2);
 });

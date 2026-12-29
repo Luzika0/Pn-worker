@@ -162,7 +162,7 @@ function profiles(){
 function editor(node,policy=false){
   dialog(policy?"Routing settings":node?"Edit "+node.name:"Add a VPS");
   const form=el("form",null,"stack"),fields=el("div",null,"fields");
-  const obj=policy?data.policy:node?{...node,allowance:node.allowance/1e9}:{region:"SIN",weight:10,billing_day:1,max_sessions:512};
+  const obj=policy?{tcpRollout:5,directRollout:0,...data.policy}:node?{...node,allowance:node.allowance/1e9}:{region:"SIN",weight:10,billing_day:1,max_sessions:512};
   let section=fields;
   const inputs={};
   function field(key,title,min,max,scale=1){
@@ -195,6 +195,10 @@ function editor(node,policy=false){
     field("day","Container reset day (UTC)",1,31);
     field("drain","Stop new sessions at (%)",10,100);
     form.append(el("p","The transfer threshold applies to each server and the Container. Usage is sampled. Existing sessions may continue. If the Container is unavailable or over budget, ordinary sessions can use eligible VPSs.","hint"));
+    advanced("TCP performance & direct profiles");
+    field("tcpRollout","Adaptive Worker TCP (%)",0,100);
+    field("directRollout","Offer direct VPS profiles (%)",0,100);
+    section.append(el("small","Adaptive reads use 8–32 KiB without waiting for a full buffer. Start at 5%. Set 0 to restore regular reads."),el("small","Direct profiles require the direct upgrade and updated nodes. Keep 0 until ready. Eligible customers choose a separate profile. Reducing this percentage stops excluded profiles on reconnect."));
     advanced("Server load limits");
     for(const [k,l] of [["cpu","CPU"],["ram","Memory"],["sessions","Session capacity"],["bandwidth","Network speed"]])field(k,l+" (%)",10,100);
     advanced("Automatic provisioning");

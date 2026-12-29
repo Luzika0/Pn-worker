@@ -1,8 +1,11 @@
-import {paymentHost,type Profile} from "../fleet/profiles";
+import {classifyHost,paymentHost,type Profile} from "../fleet/profiles";
+import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../fleet/direct";
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
 import {choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable} from "../fleet/routing";
 import {sampleDiagnostic} from "./diagnostics";
+import {inRollout} from "../fleet/routing";
+import {tcpReader} from "./tcp-reader";
 import {configured,type Policy} from "../fleet/model";
 import { connect } from "cloudflare:sockets";
 import { classifyVless, type RouteDecision } from "../vless/hybrid";
@@ -154,7 +157,7 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
     return result.promise;
 }
 
-async function tcp(hostname: string, port: number, signal: AbortSignal): Promise<ByteChannel> {
+async function tcp(hostname: string, port: number, signal: AbortSignal, adaptive=false): Promise<ByteChannel> {
     const socket = connect(hostname.includes(":") ? "["+hostname+"]:"+port : { hostname, port });
     void socket.closed.catch(() => { });
     const close = () => { void socket.close().catch(() => { }); };
@@ -167,8 +170,9 @@ async function tcp(hostname: string, port: number, signal: AbortSignal): Promise
         signal.throwIfAborted();
     } catch (e) { close(); throw e; }
     finally { clearTimeout(timer); signal.removeEventListener("abort",cancel); }
-    const reader = socket.readable.getReader(), writer = socket.writable.getWriter();
-    return { async read() { const r = await reader.read(); return r.done ? null : r.value; }, write(b) { return writer.write(b); }, close };
+    const writer = socket.writable.getWriter();
+    const reader = tcpReader(socket.readable,adaptive);
+    return {read:reader.read,write(b){return writer.write(b)},close(){reader.release();close()}};
 }
 
 export function relayFrame(key: string, ip: string, port: number, command: 1 | 2 | 3) {
@@ -194,7 +198,7 @@ async function privateUpgrade(stub:DurableObjectStub<PnRelay>,signal:AbortSignal
     return {res,key}
 }
 
-export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string,primary?:boolean) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>) {
+export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string,primary?:boolean) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>,node?:DirectSession) {
     const client = webChannel(ws);
     const {signal} = client;
     const began=Date.now();
@@ -203,12 +207,14 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
     let relayChannel:ReturnType<typeof webChannel>|undefined;
     if(!/^[A-Z]{3}$/.test(colo))colo="unknown";
     try {
+        if(node)await proveDirect(ws,client,node);
         if (protocol && protocol !== "binary" && protocol !== "vless") client.prepend(earlyData(protocol));
         const {route, request:v, xudp} = await header(client);
         clearTimeout(timeout);
         transport = xudp ? "xudp" : route === "container" ? "udp" : "tcp";
         stage = "admission";
         const setupStart = Date.now();
+        if(node)v.uuid=await directAccount(db,v.uuid,node);
         const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),await shard?.(v.uuid));
         const lease = await ledger.admit(signal);
         function routeTraffic(kind:Transport){
@@ -259,7 +265,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         try {
             // Releasing a slot must not wait for DNS, a cold container or TCP
             // timeout. Abort transports and close late arrivals before use.
-            const open = async ():Promise<ByteChannel> => {
+            const open = async ():Promise<ByteChannel|{pinned:string}> => {
                 signal.throwIfAborted();
                 stage = "destination";
                 // On a cold policy cache overlap the read with DNS. An unavailable
@@ -293,6 +299,14 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     }
                     return udp();
                 }
+                if(node){
+                    // Keep payment, games, DNS and IP-only requests on the
+                    // regular gateway. A pinned node never resolves the name.
+                    if(table&&table.policy.mode!=="off"&&inRollout("direct",v.uuid,table.policy.directRollout)&&
+                      !profile&&!paymentHost(v.address)&&!classifyHost(table.policy,v.address)&&!canonicalIp(v.address)&&v.port!==53&&
+                      !v.payload.byteLength)return {pinned:ips[0]};
+                    ws.send('{"kind":"gateway"}');
+                }
                 if(profile){
                     stage="tcp-profile";
                     return openRelay(ips[0],1,"tcp-fallback");
@@ -300,7 +314,9 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 stage = "tcp-connect";
                 try {
                     const plan = planDial(v.address,v.port,ips,tuning);
-                    const channel = await connectTcp(plan?.ips ?? ips,v.port,signal,tcp,plan);
+                    const adaptive=!!table&&inRollout("reader",v.uuid,table.policy.tcpRollout);
+                    const channel = await connectTcp(plan?.ips ?? ips,v.port,signal,
+                        (host,port,abort)=>tcp(host,port,abort,adaptive),plan);
                     direct = true;
                     routeTraffic("tcp");
                     return channel;
@@ -311,7 +327,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     stage = "tcp-fallback";
                     routeTraffic("tcp-fallback");
                     // Routine fallback also has full byte counters in D1.
-                    if(Math.random()<0.01)console.info("[VPN Gateway] tcp-fallback","egress_restricted",colo);
+                    const suppressed=sampleDiagnostic("restricted:"+colo);
+                    if(suppressed!==undefined)console.info("[VPN Gateway] tcp-fallback","egress_restricted",colo,{suppressed});
                     return openRelay(ips[0],1,"tcp-fallback");
                 }
             };
@@ -322,14 +339,26 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 signal.addEventListener("abort",cancel,{once:true});
                 if (signal.aborted) cancel();
             });
-            try { upstream = await Promise.race([pending,cancelled]); }
+            let channel;
+            try { channel = await Promise.race([pending,cancelled]); }
             catch (error) {
                 if (signal.aborted) {
-                    void pending.then(channel=>channel.close()).catch(()=>{});
+                    void pending.then(channel=>{if("close" in channel)return channel.close()}).catch(()=>{});
                     throw signal.reason;
                 }
                 throw error;
             } finally { signal.removeEventListener("abort",cancel); }
+            if("pinned" in channel&&node){
+                signal.throwIfAborted();
+                if(lease.expiresAt*1000<=Date.now())throw Error("lease expired");
+                stage="direct";backend=node.node;
+                if(tuning.EGRESS_MONITOR_ENABLED!=="false")ledger.transport=`vps:${node.node}:tcp`;
+                started=true;
+                await superviseDirect(ws,client,lease,ledger,channel.pinned,v.port);
+                return;
+            }
+            if(!("read" in channel))throw Error("Relay unavailable");
+            upstream=channel;
             signal.throwIfAborted();
             if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
             const opened = Date.now();
@@ -395,7 +424,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             client.fail(1013,undefined,error.retryAfter);
             throw error;
         } else {
-            console.error("[VPN Gateway]",stage,reason,transport,colo,backend);
+            const suppressed=sampleDiagnostic(signature);
+            if(suppressed!==undefined)console.error("[VPN Gateway]",stage,reason,transport,colo,backend,{suppressed});
         }
         client.fail(1011);
         throw error;

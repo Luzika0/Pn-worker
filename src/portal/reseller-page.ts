@@ -367,6 +367,17 @@ dialog[open],#customer{display:flex;flex-direction:column;min-height:0;gap:0}
  #taskNav.adminTasks button{grid-column:span 2}
 }
 ${supportStyles}
+#cardSettings{padding:0;overflow:hidden}
+#cardSettings summary{cursor:pointer;padding:15px 20px;font-weight:800;color:#095952}
+#brandForm{padding:0 20px 18px;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center}
+#brandForm input{font-size:16px}
+#brandPreview{background:linear-gradient(120deg,#0c353d,#086861);color:#fff;border-radius:15px;padding:16px;overflow-wrap:anywhere}
+#brandPreview small{color:#cef6ef;margin:0 0 6px}
+#brandPreview strong{font-size:19px}
+#brandPreview div{font-size:14px;margin-top:4px}
+#brandForm .line,#brandNote{grid-column:1/-1}
+#brandNote{font-weight:700;color:#00675e}#brandNote[data-error=true]{color:#982e10}
+@media(max-width:600px){#brandForm{grid-template-columns:minmax(0,1fr);padding:0 14px 16px}#brandForm button{flex:1 1 130px}}
 ${paymentWaitStyle}</style></head><body data-admin="${Number(admin)}"><nav><div><a class="brand" href="${home}">${brandIcon}PN-CAM</a><a href="${home}">← ${admin?"Admin":"My account"}</a></div></nav>
 <main><div class="line"><h1>${admin?"Resellers":"Reseller dashboard"}</h1><div${admin?"":' class="support-actions"'}>${admin?"":supportLink}<button id="refresh">Refresh</button></div></div>
 <p id="note" role="status">Loading your dashboard…</p>
@@ -424,6 +435,15 @@ ${paymentWaitStyle}</style></head><body data-admin="${Number(admin)}"><nav><div>
 <button type="button" data-tab="usage" aria-controls="view-usage"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M4 3v17h17 M9 15v-4 M14 15V6 M19 15V9"/></svg>Usage</button>
 </div>
 <div data-view="customers" id="view-customers" hidden>
+${admin?"":`<details id="cardSettings" class="card">
+<summary>Customer card settings</summary>
+<form id="brandForm">
+<label>Card name<input id="brandName" dir="auto" placeholder="Your business name" autocomplete="off" maxlength="96" disabled>
+<small>Up to 48 characters. This name appears on all your shared cards and new VPN imports. Leave it empty for a plain card.</small></label>
+<div id="brandPreview"><small>Customer preview</small><strong id="brandSample" dir="auto">My VPN card</strong><div id="brandProfile" dir="auto">VPN · Dara</div></div>
+<div class="line"><button type="button" id="brandReset" disabled>Clear name</button><button id="brandSave" class="primary" disabled>Save card name</button></div>
+<small id="brandNote" role="status"></small>
+</form></details>`}
 <section class="card"><div class="line" id="customersHeading"><h2 id="customerCount">Customers</h2><input type="search" id="search" placeholder="Search by name" aria-label="Find customer"><button class="primary" id="new">+ Add customer</button></div>
 <small>Expired or deleted accounts return their slots when any open connections finish. Paused accounts keep theirs.</small>
 <div id="tools" class="filterGrid">

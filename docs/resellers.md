@@ -25,7 +25,15 @@ When upgrading from per-purchase billing, lifetime purchases retain their origin
 
 ## Share a customer card
 
-On an existing installation with calendar billing and reseller prices, run only the card upgrade before deploying the new Worker. The migration is safe to repeat. It creates a table and a cleanup trigger without changing customer UUIDs, usage, or billing. A missing migration leaves **VPN link & QR** available.
+On an existing installation with calendar billing and reseller prices, rerun `upgrade-reseller-cards.sql` even if you previously added cards. It creates the private card keys, a cleanup trigger and the separate reseller name settings. Repeating it preserves customer UUIDs, card URLs, usage and billing.
+
+### Set your own card name
+
+Go to **Reseller → Customers → Customer card settings**. Preview a name up to 48 characters and choose **Save card name**. To return to a plain card, choose **Clear name** and save. Only the signed-in reseller can edit this setting for their own business. The customer page uses no platform logo or favicon.
+
+Existing cards show the updated name on refresh. Standard and direct links and QR codes use it for new imports. Customers can reimport to change labels in their app. The service hostname, customer name and login details stay the same. The browser tab uses a neutral title before the private card loads.
+
+### Send a private link
 
 1. In **Reseller → Customers**, choose **Add customer** or open **Card & QR** on an existing account. The admin can do this in the selected reseller’s dashboard too.
 2. Choose **Copy customer link** and send it privately. The URL uses the configured portal origin followed by `/card/<customer-handle>#<private-key>`. Copy the complete link including the fragment. A preview or the path alone has no access.

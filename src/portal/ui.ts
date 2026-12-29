@@ -337,6 +337,29 @@ function setup(task,link){
   controls.append(copy,qr);
   task.append(tip,controls,guide,details,element("small",t("Keep your link and QR code private. Check your remaining time here in My VPN.",
     "សូមរក្សាតំណ និងកូដ QR ជាសម្ងាត់។ ពិនិត្យពេលវេលាដែលនៅសល់នៅទីនេះ។")));
+  if(profile?.directAvailable){
+    const panel=element("details"),out=element("div");
+    const get=button(t("Get direct profile","ទទួលប្រវត្តិរូបផ្ទាល់"),async()=>{
+      if(!current()||!panel.open)return;
+      const data=await api("/direct-profile","POST",{});
+      if(!current()||!panel.open)return;
+      const linkBox=element("textarea"),image=element("img");
+      image.src=data.image;image.alt="Direct VPN QR";image.style.cssText="display:block;max-width:100%;height:auto;margin:12px auto";
+      linkBox.value=data.link;linkBox.readOnly=true;linkBox.rows=3;linkBox.setAttribute("aria-label","Direct VLESS");
+      out.replaceChildren(element("strong",data.server+" · "+data.region),image,linkBox,
+        button(t("Copy direct link","ចម្លងតំណផ្ទាល់"),async()=>{
+          if(!current()||!panel.open)return;
+          try{await navigator.clipboard.writeText(data.link);if(current())hint(t("Direct link copied.","បានចម្លងតំណផ្ទាល់។"))}
+          catch{linkBox.focus();linkBox.select()}
+        }));
+      get.hidden=true;
+    },"soft");
+    panel.append(element("summary",t("Optional direct VPS profile","ជម្រើសភ្ជាប់ផ្ទាល់ទៅ VPS")),
+      element("p",t("Import as a second profile. It uses the same data and IP limits. If the server goes offline, switch back to your regular link.",
+        "នាំចូលជាជម្រើសទីពីរ។ កម្រិតទិន្នន័យ និង IP នៅដដែល។ ប្រសិនបើម៉ាស៊ីនមេផ្ដាច់ សូមប្រើតំណធម្មតាវិញ។")),get,out);
+    panel.ontoggle=()=>{if(!panel.open){get.hidden=false;out.replaceChildren()}};
+    task.append(panel);
+  }
 }
 function planName(plan){
   return km?({"14d":"១៤ ថ្ងៃ","1m":"១ ខែ","3m":"៣ ខែ"}[plan.id]||plan.label):plan.label;

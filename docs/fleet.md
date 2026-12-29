@@ -177,3 +177,39 @@ Leave provider flags and credentials unset until you choose a vendor. No provide
 A future operator-owned HTTPS adapter receives a JSON POST containing an idempotent request ID, maximum monthly cents, minimum Mbps and transfer, region, enrollment expiry, command and one-use code. Verify `X-PN-Signature` as the hex HMAC-SHA256 of `X-PN-Time + "." + rawBody` with a dedicated secret of at least 32 characters. Check freshness, reject replays and enforce the price ceiling before any order. Keep the one-use code out of logs and arguments. Return the same request ID, `accepted: true` and integer `monthlyCents` no greater than the ceiling.
 
 Purchases require explicit admin enablement, a server cap, a maximum monthly cost per node and an overall budget. The Worker requests at most one new node per 24 hours. Accepted orders continue to reserve cost. A timeout or ambiguous reply pauses automated orders for operator review. Verify cancellation at the provider, revoke the node and wait for enrollment expiry before releasing a reservation. The Worker cannot enforce prices or cancellation at a third-party provider. Provider-created nodes require two successful checks before automatic activation.
+
+## TCP performance and optional direct profiles
+
+For an existing fleet, run the following once from your configured deployment checkout. Keep the current production gateway, billing and relay bindings. This update needs no new Worker secret. The card settings migration is also safe for existing reseller cards.
+
+```bash
+export PN_FLEET=1
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-direct.sql
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-reseller-cards.sql
+npm run typecheck
+npm run build
+npx cf deploy --secrets-file ../Pn-worker/.dev.vars.deploy
+```
+
+Use the same optional build flags and secret file as your existing deployment. Run the migrations first in staging. Check the D1 backup before live rollout. A new install using the latest schema already has the two additions.
+
+### Keep the current VPN profile
+
+Open **Infrastructure → Routing settings → TCP performance & direct profiles**. Adaptive Worker TCP starts at 5% of accounts on configured fleets. Set it to 0 for default reads. The sample is stable per account and independent of the relay rollout. The reader adjusts between 8 and 32 KiB as data arrives. It returns short reads immediately. Each isolate limits reserved adaptive buffers to 16 MiB. Unsupported streams and overflow use the ordinary reader.
+
+With the migration, an unbatched final release settles usage and clears the last IP with one submitted SQL statement. The database still runs the accounting triggers. Account batching and lease deadlines are unchanged. Repeated gateway errors with the same signature are sampled per isolate over ten seconds. The next matching log includes a suppressed count. Use platform outcomes and connection tests to judge reliability.
+
+Run `node scripts/check-tcp-reader.mjs` on Node 24 after installing project dependencies. This loopback test checks a one-byte reply and every byte of an 8 MiB download in workerd. Compare read counts separately from deployed CPU. Keep traffic volumes comparable and check CPU per GiB, P99, connection setup, connection failures and call stability before increasing the percentage.
+
+### Offer an optional second profile
+
+1. Keep **Offer direct VPS profiles** at 0 while upgrading. Choose a dedicated, operator-controlled DNS-only VPS. Use **Drain**, wait for zero sessions, then follow the pinned **Update** procedure above. The new one-shot transport service installs the locked WebSocket dependency from npm on the VPS. Confirm the signed probe and heartbeat, then activate the server. Older agents continue providing ordinary relay service.
+2. Enable fleet routing and set the direct percentage to 5. Wait for the next heartbeat and dashboard refresh. A healthy updated server is required. Automatic selection considers regional proximity, measured latency, available capacity, transfer headroom, weights and recent failures. Selection happens when a profile is requested. No paid servers are ordered.
+3. An eligible user can open **Optional direct VPS profile** in the customer portal or on their reseller card and import the QR or link as a second profile. Keep the existing profile for recovery. A direct profile points to one VPS hostname. If unavailable, use the regular profile or request a new direct profile while another eligible node is available.
+4. Test a download to a domain, small requests, calls, games, payment routing, quota exhaustion and switching networks. Compare settled VPS bytes and Worker CPU. The direct socket still requires Worker authorization for every connection, which can add setup latency and D1 reads. The potential savings are greatest on sustained downloads. Disable the direct percentage if small requests or calls regress.
+
+The agent accepts standard binary VLESS WebSocket frames on `/direct`. Caddy overwrites the peer IP from the TCP connection. Keep the host DNS-only and do not expose port 9080. The agent needs authenticated WebSocket access to the portal node control endpoint. Browser challenges on that endpoint prevent admission. The Worker checks a signed upgrade and a fresh challenge before accepting a node-specific alias. The normal UUID stays with the Worker. Each node is trusted to report the client IP and metered byte counts honestly. Only use nodes you operate.
+
+The Worker checks the shared account, expiry, live IP limits, byte budget, destination policy and DNS before granting a pinned TCP destination. Ordinary hostname TCP payloads can stay on the VPS. Literal addresses, UDP, XUDP, DNS, recognized games and recognized payment hosts retain the managed routing path. Encrypted traffic with no hostname cannot always be classified. The agent stops on control loss or lease exhaustion. An unreported final lease keeps the reserved bytes charged and its slot ages out at the lease deadline. A broken connection is never replayed.
+
+Returning the direct percentage to 0 disables new direct sessions after policy propagation. Existing streams can finish. Drain before maintenance. Rotating a node changes its generation and requires a fresh direct profile. Leave additive tables in place for rollback.

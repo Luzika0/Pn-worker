@@ -64,7 +64,7 @@ function mockDb(){
   const db={
     prepare(query:string){return {bind(...values:unknown[]){return {run(){
       if(query.startsWith("UPDATE vpn_leases SET spent"))spent.push(Number(values[0]));
-      if(query.startsWith("INSERT INTO vpn_settlement"))spent.push(Number(values[3])+Number(values[4]));
+      if(query.startsWith("INSERT INTO vpn_settlement")||query.startsWith("INSERT INTO vpn_close"))spent.push(Number(values[3])+Number(values[4]));
       if(query.startsWith("INSERT INTO vpn_leases"))return {results:[{deadline:Math.floor(Date.now()/1000)+30,budget:4194304}]};
       return {results:[]};
     }};}};},

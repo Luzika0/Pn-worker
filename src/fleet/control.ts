@@ -105,7 +105,8 @@ export async function nodeEndpoint(db:D1Database,env:FleetEnv,id:string,action:s
   const policy=rawPolicy?settings(JSON.parse(rawPolicy)):defaults;
   // Explicitly activated servers must be prepared before the first canary.
   // The Worker only signs customer upgrades when routing is enabled.
-  return {accept:!unavailable(updated,policy,now),max:updated.max_sessions}
+  return {accept:!unavailable(updated,policy,now),max:updated.max_sessions,
+    ...(policy.mode!=="off"&&policy.directRollout>0&&updated.version===release?{direct:true}:{})}
 }
 export async function probe(db:D1Database,n:RelayNode,env:FleetEnv){
   const start=Date.now();
@@ -164,6 +165,10 @@ export async function manage(db:D1Database,env:FleetEnv,b:Body){
   }
   if(b.action==="policy"){
     const p=settings(b);
+    if(p.directRollout>0&&p.mode!=="off"){
+      const migrated=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pn_direct_profiles'").first();
+      check(migrated,"Apply upgrade-direct.sql before offering direct profiles.",409);
+    }
     if(p.automatic)check(providerReady(env),"Connect a provisioning provider first.");
     if(p.mode!=="off"){
       const old=await snapshot(db);

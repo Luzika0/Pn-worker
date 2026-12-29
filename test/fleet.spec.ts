@@ -12,6 +12,10 @@ import {billingPeriod,trafficReport} from "../src/network/traffic";
 import {handlePortal} from "../src/portal/http";
 import schema from "../schema.sql?raw";
 import upgrade from "../upgrade-fleet.sql?raw";
+import directUpgrade from "../upgrade-direct.sql?raw";
+import {authorizeDirect,directAccount,directOffer,issueDirect,selectDirect} from "../src/fleet/direct";
+import {inRollout} from "../src/fleet/routing";
+import {sha256} from "../src/portal/crypto";
 
 const db=env.PORTAL_DB,uuid="11111111-1111-4111-8111-111111111111";
 const origin="https://portal.example.org";
@@ -22,7 +26,7 @@ const active=(id="a".repeat(24))=>({...fields,id,generation:1,allowance:1000*GB,
   state:"active",used:0,cycle:start,cpu:10,ram:20,sessions:0,speed:2,activated:now-300} as RelayNode);
 const table=():Snapshot=>({policy:{...defaults,mode:"vps"},observed:now,start,bytes:0,revision:1,nodes:[active(),active("b".repeat(24))]});
 const run=async(text:string)=>{await db.batch(text.replace(/^--.*$/gm,"").trim().split(/;\s*(?=CREATE\s|$)/).filter(Boolean).map(x=>db.prepare(x)))};
-beforeAll(async()=>{await run(schema);await run(upgrade);await run(upgrade)});
+beforeAll(async()=>{await run(schema);await run(upgrade);await run(upgrade);await run(directUpgrade);await run(directUpgrade)});
 beforeEach(async()=>{
   invalidate(db);
   for(const name of ["pn_requests","pn_events","pn_nodes","pn_capacity","pn_policy","vpn_traffic_hourly","vpn_leases","vpn_meter","vpn_manual"])
@@ -478,4 +482,95 @@ it("ignores an old failed dial after recovery and keeps a different backend avai
   delayed.reject(Error("old failure"));
   await expect(late).rejects.toThrow();
   expect(history.get(first!.id).failures).toBe(0);
+});
+
+it("selects upgraded healthy nodes only and keeps the two rollouts independent",()=>{
+  const s=table();
+  const [a,b]=s.nodes;a.version=b.version=release;
+  expect(selectDirect(s,uuid,"SIN")).toBeUndefined();
+  s.policy.directRollout=100;
+  b.version="0".repeat(40);
+  expect(selectDirect(s,uuid,"SIN")).toBe(a);
+  a.cpu=99;expect(selectDirect(s,uuid,"SIN")).toBeUndefined();
+  b.version=release;expect(selectDirect(s,uuid,"SIN")).toBe(b);
+  b.state="drain";expect(selectDirect(s,uuid,"SIN")).toBeUndefined();
+  expect(inRollout("reader",uuid,0)).toBe(false);
+  expect(inRollout("reader",uuid,100)).toBe(true);
+  const group=Array.from({length:1000},(_,i)=>uuid+i);
+  const canary=group.filter(u=>inRollout("reader",u,5));
+  expect(canary.length).toBeGreaterThan(25);expect(canary.length).toBeLessThan(80);
+  expect(canary.every(u=>inRollout("reader",u,25))).toBe(true);
+  expect(canary.some(u=>!inRollout("direct",u,5))).toBe(true);
+});
+it("binds aliases to the node and generation, checks proof, meters direct traffic and releases the live IP",async()=>{
+  const {id,key,beat}=await activate();
+  expect(await directOffer(db,config,uuid)).toBe(false);
+  await manage(db,config,{...defaults,mode:"vps",action:"policy",revision:0,directRollout:100});
+  expect(await (await beat(10,Date.now()+3000)).json()).toMatchObject({accept:true,direct:true});
+  invalidate(db);
+  expect(await directOffer(db,config,uuid)).toBe(true);
+  const result=await issueDirect(db,config,uuid,"SIN");
+  expect(result.link).not.toContain(uuid);expect(result.image).toMatch(/^data:image/);
+  const url=new URL(result.link),alias=url.username;
+  expect(url.hostname).toBe(fields.host);expect(url.searchParams.get("path")).toBe("/direct");
+  expect((await issueDirect(db,config,uuid,"SIN")).link).toBe(result.link);
+  const card=await issueDirect(db,config,uuid,"SIN","Blue Sky · Dara");
+  expect(decodeURIComponent(card.link.split("#")[1])).toBe("Blue Sky · Dara · Direct");
+  expect(card.server).toBe(fields.region);
+  const ip="8.8.4.4",stamp=String(Date.now());
+  const auth=await mac(key,["direct",id,stamp,ip].join(":"));
+  const req=new Request(origin+"/api/portal/nodes/"+id+"/direct",{headers:{
+    Upgrade:"websocket","X-PN-Auth":auth,"X-PN-Peer":ip,"X-PN-Time":stamp}});
+  const access=await authorizeDirect(req,db,config,id);
+  expect(access?.node).toBe(id);
+  req.headers.set("X-PN-Peer","8.8.8.8");
+  expect(await authorizeDirect(req,db,config,id)).toBeNull();
+  await expect(directAccount(db,uuid,access!)).rejects.toThrow("blocked");
+  await expect(directAccount(db,alias,{...access!,generation:2})).rejects.toThrow("blocked");
+  await expect(directAccount(db,alias,{...access!,node:"0".repeat(24)})).rejects.toThrow("blocked");
+  const [device,worker]=Object.values(new WebSocketPair());
+  device.accept();
+  const messages:string[]=[];
+  const host=new TextEncoder().encode("downloads.example.org");
+  const payload=Uint8Array.of(0,...alias.replaceAll("-","").match(/../g)!.map(x=>parseInt(x,16)),0,1,1,187,2,host.length,...host);
+  vi.stubGlobal("fetch",async()=>Response.json({Status:0,Answer:[{TTL:30,type:1,data:"8.8.8.8"}]}));
+  device.addEventListener("message",e=>{
+    const text=e.data as string;messages.push(text);
+    if(messages.length===1){
+      void mac(key,"prove:"+auth+":"+text).then(proof=>{
+        device.send(new TextEncoder().encode(proof));device.send(payload)
+      })
+    }else if(messages.length===2){
+      const grant=JSON.parse(text);
+      device.send(new TextEncoder().encode(JSON.stringify({kind:"end",id:grant.lease.id,up:132,down:456})))
+    }
+  });
+  const fallback=vi.fn(()=>{throw Error("unexpected container")});
+  await serve(worker,db,ip,fallback,null,config,"SIN",undefined,access!);
+  expect(JSON.parse(messages[1])).toMatchObject({kind:"tcp",ip:"8.8.8.8",port:443});
+  expect(fallback).not.toHaveBeenCalled();
+  expect(await db.prepare("SELECT ip,used FROM vpn_meter WHERE uuid=?").bind(uuid).first()).toMatchObject({ip:"",used:588});
+  expect(await db.prepare("SELECT * FROM vpn_traffic_hourly").first()).toMatchObject({route:"vps:"+id+":tcp",uploaded:132,downloaded:456});
+  await db.prepare("UPDATE pn_nodes SET state='drain' WHERE id=?").bind(id).run();
+  await expect(directAccount(db,alias,access!)).rejects.toThrow("blocked");
+  invalidate(db);expect(await directOffer(db,config,uuid)).toBe(false);
+});
+it("issues a second profile only for the signed-in member and rejects a blocked account",async()=>{
+  const {beat}=await activate();
+  await manage(db,config,{...defaults,mode:"vps",action:"policy",revision:0,directRollout:100});
+  await beat(10,Date.now()+3000);invalidate(db);
+  const own=crypto.randomUUID(),token="e".repeat(64);
+  await db.prepare("INSERT INTO portal_members(telegram_sub,display_name,created_at) VALUES('2345','Test',unixepoch())").run();
+  await db.prepare("INSERT INTO portal_managed(telegram_sub,uuid,plan_id,expires_at) VALUES('2345',?,'1m',unixepoch()+8000)").bind(own).run();
+  await db.prepare("INSERT INTO portal_sessions VALUES(?,'user','2345',unixepoch()+600)").bind(await sha256(token)).run();
+  const path="/api/portal/direct-profile",cookie="__Host-pn_session="+token;
+  const post=(c:string)=>handlePortal(request(path,{uuid},c),{...config,GATEWAY_MODE:"managed"});
+  expect((await post("")).status).toBe(401);
+  const res=await post(cookie);
+  expect(res.status).toBe(200);
+  const profile=await res.json<{link:string}>();
+  expect(profile.link).not.toContain(own);
+  expect(await db.prepare("SELECT uuid FROM pn_direct_profiles WHERE alias=?").bind(new URL(profile.link).username).first("uuid")).toBe(own);
+  await db.prepare("UPDATE portal_managed SET blocked=1 WHERE uuid=?").bind(own).run();
+  expect((await post(cookie)).status).toBe(409);
 });

@@ -4,7 +4,7 @@ import {randomHex,hex} from "../portal/crypto";
 import {HttpError} from "../portal/accounts";
 import {isAllowedDestination} from "../security/destination";
 
-export const release="fa32aa7cb0965313b1f575c570d3b99948583bba";
+export const release="dae7381b5de74421187945af41920a74475c33d7";
 export const GB=1e9;
 export interface FleetEnv {
   FLEET_KEY?:string;
@@ -24,11 +24,11 @@ export interface RelayNode {
 }
 export const defaults={
   ...baseProfiles,
-  mode:"off",canary:100,cpu:75,ram:80,sessions:85,bandwidth:85,drain:90,
+  mode:"off",canary:100,tcpRollout:5,directRollout:0,cpu:75,ram:80,sessions:85,bandwidth:85,drain:90,
   containerGB:500,day:1,marginGB:0,timeout:2200,monthlyCents:0,nodeCents:0,maxNodes:0,automatic:false
 };
 export type Policy=typeof defaults;
-export type Snapshot={policy:Policy;revision:number;observed:number;start:number;bytes:number;nodes:RelayNode[]};
+export type Snapshot={policy:Policy;revision:number;updated?:number;observed:number;start:number;bytes:number;nodes:RelayNode[]};
 export type Body=Record<string,unknown>;
 export function check(condition:unknown,message="Invalid settings",status=400):asserts condition {
   if(!condition)throw new HttpError(status,message)
@@ -41,6 +41,8 @@ export function settings(b:Body):Policy{
   const s={...defaults,...readProfiles(b)};
   check(typeof b.mode==="string"&&["off","container","vps","balanced","vps-only"].includes(b.mode));
   s.mode=b.mode;
+  s.tcpRollout=integer(b.tcpRollout??defaults.tcpRollout,0,100);
+  s.directRollout=integer(b.directRollout??defaults.directRollout,0,100);
   for(const k of ["cpu","ram","sessions","bandwidth","drain"] as const)s[k]=integer(b[k],10,100);
   s.canary=integer(b.canary,1,100);s.day=integer(b.day,1,31);
   s.containerGB=integer(b.containerGB,1,1000000);s.marginGB=integer(b.marginGB,0,1000000);
@@ -93,13 +95,13 @@ export function unavailable(n:RelayNode,p:Policy,now:number):string{
     n.speed*100>=n.mbps*p.bandwidth)return "busy";
   return ""
 }
-export function snapshotPolicy(row:{settings:string;revision:number;observed:number;start:number;bytes:number}|undefined,nodes:RelayNode[]):Snapshot{
+export function snapshotPolicy(row:{settings:string;revision:number;updated?:number;observed:number;start:number;bytes:number}|undefined,nodes:RelayNode[]):Snapshot{
   const {settings:json,revision,observed,start,bytes}=row??{settings:"{}",revision:0,observed:0,start:0,bytes:0};
-  return {policy:settings({...defaults,...JSON.parse(json)}),revision,observed,start,bytes,nodes}
+  return {policy:settings({...defaults,...JSON.parse(json)}),revision,updated:row?.updated,observed,start,bytes,nodes}
 }
 export async function snapshot(db:D1Database):Promise<Snapshot>{
   const [p,n]=await db.batch([
-    db.prepare("SELECT settings,revision,observed,start,bytes FROM pn_policy WHERE id=1"),
+    db.prepare("SELECT settings,revision,updated,observed,start,bytes FROM pn_policy WHERE id=1"),
     db.prepare(`SELECT id,name,host,region,state,generation,joined,max_sessions,cost,allowance,billing_day,
       mbps,weight,revision,ready,beat_ms,checked,rtt,cpu,ram,sessions,cycle,used,speed,version,
       created,changed,auto_dns,external,target,activated FROM pn_nodes WHERE state!='revoked' ORDER BY created DESC`)

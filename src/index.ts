@@ -1,4 +1,5 @@
 import {monitor} from "./fleet/monitor";
+import {authorizeDirect} from "./fleet/direct";
 import {configured as fleetEnabled} from "./fleet/model";
 import {paymentRoute} from "./fleet/payment";
 import {routingTable} from "./fleet/routing";
@@ -39,6 +40,16 @@ export default {
     };
     const configured=env.GATEWAY_MODE==="managed"&&!!env.PORTAL_DB&&!!env.PORTAL_ORIGIN&&!!ctx;
     const {pathname:path,origin}=new URL(request.url);
+    const direct=path.match(/^\/api\/portal\/nodes\/([a-f0-9]{24})\/direct$/);
+    if(direct){
+      if(!configured||origin!==env.PORTAL_ORIGIN)return json({error:"Unavailable"},403);
+      const node=await authorizeDirect(request,env.PORTAL_DB!,env,direct[1]).catch(()=>null);
+      if(!node)return json({error:"Unavailable"},403);
+      const [client,server]=Object.values(new WebSocketPair());
+      ctx!.waitUntil(serve(server,env.PORTAL_DB!,node.ip,relay,null,env,String(request.cf?.colo??""),undefined,node)
+        .catch(()=>{try{server.close(1011,"Unavailable")}catch{}}));
+      return new Response(null,{status:101,webSocket:client});
+    }
     if(path==="/admin/infrastructure"||path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/")||path.startsWith("/card/"))
       return handlePortal(request,forPortal(env,ctx),()=>primaryRelay(ctx).probe());
     if(path==="/"&&(request.method==="GET"||request.method==="HEAD")){

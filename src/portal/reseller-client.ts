@@ -41,6 +41,44 @@ async function api(url,method="GET",body){
  return x;
 }
 function btn(text,fn,cls){const b=node("button",text,cls);b.type="button";b.onclick=()=>run(fn);return b}
+if(!admin){
+ const panel=$("cardSettings"),field=$("brandName"),feedback=$("brandNote");
+ let revision=0,saving=false,loadId=0;
+ function waitBrand(wait){
+   field.disabled=$("brandReset").disabled=$("brandSave").disabled=wait
+ }
+ function brandStatus(text,error=false){
+   feedback.dataset.error=String(error);feedback.textContent=text
+ }
+ function preview(){
+   const name=field.value.trim().replace(/ +/g," ");
+   $("brandSample").textContent=name||"My VPN card";
+   $("brandProfile").textContent=(name||"VPN")+" · Dara";
+   field.setCustomValidity(Array.from(name.normalize("NFC")).length>48?"Use up to 48 characters.":"")
+ }
+ function applySettings(s){
+   revision=s.revision;field.value=s.cardName;preview();waitBrand(!!s.unavailable);
+   brandStatus(s.unavailable?"Ask your administrator to update customer cards.":"",!!s.unavailable)
+ }
+ panel.ontoggle=async()=>{
+   if(!panel.open||saving)return;
+   const id=++loadId;
+   waitBrand(true);brandStatus("Loading card settings…");
+   try{const s=await api(root+"/card-settings");if(id===loadId)applySettings(s)}
+   catch(e){if(id===loadId)brandStatus(e.message,true)}
+ };
+ field.oninput=()=>{preview();brandStatus("")};
+ $("brandReset").onclick=()=>{field.value="";preview();brandStatus("Save to remove the name from all shared cards.");field.focus()};
+ $("brandForm").onsubmit=async e=>{
+   e.preventDefault();if(saving||field.disabled)return;
+   saving=true;waitBrand(true);brandStatus("Saving…");
+   try{
+     const s=await api(root+"/card-settings","PUT",{cardName:field.value,revision});
+     applySettings(s);brandStatus("Saved. Existing card links still work. Customers can reimport to update the name in their VPN app.")
+   }catch(e){waitBrand(false);brandStatus(e.message,true)}
+   finally{saving=false}
+ };
+}
 function pair(a,b){const e=node("div");e.append(node("strong",a),node("small",b));return e}
 function tag(text,warn){const e=node("div");e.append(node("span",text,warn?"tag warn":"tag"));return e}
 function row(id,a,b,c,...buttons){

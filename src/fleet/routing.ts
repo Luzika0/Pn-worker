@@ -33,6 +33,9 @@ function hash(text:string){
   h=Math.imul(h^(h>>>15),0x846ca68b);
   return (((h^(h>>>16))>>>0)+1)/4294967297
 }
+export function inRollout(group:"reader"|"direct",uuid:string,percent:number){
+  return percent>=100||percent>0&&hash(group+":"+uuid.toLowerCase())*100<percent;
+}
 // Select a profile before attempting direct TCP. DNS itself always keeps
 // its normal resolver, and a canary exclusion keeps the old game path.
 export function profileFor(s:Snapshot,caller:string,host:string,port:number):Profile|undefined{
