@@ -205,6 +205,7 @@ For an existing fleet, run the following once from your configured deployment ch
 export PN_FLEET=1
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-direct.sql
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-tcp-handoffs.sql
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-tcp-retries.sql
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-node-capacity.sql
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-reseller-cards.sql
 npm run typecheck
@@ -233,6 +234,14 @@ The Worker verifies the signed upgrade before returning a native WebSocket and i
 Public TCP hosts and validated public IPs qualify after normal account, quota, destination and routing checks. Recognized games, payments, UDP, DNS and mux stay under gateway policy. Requests with Origin or WebSocket subprotocol headers stay on the original path. If no trusted node is healthy, the initial upgrade fails or D1 cannot create a handoff, the ordinary Worker handles the connection. A refused VPS dial can return to the Worker before any application bytes are sent. Established sockets cannot migrate.
 
 Deploy the migration and Worker everywhere before enabling the percentage. To pause, set it to 0 and save. Allow active connections to finish before rolling back code. Run `node scripts/check-hybrid.mjs --auto` to check regular UUIDs, public IPs, byte accounting and both fallback cases locally.
+
+### Retry protection and request counts
+
+A successful native handoff normally creates two incoming Worker requests. The first accepts the public WebSocket. The VPS opens a second authenticated control WebSocket for policy, admission and metering. Compare both request paths when reviewing CPU and errors.
+
+Apply `upgrade-tcp-retries.sql` before deploying this change on an existing fleet. The routing cache checks the current meter address for accounts with at least 16 fully refunded leases with deadlines more than five seconds in the future. With a 30-second lease these were opened within the last 25 seconds. While that signal persists, new ordinary connections from that address use Worker setup without an extra VPS callback. Customers behind the same NAT may temporarily share this routing preference. Admission and billing remain per account. The configured VPS percentage resumes automatically after the burst and cache refresh.
+
+Only an admitted account with the matching retry signal receives destination backoff. After three TCP connect timeouts within 30 seconds, repeated attempts to that same destination pause for up to five seconds plus jitter, then get a WebSocket 1013 retry hint. After ten seconds a single attempt may test recovery. A successful dial clears the state. The record expires after 30 seconds and scheduled cleanup removes it. An HMAC separates accounts, client addresses, hostnames, ports and validated DNS answer sets. Neither the retry table nor the logs contain those fields. DNS, recognized games, payments and UDP keep their normal routing. Monitor actual timeout errors and the separate `[VPN Retry]` warnings.
 
 ### Adaptive Worker reads
 

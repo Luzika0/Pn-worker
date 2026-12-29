@@ -1,7 +1,7 @@
 import {sameSecret, randomHex, sha256} from "../portal/crypto";
 import {canonicalIp} from "../security/destination";
 import {trustedTcp,type RelayNode,hybridEnabled,type Policy,configured, hostname, mac, nodeKey, release, time, unavailable, type FleetEnv} from "./model";
-import {hybridEligible, rank, routingTable} from "./routing";
+import {hybridEligible, rank, retryBurst, routingTable} from "./routing";
 
 export type HybridFallback = {node:string; generation:number; policy:Policy};
 
@@ -63,7 +63,7 @@ export async function automaticUpgrade(db:D1Database,env:FleetEnv,ip:string,colo
   send:typeof fetch=(input,init)=>fetch(input,init),sample=Math.random()){
   if(!configured(env)||isTicket(ip))return null;
   const s=await routingTable(db),p=s.policy;
-  if(!p.vpsTcpPercent||p.mode==="off"||sample*100>=p.vpsTcpPercent)return null;
+  if(!p.vpsTcpPercent||p.mode==="off"||sample*100>=p.vpsTcpPercent||retryBurst(s,ip))return null;
   const now=time();
   const nodes=s.nodes.filter(n=>trustedTcp(p,n)&&n.beat_ms>=((s.updated??0)+1)*1000&&
     (cooldown.get(n.id)??0)<=now);

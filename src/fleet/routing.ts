@@ -17,12 +17,25 @@ function remember(history:Map<string,Health>,name:string,next:Health){
 type Cache={stamp:number;value:Snapshot};
 const cache=new WeakMap<D1Database,Cache>();
 const health=new Map<string,Health>();
+// A shared NAT may influence the initial route, never admission. Only the
+// exact authenticated account can engage destination-specific backoff.
+const bursts=new WeakMap<Snapshot,Set<number>>();
+export function retryBurst(s:Snapshot,ip:string,uuid?:string){
+  return bursts.get(s)?.has(hash(uuid?"account:"+uuid+":"+ip:"peer:"+ip))??false
+}
 export function invalidate(db:D1Database){cache.delete(db)}
 export async function routingTable(db:D1Database){
   const entry=cache.get(db),stamp=Date.now();
   if(entry&&stamp-entry.stamp<10000)return entry.value;
   // Don't share Workers I/O promises between unrelated requests.
-  const value=await snapshot(db);
+  const value=await snapshot(db,(table,rows)=>{
+    if(!rows.length)return;
+    const keys=new Set<number>();
+    for(const {ip,uuid} of rows){
+      keys.add(hash("peer:"+ip));keys.add(hash("account:"+uuid+":"+ip))
+    }
+    bursts.set(table,keys)
+  });
   if((cache.get(db)?.stamp??0)<=stamp)cache.set(db,{stamp,value});
   return value
 }

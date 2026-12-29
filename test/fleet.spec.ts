@@ -29,7 +29,7 @@ const run=async(text:string)=>{await db.batch(text.replace(/^--.*$/gm,"").trim()
 beforeAll(async()=>{await run(schema);await run(upgrade);await run(upgrade);await run(directUpgrade);await run(directUpgrade)});
 beforeEach(async()=>{
   invalidate(db);
-  for(const name of ["pn_tcp_handoffs","pn_requests","pn_events","pn_nodes","pn_capacity","pn_policy","vpn_traffic_hourly","vpn_leases","vpn_meter","vpn_manual"])
+  for(const name of ["pn_tcp_retries","pn_tcp_handoffs","pn_requests","pn_events","pn_nodes","pn_capacity","pn_policy","vpn_traffic_hourly","vpn_leases","vpn_meter","vpn_manual"])
     await db.prepare("DELETE FROM "+name).run();
   await db.prepare("INSERT INTO vpn_manual(uuid,name,created_at,connection_limit,ip_limit,validity_days,quota_bytes) VALUES(?,'Demo',1,1,1,0,0)").bind(uuid).run()
 });
@@ -783,6 +783,10 @@ it("splits existing links independently of aliases and only redeems a handoff on
     "X-PN-Auth":await mac(key,["direct",id,stamp,peer].join(":"))}});
   expect(await authorizeDirect(await requestFor(ip),db,config,id)).toBeNull();
   expect(await authorizeDirect(await requestFor(ticket),db,config,id)).toMatchObject({node:id,ip:ticket});
+  await db.prepare("UPDATE pn_nodes SET cpu=98").run();invalidate(db);
+  expect(await authorizeDirect(await requestFor(ticket),db,config,id)).toMatchObject({gatewayOnly:true});
+  expect(await authorizeDirect(await requestFor(ip),db,config,id)).toBeNull();
+  await db.prepare("UPDATE pn_nodes SET cpu=10").run();invalidate(db);
   await expect(consumeTicket(db,ticket,id,2)).rejects.toThrow("blocked");
   await expect(consumeTicket(db,ticket,"e".repeat(24),1)).rejects.toThrow("blocked");
   expect(await consumeTicket(db,ticket,id,1)).toBe(ip);
@@ -813,4 +817,64 @@ it("hides extra profiles during automatic routing, keeps old aliases and honors 
   const send=vi.fn();
   expect(await automaticUpgrade(db,config,"8.8.8.8","SIN",send,0)).toBeNull();
   expect(send).not.toHaveBeenCalled()
+});
+
+import {retryBurst,routingTable} from "../src/fleet/routing";
+import {retryToken,checkRetry,recordTimeout,recovered,waitForRetry} from "../src/network/tcp-retry";
+
+it("routes a reconnect burst locally without exposing client hints or changing the target",async()=>{
+  const {id,beat}=await activate();
+  const ip="8.8.4.4";
+  await manage(db,config,{...defaults,mode:"vps",action:"policy",revision:0,vpsTcpPercent:90,autoNodes:[id+":1"]});
+  await beat(10,Date.now()+3500);
+  const lease=(i:number)=>db.prepare(`INSERT INTO vpn_leases(id,uuid,epoch,revision,ip,deadline,budget)
+    VALUES(?,?,1,1,?,unixepoch()+30,100)`).bind("lease"+i,uuid,ip);
+  await db.batch(Array.from({length:17},(_,i)=>lease(i)));
+  await db.prepare("UPDATE vpn_leases SET spent=0,ip='' WHERE id NOT IN ('lease0','lease1')").run();
+  invalidate(db);
+  expect(retryBurst(await routingTable(db),ip)).toBe(false);
+  await db.prepare("UPDATE vpn_leases SET spent=0,ip='' WHERE id='lease1'").run();
+  invalidate(db);
+  const s=await routingTable(db);
+  expect(retryBurst(s,ip)).toBe(true);
+  expect(retryBurst(s,ip,uuid)).toBe(true);
+  expect(retryBurst(s,ip,crypto.randomUUID())).toBe(false);
+  expect(retryBurst(s,"8.8.8.8")).toBe(false);
+  const send=vi.fn();
+  expect(await automaticUpgrade(db,config,ip,"SIN",send,0)).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(s.policy.vpsTcpPercent).toBe(90);
+  for(const view of [s,await overview(db,config)]){
+    expect(JSON.stringify(view)).not.toContain(ip);
+    expect(JSON.stringify(view)).not.toContain(uuid)
+  }
+  await db.prepare("UPDATE vpn_leases SET deadline=unixepoch() WHERE spent=0").run();
+  invalidate(db);
+  expect(retryBurst(await routingTable(db),ip)).toBe(false)
+});
+
+it("backs off only a repeatedly timed-out target and permits one recovery dial",async()=>{
+  const make=(u=uuid,ip="8.8.8.8",port=443,ips=["8.8.4.4","1.1.1.1"])=>retryToken(config.FLEET_KEY,u,ip,"example.com",port,ips);
+  const key=await make();
+  expect(key).toBe(await make(uuid,"8.8.8.8",443,["1.1.1.1","8.8.4.4"]));
+  for(let i=0;i<3;i++){
+    expect((await checkRetry(db,key)).wait).toBe(0);
+    await recordTimeout(db,key)
+  }
+  expect((await checkRetry(db,key)).wait).toBeGreaterThan(0);
+  for(const token of [await make(crypto.randomUUID()),await make(uuid,"1.1.1.1"),await make(uuid,"8.8.8.8",80),
+    await make(uuid,"8.8.8.8",443,["1.1.1.1"])]){
+    expect(await checkRetry(db,token)).toEqual({wait:0,known:false})
+  }
+  await db.prepare("UPDATE pn_tcp_retries SET retry=unixepoch()-1").run();
+  const attempts=await Promise.all([checkRetry(db,key),checkRetry(db,key),checkRetry(db,key)]);
+  expect(attempts.filter(a=>!a.wait)).toHaveLength(1);
+  await recovered(db,key);
+  expect((await checkRetry(db,key)).known).toBe(false);
+  await recordTimeout(db,key);
+  await db.prepare("UPDATE pn_tcp_retries SET failures=3,retry=unixepoch()+10,expires=unixepoch()-1").run();
+  expect((await checkRetry(db,key)).wait).toBe(0);
+  const controller=new AbortController(),wait=waitForRetry(10,controller.signal);
+  controller.abort();
+  await wait
 });

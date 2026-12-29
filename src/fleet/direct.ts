@@ -10,7 +10,7 @@ import type {Lease} from "../security/admission";
 import type {Ledger} from "../network/ledger";
 import type {ByteChannel} from "../network/relay";
 
-export type DirectSession={node:string;generation:number;ip:string;auth:string;key:string;policy:Policy;revision:number};
+export type DirectSession={gatewayOnly?:boolean;node:string;generation:number;ip:string;auth:string;key:string;policy:Policy;revision:number};
 
 export async function selectDirect(s:Snapshot,uuid:string,colo:string){
   if(!await hybridEligible(s.policy,uuid))return;
@@ -59,11 +59,15 @@ export async function authorizeDirect(req:Request,db:D1Database,env:FleetEnv,id:
   if(!configured(env)||req.method!=="GET"||req.headers.get("Upgrade")?.toLowerCase()!=="websocket"||
     req.headers.has("Origin")||!ip||!/^[0-9]{13}$/.test(stamp)||Math.abs(+stamp-Date.now())>30000||!/^[a-f0-9]{64}$/.test(auth))return null;
   const s=await routingTable(db),n=s.nodes.find(n=>n.id===id);
-  if(!n||!directCapable(n.version)||unavailable(n,s.policy,time()))return null;
-  if(isTicket(ip)?!trustedTcp(s.policy,n):!hybridEnabled(s.policy))return null;
+  if(!n||!directCapable(n.version))return null;
+  const ticket=isTicket(ip),reason=unavailable(n,s.policy,time());
+  if(ticket?!trustedTcp(s.policy,n):!hybridEnabled(s.policy))return null;
+  // A load spike after a signed upgrade must not strand an in-flight
+  // connection. Keep the proof and one-use ticket, but withhold TCP grants.
+  if(reason&&!(ticket&&reason==="busy"))return null;
   const key=await nodeKey(env,n);
   if(!await sameSecret(auth,await mac(key,["direct",id,stamp,ip].join(":"))))return null;
-  return {node:id,generation:n.generation,auth,key,ip,policy:s.policy,revision:s.revision}
+  return {node:id,generation:n.generation,auth,key,ip,policy:s.policy,revision:s.revision,...(reason?{gatewayOnly:true}:{})}
 }
 export async function proveDirect(ws:WebSocket,client:ByteChannel,d:DirectSession){
   const nonce=randomHex(24);ws.send(nonce);

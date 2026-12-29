@@ -3,7 +3,8 @@ import {consumeTicket,isTicket,autoAllowed,hybridAccount,type HybridFallback} fr
 import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../fleet/direct";
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
-import {hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable,inRollout} from "../fleet/routing";
+import {checkRetry,recordTimeout,recovered,retryToken,waitForRetry} from "./tcp-retry";
+import {retryBurst,hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable,inRollout} from "../fleet/routing";
 import {sampleDiagnostic} from "./diagnostics";
 import {tcpReader} from "./tcp-reader";
 import {configured,type Policy} from "../fleet/model";
@@ -318,11 +319,12 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     }
                     return udp();
                 }
+                const burst=!!table&&retryBurst(table,ip,v.uuid);
                 if(node){
                     // Automatic routing also accepts validated public IPs.
                     // Explicit and learned game/payment routes take precedence.
                     // Imported aliases retain their original hostname-only rule.
-                    if(table&&(automatic?await autoAllowed(table.policy,v.uuid):
+                    if(table&&!node.gatewayOnly&&!(automatic&&burst)&&(automatic?await autoAllowed(table.policy,v.uuid):
                       table.revision===node.revision||await hybridEligible(table.policy,v.uuid))&&
                       !profile&&!paymentHost(v.address)&&!classifyHost(table.policy,v.address)&&(automatic||!canonicalIp(v.address))&&v.port!==53&&
                       !v.payload.byteLength)return {pinned:ips[0],ips,adaptive:inRollout("reader",v.uuid,table.policy.tcpRollout)};
@@ -333,6 +335,21 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     return openRelay(ips[0],1,"tcp-fallback");
                 }
                 stage = "tcp-connect";
+                let token:string|undefined,known=false;
+                if(burst&&tuning.FLEET_KEY&&v.port!==53&&!paymentHost(v.address)&&!classifyHost(table!.policy,v.address)){
+                    token=await retryToken(tuning.FLEET_KEY,v.uuid,ip,v.address,v.port,ips);
+                    const state=await checkRetry(db,token).catch(()=>null);
+                    signal.throwIfAborted();
+                    known=!!state?.known;
+                    if(state?.wait){
+                        const suppressed=sampleDiagnostic("tcp-retry:"+colo);
+                        if(suppressed!==undefined)console.warn("[VPN Retry] repeated TCP timeout",{colo,suppressed});
+                        await waitForRetry(state.wait,signal);
+                        signal.throwIfAborted();
+                        client.fail(1013,undefined,Math.max(1,state.wait-5));
+                        throw signal.reason;
+                    }
+                }
                 try {
                     const plan = planDial(v.address,v.port,ips,tuning);
                     const percent=fleet?(table?.policy.tcpRollout??0):readerPercent(tuning);
@@ -343,12 +360,14 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                         ? await tcp(ips[0],v.port,signal,adaptive)
                         : await connectTcp(plan?.ips ?? ips,v.port,signal,
                             (host,port,abort)=>tcp(host,port,abort,adaptive),plan);
+                    if(known&&token)void recovered(db,token).catch(()=>{});
                     direct = true;
                     routeTraffic("tcp");
                     return channel;
                 }
                 catch (error) {
                     signal.throwIfAborted();
+                    if(token&&gatewayReason(error)==="timeout")await recordTimeout(db,token).catch(()=>{});
                     if (!isWorkerEgressBlocked(error)) throw error;
                     stage = "tcp-fallback";
                     routeTraffic("tcp-fallback");

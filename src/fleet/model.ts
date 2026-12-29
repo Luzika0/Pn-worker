@@ -130,14 +130,24 @@ export function snapshotPolicy(row:{settings:string;revision:number;updated?:num
   const {settings:json,revision,observed,start,bytes}=row??{settings:"{}",revision:0,observed:0,start:0,bytes:0};
   return {policy:settings({...defaults,...JSON.parse(json)}),revision,updated:row?.updated,observed,start,bytes,nodes}
 }
-export async function snapshot(db:D1Database):Promise<Snapshot>{
-  const [p,n]=await db.batch([
+// Only the short-lived routing cache needs these hints. Never put a client
+// address or an account identifier in a dashboard snapshot or diagnostic.
+export type RetryObserver=(s:Snapshot,rows:{ip:string;uuid:string}[])=>void;
+export async function snapshot(db:D1Database,observe?:RetryObserver):Promise<Snapshot>{
+  const [p,n,r]=await db.batch([
     db.prepare("SELECT settings,revision,updated,observed,start,bytes FROM pn_policy WHERE id=1"),
     db.prepare(`SELECT id,name,host,region,state,generation,joined,max_sessions,cost,allowance,billing_day,
       mbps,weight,revision,ready,beat_ms,checked,rtt,cpu,ram,sessions,cycle,used,speed,version,
       created,changed,auto_dns,external,target,activated,
       (SELECT installed FROM pn_node_limits WHERE node=pn_nodes.id AND generation=pn_nodes.generation) AS installed_limit
-      FROM pn_nodes WHERE state!='revoked' ORDER BY created DESC`)
+      FROM pn_nodes WHERE state!='revoked' ORDER BY created DESC`),
+    // Leases are issued for at most 30s. The covering vpn_active index
+    // bounds the lookup to the first 16 recent, fully refunded leases.
+    ...(observe?[db.prepare(`SELECT ip,uuid FROM vpn_meter m WHERE ip<>'' AND EXISTS(
+      SELECT 1 FROM vpn_leases l WHERE l.uuid=m.uuid AND l.spent=0 AND l.deadline>unixepoch()+5
+      LIMIT 1 OFFSET 15) LIMIT 256`)]:[])
   ]);
-  return snapshotPolicy(p.results[0] as Parameters<typeof snapshotPolicy>[0],n.results as unknown as RelayNode[])
+  const s=snapshotPolicy(p.results[0] as Parameters<typeof snapshotPolicy>[0],n.results as unknown as RelayNode[]);
+  if(observe&&r)observe(s,r.results as {ip:string;uuid:string}[]);
+  return s
 }

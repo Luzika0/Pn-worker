@@ -245,7 +245,7 @@ function editor(node,policy=false){
     const tcp=field("vpsTcpPercent","VPS TCP (%) · existing links",0,100);
     const split=el("p",null,"hint");
     const explain=()=>{split.textContent=select.value==="off"?"VPS routing paused":
-      "VPS "+tcp.value+"% / Worker "+(100-tcp.valueAsNumber)+"% of new connections. Actual bytes depend on destinations and server health."};
+      "VPS "+tcp.value+"% / Worker "+(100-tcp.valueAsNumber)+"% of eligible new connections. During a retry burst, the Worker temporarily handles setup to avoid extra requests."};
     tcp.oninput=explain;
     section.append(split);
     form.append(el("p","Trusted VPSs can see the regular VPN UUID during setup, before the Worker checks account rules. Choose only servers you control. New and reinstalled servers need approval.","hint"));
