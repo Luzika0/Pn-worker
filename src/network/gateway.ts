@@ -243,8 +243,9 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         // backend. Only the authenticated upgrade is retried. An accepted
         // connection is never migrated and application bytes are never replayed.
         let profile:Profile|undefined;
-        async function openRelay(targetIp:string,cmd:1|2|3,kind:Transport){
-            const table=fleet?await routingTable(db):null;
+        async function openRelay(targetIp:string,cmd:1|2|3,kind:Transport,skip?:string){
+            const fleetTable=fleet?await routingTable(db):null;
+            const table=skip&&fleetTable?{...fleetTable,nodes:fleetTable.nodes.filter(n=>n.id!==skip)}:fleetTable;
             signal.throwIfAborted();
             const primary=profile==="payment";
             const containerKey=relayName(v.uuid,primary?undefined:tuning.RELAY_INSTANCE_COUNT);
@@ -389,7 +390,18 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 // The node has not sent the VLESS success header or any
                 // payload yet. The new dial uses the same validated address.
                 ws.send('{"kind":"gateway"}');
-                channel=await tcp(channel.pinned,v.port,signal,channel.adaptive);
+                const {pinned,adaptive}=channel;
+                try{
+                    channel=await tcp(pinned,v.port,signal,adaptive);
+                }catch(error){
+                    signal.throwIfAborted();
+                    if(!isWorkerEgressBlocked(error))throw error;
+                    // Keep the regular relay policy and budget on handback.
+                    // Skip the refusing VPS. Only the relay may acknowledge.
+                    direct=false;
+                    stage="tcp-fallback";
+                    channel=await openRelay(pinned,1,"tcp-fallback",node.node);
+                }
             }
             if(!("read" in channel))throw Error("Relay unavailable");
             upstream=channel;

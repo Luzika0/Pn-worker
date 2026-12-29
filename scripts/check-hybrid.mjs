@@ -40,8 +40,8 @@ ingress.on("connection",(ws,r)=>{
     ctl.on("message",data=>{controlBytes+=data.length});
     return ctl
   },(ip,port)=>{
-    assert.equal(ip,"8.8.8.8");assert.equal(port,443);
-    if(mode==="refused"){
+    assert.equal(ip,mode==="restricted"?"8.8.4.4":"8.8.8.8");assert.equal(port,443);
+    if(mode==="refused"||mode==="restricted"){
       const s=new Socket();setImmediate(()=>s.destroy());return s
     }
     return connect(upstream.address().port,loop)
@@ -73,7 +73,22 @@ export default {async fetch(req,{DB},ctx){
     if(!r&&!${auto})throw Error("no route");backup=r;
   }
   const [a,b]=Object.values(new WebSocketPair());
-  ctx.waitUntil(serve(b,DB,node?.ip??"${peer}",()=>{throw Error("unexpected relay")},null,env,"PNH",undefined,node,backup));
+  const fallbackRelay=()=>({fetch:async()=>{
+    const [x,y]=Object.values(new WebSocketPair());
+    y.binaryType="arraybuffer";y.accept();let header=true;
+    y.addEventListener("message",event=>{
+      const bytes=new Uint8Array(event.data);
+      if(header){
+        if(bytes.length!==26||bytes[18]!==1||bytes.slice(19).join(".")!=="1.187.1.8.8.4.4")throw Error("wrong relay header");
+        y.send(Uint8Array.of(0,0));header=false;
+      }else{
+        if(bytes.length!==1||bytes[0]!==99)throw Error("duplicate payload");
+        y.send(Uint8Array.of(77));y.close(1000);
+      }
+    });
+    return new Response(null,{status:101,webSocket:x,headers:{"X-Relay-Key":"a".repeat(32)}})
+  }});
+  ctx.waitUntil(serve(b,DB,node?.ip??"${peer}",fallbackRelay,null,env,"PNH",undefined,node,backup));
   return new Response(null,{status:101,webSocket:a})
 }}`;
 try{
@@ -81,7 +96,7 @@ try{
   external:["cloudflare:sockets","cloudflare:workers"],plugins:[{name:"test-address",setup(b){
     b.onLoad({filter:/network\/gateway\.ts$/},args=>{
       const text=readFileSync(args.path,"utf8").replace('import { connect } from "cloudflare:sockets";',
-        'import {connect as local} from "cloudflare:sockets"; function connect(addr){if(addr.hostname!=="8.8.8.8"||addr.port!==443)throw Error("unexpected address");return local({hostname:"127.0.0.1",port:'+upstream.address().port+'})}');
+        'import {connect as local} from "cloudflare:sockets"; function connect(addr){if(addr.hostname==="8.8.4.4")throw Error("Worker egress restricted");if(addr.hostname!=="8.8.8.8"||addr.port!==443)throw Error("unexpected address");return local({hostname:"127.0.0.1",port:'+upstream.address().port+'})}');
       assert.ok(text.includes("connect as local"));return {contents:text,loader:"ts"}
     })
   }}]});
@@ -97,23 +112,24 @@ try{
    policy.hybridRules={[createHash("sha256").update(original).digest("hex")]:"include"};
  }
  await db.prepare("INSERT INTO vpn_manual(uuid,name,created_at,connection_limit,ip_limit,validity_days,quota_bytes) VALUES(?,'fixture',1,1,1,0,100000000)").bind(original).run();
- await db.prepare("INSERT INTO pn_policy(id,settings,revision,updated) VALUES(1,?,1,unixepoch()-3)").bind(JSON.stringify(policy)).run();
+ await db.prepare("INSERT INTO pn_policy(id,settings,revision,updated,observed,start) VALUES(1,?,1,unixepoch()-3,unixepoch(),unixepoch('now','start of month'))").bind(JSON.stringify(policy)).run();
  await db.prepare(`INSERT INTO pn_nodes(id,name,host,region,state,max_sessions,cost,allowance,billing_day,mbps,weight,created,changed,ready,beat_ms,checked,rtt,cpu,ram,version)
    VALUES(?,'local','node.example.org','SIN','active',512,1,9999999999,1,200,10,1,1,1,unixepoch()*1000,unixepoch(),25,10,20,?)`).bind(id,release).run();
  if(!auto)await db.prepare("INSERT INTO pn_direct_profiles VALUES(?,?,1,?,1)").bind(original,id,alias).run();
  let expected=0;
- for(mode of ["healthy",...(auto?["literal"]:[]),"refused","offline"]){
+ for(mode of ["healthy",...(auto?["literal","restricted"]:[]),"refused","offline"]){
   controlBytes=0;done=Promise.withResolvers();
   const ws=new WebSocket(base+"/"+mode),parts=[];
   const closed=once(ws,"close",{signal:AbortSignal.timeout(12000)});
   ws.on("message",b=>parts.push(b));await once(ws,"open");
   const host=Buffer.from("bulk.example.org");
-  const target=mode==="literal"?Buffer.of(1,8,8,8,8):Buffer.concat([Buffer.of(2,host.length),host]);
+  const target=mode==="restricted"?Buffer.of(1,8,8,4,4):mode==="literal"?Buffer.of(1,8,8,8,8):Buffer.concat([Buffer.of(2,host.length),host]);
   ws.send(Buffer.concat([Buffer.of(0),Buffer.from((auto?original:alias).replaceAll("-",""),"hex"),Buffer.of(0,1,1,187),target,Buffer.of(99)]));
   await Promise.all(mode==="offline"?[closed]:[closed,done.promise]);
-  assert.equal(Buffer.concat(parts).equals(Buffer.concat([Buffer.of(0,0),bulk])),true,"missing or duplicate bytes in "+mode);
+  const payload=mode==="restricted"?Buffer.of(77):bulk;
+  assert.equal(Buffer.concat(parts).equals(Buffer.concat([Buffer.of(0,0),payload])),true,"missing or duplicate bytes in "+mode);
   if(mode==="healthy"||mode==="literal")assert.ok(controlBytes>0&&controlBytes<1500);
-  expected+=bulk.length+1;
+  expected+=payload.length+1+(mode==="restricted"?2:0);
   for(let i=0;i<50;i++){
     if((await db.prepare("SELECT used FROM vpn_meter").first("used"))===expected)break;
     await new Promise(r=>setTimeout(r,20))
@@ -121,7 +137,7 @@ try{
   assert.deepEqual(await db.prepare("SELECT used,ip FROM vpn_meter").first(),{used:expected,ip:""});
   assert.equal(await db.prepare("SELECT count(*) FROM vpn_leases WHERE spent IS NULL").first("count(*)"),0);
   if(auto)assert.equal(await db.prepare("SELECT count(*) AS n FROM pn_tcp_handoffs").first("n"),0);
-  console.log({mode,download:bulk.length,controlBytes,accounted:expected})
+  console.log({mode,download:payload.length,controlBytes,accounted:expected})
  }
  assert.equal((await db.prepare("SELECT sum(downloaded) AS total FROM vpn_traffic_hourly WHERE route LIKE 'vps:%:tcp'").first("total")),(auto?2:1)*bulk.length);
  assert.equal((await db.prepare("SELECT sum(downloaded) AS total FROM vpn_traffic_hourly WHERE route='tcp'").first("total")),2*bulk.length);
