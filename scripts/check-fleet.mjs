@@ -7,7 +7,7 @@ const {fleetPage}=await import("data:text/javascript;base64,"+Buffer.from(out.ou
 const res=fleetPage(),html=await res.text();
 const node={generation:1,id:"a".repeat(24),name:"Singapore",host:"vps.example.org",region:"SIN",state:"active",ready:true,reason:"",
   sessions:10,cpu:10,ram:20,rtt:62,reset:1800000000,speed:25,mbps:1000,cost:500,used:125e9,allowance:500e9,
-  settled:110e9,version:"f".repeat(40),weight:10,billing_day:1,max_sessions:500,beat_ms:Date.now(),joined:1,revision:1};
+  settled:110e9,tcpOffloaded:23500,version:"f".repeat(40),weight:10,billing_day:1,max_sessions:500,beat_ms:Date.now(),joined:1,revision:1};
 const fixture={tcpHour:{offloaded:4000000,total:5000000},now:1800000000,observed:1800000000,configured:true,dns:false,provider:false,bytes:250e9,revision:2,
   capacity:{load:150,usable:6000,projected:1600e9,sessions:100,spend:3500,headroom:4050},hours:[{hour:1800000000,mbps:120}],forecast:{peak:120,projected:140},
   nodes:Array.from({length:7},(_,i)=>({...node,id:String(i).repeat(24),name:node.name+" "+i})),alerts:[],orders:[],release:node.version,
@@ -38,6 +38,7 @@ try{
     const fit=async()=>assert.ok(await page.evaluate(()=>[document.documentElement,...document.querySelectorAll("dialog[open]")].every(e=>e.scrollWidth<=e.clientWidth+1)),"Overflow at "+width);
     await fit();
     assert.match(await page.innerText("#profileSummary"),/VPS TCP offload this hour · 80% · 4 MB of 5 MB/);
+    assert.match(await page.locator("article").first().innerText(),/TCP offload this hour · 23.5 KB/);
     await click("Next");assert.equal(await page.locator("article").count(),1);
     await page.fill("#search","Singapore 2");assert.equal(await page.locator("article").count(),1);
     await click("Edit");await fit();await click("Save server");await page.locator("dialog").waitFor({state:"hidden"});

@@ -157,7 +157,10 @@ export async function overview(db:D1Database,env:FleetEnv){
   const [events,hours,totals,orders,tcp]=await db.batch([
     db.prepare("SELECT at,kind,message FROM pn_events WHERE kind!='sample' ORDER BY at DESC LIMIT 25"),
     db.prepare("SELECT * FROM pn_capacity WHERE hour>=? ORDER BY hour").bind(now-7*86400),
-    db.prepare("SELECT substr(route,5,24) id,sum(uploaded+downloaded) AS bytes FROM vpn_traffic_hourly WHERE route LIKE 'vps:%' AND hour>=? GROUP BY 1").bind(billingPeriod(now,s.policy.day).start),
+    db.prepare(`SELECT substr(route,5,24) id,sum(uploaded+downloaded) AS bytes,
+      sum(CASE WHEN hour=? AND route LIKE 'vps:%:tcp' THEN uploaded+downloaded ELSE 0 END) AS tcp
+      FROM vpn_traffic_hourly WHERE route LIKE 'vps:%' AND hour>=? GROUP BY 1`)
+      .bind(Math.floor(now/3600)*3600,billingPeriod(now,s.policy.day).start),
     db.prepare("SELECT id,created,cost,status,node FROM pn_requests WHERE status!='retired' ORDER BY created DESC"),
     // Only a pinned TCP grant moves payload handling off the Worker. Include
     // TCP relays in the denominator but keep UDP, XUDP and DNS out of both.
@@ -166,9 +169,9 @@ export async function overview(db:D1Database,env:FleetEnv){
       WHERE hour=? AND (route IN ('tcp','tcp-fallback') OR route LIKE 'vps:%:tcp' OR route LIKE 'vps:%:tcp-fallback')`)
       .bind(Math.floor(now/3600)*3600)
   ]);
-  const usage=new Map((totals.results as {id:string;bytes:number}[]).map(r=>[r.id,r.bytes]));
+  const usage=new Map((totals.results as {id:string;bytes:number;tcp:number}[]).map(r=>[r.id,r]));
   const nodes=s.nodes.map(n=>({...n,used:cycleUsage(n,now),reason:unavailable(n,s.policy,now),
-    settled:usage.get(n.id)??0,reset:billingPeriod(now,n.billing_day).end}));
+    settled:usage.get(n.id)?.bytes??0,tcpOffloaded:usage.get(n.id)?.tcp??0,reset:billingPeriod(now,n.billing_day).end}));
   // Keep exceptions out of the policy echoed on every dashboard save.
   const {hybridRules,...policy}=s.policy;
   return {...s,tcpHour:tcp.results[0],policy,hybridRules,maxHybridRules,nodes,now,release,alerts:events.results,hours:hours.results,orders:orders.results,

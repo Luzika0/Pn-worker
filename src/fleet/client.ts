@@ -8,6 +8,7 @@ const btn=(text,fn,cls)=>{const b=el("button",text,cls);b.type="button";b.onclic
 const usd=n=>"$"+(n/100).toFixed(2);
 const display=n=>new Intl.NumberFormat("en",{maximumFractionDigits:1}).format(n);
 const gb=n=>display(n/1e9)+" GB";
+const size=n=>n===0?"0 B":n<1000?n+" B":n<1e6?display(n/1e3)+" KB":n<1e9?display(n/1e6)+" MB":gb(n);
 const date=t=>new Date(t*1000).toLocaleString("en-GB",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Phnom_Penh"});
 const modes={"off":"Original routing","container":"Container first","balanced":"Balance across both","vps":"VPS first","vps-only":"VPS only"};
 const modal=$("modal"),body=$("body");
@@ -207,8 +208,8 @@ function hybridSettings(section,percent,manual,inputs){
       match.textContent="#"+key.slice(0,10)+" · "+({include:"Included",exclude:"Regular only"}[rules[key]]||"Follows rollout")
   };
   inputs.hybridAssignment=()=>choice.value?{uuid:uuid.value.trim(),choice:choice.value}:reset.value?{key:reset.value,choice:"auto"}:undefined;
-  panel.append(el("small","Hybrid presets"),presets,el("p","Set any whole percentage from 0 to 100. In percentage mode, 0 turns hybrid off. Selected accounts only clears the percentage and offers hybrid only to included accounts.","hint"),
-    el("p","Above 0%, Include overrides the percentage. Regular only always excludes the account. Customers must import the optional profile. Changes apply on reconnect.","hint"),
+  panel.append(el("small","Legacy profile presets"),presets,el("p","These presets apply to optional profiles. Set VPS TCP above to route existing links automatically.","hint"),
+    el("p","Include overrides the legacy percentage when active. Regular only keeps that account on gateway forwarding after sign-in. Changes apply on reconnect.","hint"),
     status,grid,match,list)
 }
 function editor(node,policy=false){
@@ -336,6 +337,7 @@ function server(n){
   const usage=el("div",null,"usage");
   usage.append(el("b",gb(n.used)+" of "+gb(n.allowance)),bar(n.used,n.allowance),
     el("small","Resets "+date(n.reset)+" · "+gb(n.settled)+" VPN payload this billing period"));
+  usage.append(el("strong","TCP offload this hour · "+size(n.tcpOffloaded||0)));
   box.append(head,list,usage);
   if(n.installed_limit&&n.installed_limit<n.max_sessions)
     box.append(el("p","Installed limit "+n.installed_limit+". The dashboard allows "+n.max_sessions+". Drain and sync capacity on the host to raise the limit.","warn"));
@@ -398,7 +400,6 @@ function render(){
     (tcp?" · "+capable+" trusted ready":"  /  Legacy profiles · "+(original?"paused":hybrid))+"  /  Adaptive reads · "+(p.tcpRollout??5)+"%";
   if(data.tcpHour){
     const {offloaded,total}=data.tcpHour;
-    const size=n=>n===0?"0 B":n<1000?n+" B":n<1e6?display(n/1e3)+" KB":n<1e9?display(n/1e6)+" MB":gb(n);
     const details=total?display(offloaded*100/total)+"% · "+size(offloaded)+" of "+size(total)+" settled TCP":"Waiting for settled traffic";
     $("profileSummary").append(el("br"),el("strong","VPS TCP offload this hour · "+details))
   }

@@ -730,13 +730,16 @@ it("expands hybrid coverage monotonically above 25 percent and preserves routing
 
 it("shows measured TCP offload separately from profile eligibility, UDP and older traffic",async()=>{
   expect((await overview(db,config)).tcpHour).toEqual({offloaded:0,total:0});
-  const vps="vps:"+"a".repeat(24)+":";
+  const {id}=await activate();
+  const vps="vps:"+id+":";
   for(const [route,n] of [["tcp",60],[vps+"tcp",18],[vps+"tcp-fallback",10],["tcp-fallback",4],
     [vps+"udp",500],["doh",300],["xudp",400]] as const){
     await db.prepare("INSERT INTO vpn_traffic_hourly VALUES(unixepoch()/3600*3600,?,?,2)").bind(route,n).run()
   }
   await db.prepare("INSERT INTO vpn_traffic_hourly VALUES(unixepoch()/3600*3600-3600,?,10000,10)").bind(vps+"tcp").run();
-  expect((await overview(db,config)).tcpHour).toEqual({offloaded:20,total:100})
+  const view=await overview(db,config);
+  expect(view.tcpHour).toEqual({offloaded:20,total:100});
+  expect(view.nodes[0].tcpOffloaded).toBe(20)
 });
 it("allows an emergency hybrid pause without relaxing the relay activation check during an outage",async()=>{
   await activate();
