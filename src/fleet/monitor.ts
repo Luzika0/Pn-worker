@@ -64,6 +64,8 @@ export async function monitor(db:D1Database,env:FleetEnv,now=time()){
   if(!configured(env))return;
   let s=await snapshot(db);
   if(!s.revision&&!s.nodes.length)return;
+  // Abandoned handoffs are invalid at expiry even between cleanup runs.
+  await db.prepare("DELETE FROM pn_tcp_handoffs WHERE expires<=unixepoch()").run().catch(()=>{});
   if(s.revision)s=await measureContainer(db,s,now);
   const p=s.policy,hour=Math.floor(now/3600)*3600;
   // Bound scheduled requests. Prioritize the oldest checks. Nodes without

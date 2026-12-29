@@ -3,7 +3,8 @@ import {settings as serverSettings,vpnHosts} from "../portal/accounts";
 import {canonicalIp} from "../security/destination";
 import {vlessLink,UUID} from "../portal/plans";
 import {sameSecret,randomHex} from "../portal/crypto";
-import {check,hybridEnabled,type Policy,configured,hostname,mac,nodeKey,release,directCapable,time,unavailable,type FleetEnv,type Snapshot} from "./model";
+import {isTicket} from "./hybrid";
+import {trustedTcp,check,hybridEnabled,type Policy,configured,hostname,mac,nodeKey,release,directCapable,time,unavailable,type FleetEnv,type Snapshot} from "./model";
 import {hybridEligible,rank,routingTable} from "./routing";
 import type {Lease} from "../security/admission";
 import type {Ledger} from "../network/ledger";
@@ -23,7 +24,7 @@ export async function directOffer(db:D1Database,env:FleetEnv,uuid:string){
   if(!configured(env))return false;
   try{
     const s=await routingTable(db);
-    return !!await selectDirect(s,uuid,"")
+    return !s.policy.vpsTcpPercent&&!!await selectDirect(s,uuid,"")
   }catch{return false}
 }
 export async function issueDirect(db:D1Database,env:FleetEnv,uuid:string,colo:string,cardLabel?:string){
@@ -58,7 +59,8 @@ export async function authorizeDirect(req:Request,db:D1Database,env:FleetEnv,id:
   if(!configured(env)||req.method!=="GET"||req.headers.get("Upgrade")?.toLowerCase()!=="websocket"||
     req.headers.has("Origin")||!ip||!/^[0-9]{13}$/.test(stamp)||Math.abs(+stamp-Date.now())>30000||!/^[a-f0-9]{64}$/.test(auth))return null;
   const s=await routingTable(db),n=s.nodes.find(n=>n.id===id);
-  if(!hybridEnabled(s.policy)||!n||!directCapable(n.version)||unavailable(n,s.policy,time()))return null;
+  if(!n||!directCapable(n.version)||unavailable(n,s.policy,time()))return null;
+  if(isTicket(ip)?!trustedTcp(s.policy,n):!hybridEnabled(s.policy))return null;
   const key=await nodeKey(env,n);
   if(!await sameSecret(auth,await mac(key,["direct",id,stamp,ip].join(":"))))return null;
   return {node:id,generation:n.generation,auth,key,ip,policy:s.policy,revision:s.revision}

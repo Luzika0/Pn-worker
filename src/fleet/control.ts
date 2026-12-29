@@ -3,7 +3,7 @@ import {billingPeriod} from "../network/traffic";
 import {canonicalIp,isAllowedDestination} from "../security/destination";
 import {HttpError} from "../portal/accounts";
 import {sha256,sameSecret,randomHex} from "../portal/crypto";
-import {GB,check,hybridEnabled,maxHybridRules,type HybridRules,configured,defaults,directCapable,dnsReady,hostname,integer,mac,nodeKey,release,snapshot,settings,
+import {GB,check,trustedTcp,hybridEnabled,maxHybridRules,type HybridRules,configured,defaults,directCapable,dnsReady,hostname,integer,mac,nodeKey,release,snapshot,settings,
   time,unavailable,cycleUsage,exhausted,type Body,type FleetEnv,type RelayNode,type Snapshot} from "./model";
 import {invalidate,signedOpen} from "./routing";
 
@@ -121,7 +121,7 @@ export async function nodeEndpoint(db:D1Database,env:FleetEnv,id:string,action:s
   // Explicitly activated servers must be prepared before the first canary.
   // The Worker only signs customer upgrades when routing is enabled.
   return {accept:!unavailable(updated,policy,now),max:updated.max_sessions,
-    ...(hybridEnabled(policy)&&directCapable(updated.version)?{direct:true}:{})}
+    ...(trustedTcp(policy,updated)||hybridEnabled(policy)&&directCapable(updated.version)?{direct:true}:{})}
 }
 export async function probe(db:D1Database,n:RelayNode,env:FleetEnv){
   const start=Date.now();
@@ -207,8 +207,20 @@ export async function manage(db:D1Database,env:FleetEnv,b:Body){
     const old=await snapshot(db);
     check(old.revision===revision(),"Refresh before saving settings.",409);
     // Never accept a bulk replacement from a stale dashboard or another editor.
-    const p=settings({...b,hybridManual:b.hybridManual??old.policy.hybridManual,hybridRules:old.policy.hybridRules});
+    const p=settings({...b,vpsTcpPercent:b.vpsTcpPercent??old.policy.vpsTcpPercent,
+      autoNodes:b.autoNodes??old.policy.autoNodes,hybridManual:b.hybridManual??old.policy.hybridManual,hybridRules:old.policy.hybridRules});
     await updateHybridRule(db,p.hybridRules,b.hybridAssignment);
+    for(const key of p.autoNodes){
+      check(old.policy.autoNodes.includes(key)||old.nodes.some(n=>n.id+":"+n.generation===key&&
+        n.state==="active"&&n.version===release&&!unavailable(n,p,time())),"Select a healthy, current TCP server.",409)
+    }
+    if(p.vpsTcpPercent&&p.mode!=="off"){
+      check(p.autoNodes.length,"Choose the trusted VPSs for existing profiles.");
+      if(!old.policy.vpsTcpPercent||p.vpsTcpPercent>old.policy.vpsTcpPercent||p.autoNodes.join()!==old.policy.autoNodes.join())
+        check(old.nodes.some(n=>trustedTcp(p,n)&&!unavailable(n,p,time())),"Select a healthy, current TCP server.",409);
+      check(await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pn_tcp_handoffs'").first(),
+        "Apply upgrade-tcp-handoffs.sql before enabling VPS TCP.",409)
+    }
     if(hybridEnabled(p)){
       const migrated=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pn_direct_profiles'").first();
       check(migrated,"Apply upgrade-direct.sql before offering direct profiles.",409);
@@ -225,7 +237,9 @@ export async function manage(db:D1Database,env:FleetEnv,b:Body){
       const pause=hybridEnabled(old.policy)&&!hybridEnabled(p)&&
         JSON.stringify({...p,hybridRules:{},hybridManual:false,directRollout:0})===
         JSON.stringify({...old.policy,hybridRules:{},hybridManual:false,directRollout:0});
-      check(pause||old.nodes.some(n=>!unavailable(n,p,time())),"Activate and verify a healthy relay first. Wait for its next heartbeat and refresh.",409);
+      const reduceTcp=p.vpsTcpPercent<old.policy.vpsTcpPercent&&
+        JSON.stringify({...p,vpsTcpPercent:0,autoNodes:[]})===JSON.stringify({...old.policy,vpsTcpPercent:0,autoNodes:[]});
+      check(pause||reduceTcp||old.nodes.some(n=>!unavailable(n,p,time())),"Activate and verify a healthy relay first. Wait for its next heartbeat and refresh.",409);
     }
     const start=billingPeriod(time(),p.day).start;
     // A change to the billing day must take effect together with the new

@@ -29,12 +29,16 @@ export interface RelayNode {
 export type HybridRules=Record<string,"include"|"exclude">;
 export const maxHybridRules=100;
 export const defaults={
+  vpsTcpPercent:0,autoNodes:[] as string[],
   hybridManual:false,hybridRules:{} as HybridRules,
   ...baseProfiles,
   mode:"off",canary:100,tcpRollout:5,directRollout:0,cpu:75,ram:80,sessions:85,bandwidth:85,drain:90,
   containerGB:500,day:1,marginGB:0,timeout:2200,monthlyCents:0,nodeCents:0,maxNodes:0,automatic:false
 };
 export type Policy=typeof defaults;
+export function trustedTcp(p:Policy,n:Pick<RelayNode,"id"|"generation"|"version">){
+  return p.mode!=="off"&&p.vpsTcpPercent>0&&n.version===release&&p.autoNodes.includes(n.id+":"+n.generation)
+}
 export function hybridEnabled(p:Policy){
   return p.mode!=="off"&&(p.hybridManual?Object.values(p.hybridRules).includes("include"):p.directRollout>0)
 }
@@ -51,6 +55,10 @@ export function settings(b:Body):Policy{
   const s={...defaults,...readProfiles(b)};
   check(typeof b.mode==="string"&&["off","container","vps","balanced","vps-only"].includes(b.mode));
   s.mode=b.mode;
+  s.vpsTcpPercent=integer(b.vpsTcpPercent??0,0,100);
+  const allowed=b.autoNodes??[];
+  check(Array.isArray(allowed)&&allowed.length<=100&&allowed.every(v=>typeof v==="string"&&/^[a-f0-9]{24}:[1-9][0-9]{0,9}$/.test(v)),"Invalid TCP server selection.");
+  s.autoNodes=[...new Set(allowed)];
   s.tcpRollout=integer(b.tcpRollout??defaults.tcpRollout,0,100);
   s.directRollout=integer(b.directRollout??defaults.directRollout,0,100);
   check(b.hybridManual===undefined||typeof b.hybridManual==="boolean","Choose a valid hybrid mode.");

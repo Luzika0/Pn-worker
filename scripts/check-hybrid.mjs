@@ -11,6 +11,7 @@ import WebSocket,{WebSocketServer} from "ws";
 import {verifier} from "../node/agent.mjs";
 import {directSession} from "../node/direct.mjs";
 
+const auto=process.argv.includes("--auto");
 const loop="127.0.0.1",peer="8.8.4.4",id="9".repeat(24),fleet=randomBytes(32).toString("hex");
 const key=createHmac("sha256",fleet).update("node:"+id+":1").digest("hex");
 const config={id,key,origin:"https://fixture.invalid"},proof=verifier(config);
@@ -25,12 +26,14 @@ const ingress=new WebSocketServer({host:loop,port:0,perMessageDeflate:false});
 await Promise.all([once(upstream,"listening"),once(ingress,"listening")]);
 let mf,base,mode,done,controlBytes;
 ingress.on("headers",(headers,r)=>{
-  const signed=proof("hybrid:"+peer,r.headers["x-pn-auth"]);
+  const ref=r.headers["x-pn-peer"];
+  if(auto)assert.match(ref,/^fd71:/);else assert.equal(ref,peer);
+  const signed=proof("hybrid:"+ref,r.headers["x-pn-auth"]);
   assert.ok(signed);
   headers.push("X-PN-Proof: "+signed)
 });
-ingress.on("connection",ws=>{
-  directSession(ws,config,peer,(_,opts)=>{
+ingress.on("connection",(ws,r)=>{
+  directSession(ws,config,r.headers["x-pn-peer"],(_,opts)=>{
     const ctl=new WebSocket(base+"/control",opts);
     const send=ctl.send.bind(ctl);
     ctl.send=(data,...rest)=>{controlBytes+=data.length;return send(data,...rest)};
@@ -46,7 +49,7 @@ ingress.on("connection",ws=>{
 });
 const source=`
 import {serve} from "./src/network/gateway";
-import {hybridUpgrade} from "./src/fleet/hybrid";
+import {automaticUpgrade,hybridUpgrade} from "./src/fleet/hybrid";
 import {authorizeDirect} from "./src/fleet/direct";
 import {release,defaults} from "./src/fleet/model";
 const id="${id}", env={FLEET_KEY:"${fleet}",PORTAL_ORIGIN:"https://fixture.invalid"};
@@ -63,13 +66,14 @@ export default {async fetch(req,{DB},ctx){
     node=await authorizeDirect(req,DB,env,id);
     if(!node)return new Response(null,{status:403});
   }else{
-    const r=await hybridUpgrade(DB,env,id,"${peer}",true,(_,init)=>mode==="offline"?
-      Promise.resolve(new Response(null,{status:503})):dial("http://127.0.0.1:${ingress.address().port}/hybrid",init));
+    const send=(_,init)=>mode==="offline"?
+      Promise.resolve(new Response(null,{status:503})):dial("http://127.0.0.1:${ingress.address().port}/hybrid",init);
+    const r=${auto}?await automaticUpgrade(DB,env,"${peer}","PNH",send):await hybridUpgrade(DB,env,id,"${peer}",true,send);
     if(r instanceof Response)return r;
-    if(!r)throw Error("no route");backup=r;
+    if(!r&&!${auto})throw Error("no route");backup=r;
   }
   const [a,b]=Object.values(new WebSocketPair());
-  ctx.waitUntil(serve(b,DB,"${peer}",()=>{throw Error("unexpected relay")},null,env,"PNH",undefined,node,backup));
+  ctx.waitUntil(serve(b,DB,node?.ip??"${peer}",()=>{throw Error("unexpected relay")},null,env,"PNH",undefined,node,backup));
   return new Response(null,{status:101,webSocket:a})
 }}`;
 try{
@@ -87,6 +91,7 @@ try{
  const sql=readFileSync("schema.sql","utf8").replace(/^--.*$/gm,"").trim().split(/;\s*(?=CREATE\s|DROP VIEW|$)/).filter(Boolean);
  await db.batch(sql.map(s=>db.prepare(s)));
  const {release,policy}=await (await mf.dispatchFetch("http://localhost/config")).json();
+ if(auto)Object.assign(policy,{autoNodes:[id+":1"],vpsTcpPercent:100,directRollout:0});
  if(process.argv.includes("--manual")){
    policy.hybridManual=true;policy.directRollout=0;
    policy.hybridRules={[createHash("sha256").update(original).digest("hex")]:"include"};
@@ -95,18 +100,19 @@ try{
  await db.prepare("INSERT INTO pn_policy(id,settings,revision,updated) VALUES(1,?,1,unixepoch()-3)").bind(JSON.stringify(policy)).run();
  await db.prepare(`INSERT INTO pn_nodes(id,name,host,region,state,max_sessions,cost,allowance,billing_day,mbps,weight,created,changed,ready,beat_ms,checked,rtt,cpu,ram,version)
    VALUES(?,'local','node.example.org','SIN','active',512,1,9999999999,1,200,10,1,1,1,unixepoch()*1000,unixepoch(),25,10,20,?)`).bind(id,release).run();
- await db.prepare("INSERT INTO pn_direct_profiles VALUES(?,?,1,?,1)").bind(original,id,alias).run();
+ if(!auto)await db.prepare("INSERT INTO pn_direct_profiles VALUES(?,?,1,?,1)").bind(original,id,alias).run();
  let expected=0;
- for(mode of ["healthy","offline","refused"]){
+ for(mode of ["healthy",...(auto?["literal"]:[]),"refused","offline"]){
   controlBytes=0;done=Promise.withResolvers();
   const ws=new WebSocket(base+"/"+mode),parts=[];
   const closed=once(ws,"close",{signal:AbortSignal.timeout(12000)});
   ws.on("message",b=>parts.push(b));await once(ws,"open");
   const host=Buffer.from("bulk.example.org");
-  ws.send(Buffer.concat([Buffer.of(0),Buffer.from(alias.replaceAll("-",""),"hex"),Buffer.of(0,1,1,187,2,host.length),host,Buffer.of(99)]));
+  const target=mode==="literal"?Buffer.of(1,8,8,8,8):Buffer.concat([Buffer.of(2,host.length),host]);
+  ws.send(Buffer.concat([Buffer.of(0),Buffer.from((auto?original:alias).replaceAll("-",""),"hex"),Buffer.of(0,1,1,187),target,Buffer.of(99)]));
   await Promise.all(mode==="offline"?[closed]:[closed,done.promise]);
   assert.equal(Buffer.concat(parts).equals(Buffer.concat([Buffer.of(0,0),bulk])),true,"missing or duplicate bytes in "+mode);
-  if(mode==="healthy")assert.ok(controlBytes>0&&controlBytes<1500);
+  if(mode==="healthy"||mode==="literal")assert.ok(controlBytes>0&&controlBytes<1500);
   expected+=bulk.length+1;
   for(let i=0;i<50;i++){
     if((await db.prepare("SELECT used FROM vpn_meter").first("used"))===expected)break;
@@ -114,9 +120,10 @@ try{
   }
   assert.deepEqual(await db.prepare("SELECT used,ip FROM vpn_meter").first(),{used:expected,ip:""});
   assert.equal(await db.prepare("SELECT count(*) FROM vpn_leases WHERE spent IS NULL").first("count(*)"),0);
+  if(auto)assert.equal(await db.prepare("SELECT count(*) AS n FROM pn_tcp_handoffs").first("n"),0);
   console.log({mode,download:bulk.length,controlBytes,accounted:expected})
  }
- assert.equal((await db.prepare("SELECT sum(downloaded) AS total FROM vpn_traffic_hourly WHERE route LIKE 'vps:%:tcp'").first("total")),bulk.length);
+ assert.equal((await db.prepare("SELECT sum(downloaded) AS total FROM vpn_traffic_hourly WHERE route LIKE 'vps:%:tcp'").first("total")),(auto?2:1)*bulk.length);
  assert.equal((await db.prepare("SELECT sum(downloaded) AS total FROM vpn_traffic_hourly WHERE route='tcp'").first("total")),2*bulk.length);
 }finally{
  for(const ws of ingress.clients)ws.terminate();

@@ -5,7 +5,7 @@ import {chromium} from "playwright";
 const out=await build({entryPoints:["src/fleet/page.ts"],bundle:true,write:false,format:"esm",platform:"node",loader:{".woff2":"dataurl"}});
 const {fleetPage}=await import("data:text/javascript;base64,"+Buffer.from(out.outputFiles[0].contents).toString("base64"));
 const res=fleetPage(),html=await res.text();
-const node={id:"a".repeat(24),name:"Singapore",host:"vps.example.org",region:"SIN",state:"active",ready:true,reason:"",
+const node={generation:1,id:"a".repeat(24),name:"Singapore",host:"vps.example.org",region:"SIN",state:"active",ready:true,reason:"",
   sessions:10,cpu:10,ram:20,rtt:62,reset:1800000000,speed:25,mbps:1000,cost:500,used:125e9,allowance:500e9,
   settled:110e9,version:"f".repeat(40),weight:10,billing_day:1,max_sessions:500,beat_ms:Date.now(),joined:1,revision:1};
 const fixture={tcpHour:{offloaded:4000000,total:5000000},now:1800000000,observed:1800000000,configured:true,dns:false,provider:false,bytes:250e9,revision:2,
@@ -61,11 +61,16 @@ try{
     await click("Routing settings");await fit();
     await page.getByText("TCP performance & hybrid profiles",{exact:true}).click();
     assert.equal(await page.inputValue("[name=tcpRollout]"),"5");
+    await page.fill("[name=vpsTcpPercent]","70");
+    await page.locator("[name=trustedTcp]").first().check();
+    assert.match(await page.innerText("dialog[open]"),/VPS 70% \/ Worker 30%/);
     assert.equal(await page.inputValue("[name=directRollout]"),"0");
     await page.fill("[name=tcpRollout]","35");await click("100%");
     assert.equal(await page.inputValue("[name=directRollout]"),"100");
     await page.fill("[name=directRollout]","65");await fit();
     await page.selectOption("[name=mode]","balanced");await click("Save routing");await page.locator("dialog").waitFor({state:"hidden"});
+    assert.equal(submitted.at(-1).vpsTcpPercent,70);
+    assert.deepEqual(submitted.at(-1).autoNodes,[fixture.nodes[0].id+":1"]);
     assert.equal(submitted.at(-1).tcpRollout,35);assert.equal(submitted.at(-1).directRollout,65);
     assert.equal(submitted.at(-1).hybridAssignment,undefined);
     assert.equal(submitted.at(-1).mode,"balanced");assert.equal(submitted.at(-1).automatic,false);

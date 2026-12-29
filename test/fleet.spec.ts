@@ -29,7 +29,7 @@ const run=async(text:string)=>{await db.batch(text.replace(/^--.*$/gm,"").trim()
 beforeAll(async()=>{await run(schema);await run(upgrade);await run(upgrade);await run(directUpgrade);await run(directUpgrade)});
 beforeEach(async()=>{
   invalidate(db);
-  for(const name of ["pn_requests","pn_events","pn_nodes","pn_capacity","pn_policy","vpn_traffic_hourly","vpn_leases","vpn_meter","vpn_manual"])
+  for(const name of ["pn_tcp_handoffs","pn_requests","pn_events","pn_nodes","pn_capacity","pn_policy","vpn_traffic_hourly","vpn_leases","vpn_meter","vpn_manual"])
     await db.prepare("DELETE FROM "+name).run();
   await db.prepare("INSERT INTO vpn_manual(uuid,name,created_at,connection_limit,ip_limit,validity_days,quota_bytes) VALUES(?,'Demo',1,1,1,0,0)").bind(uuid).run()
 });
@@ -746,4 +746,68 @@ it("allows an emergency hybrid pause without relaxing the relay activation check
   await expect(manage(db,config,{...policy,revision:1,mode:"vps-only"})).rejects.toThrow(/healthy relay/);
   await manage(db,config,{...policy,revision:1});
   expect((await snapshot(db)).policy.directRollout).toBe(0)
+});
+
+import {automaticUpgrade,autoAllowed,consumeTicket} from "../src/fleet/hybrid";
+
+it("splits existing links independently of aliases and only redeems a handoff once for its original IP",async()=>{
+  const {id,key,beat}=await activate();
+  const p={...defaults,mode:"vps",action:"policy",revision:0,vpsTcpPercent:70,autoNodes:[id+":1"]};
+  for(const change of [{vpsTcpPercent:101},{vpsTcpPercent:-1},{vpsTcpPercent:0.5},{autoNodes:[]},{autoNodes:[id+":2"]}])
+    await expect(manage(db,config,{...p,...change})).rejects.toThrow();
+  await manage(db,config,p);
+  expect(await (await beat(10,Date.now()+3500)).json()).toMatchObject({direct:true});
+  invalidate(db);
+  const ip="2606:4700:4700::1111";
+  let ticket="";
+  const [client,remote]=Object.values(new WebSocketPair());
+  const send=vi.fn(async (_url:RequestInfo|URL,init?:RequestInit)=>{
+    const headers=new Headers(init!.headers);
+    ticket=headers.get("X-PN-Peer")!;
+    const token=headers.get("X-PN-Auth")!;
+    return new Response(null,{status:101,headers:{"X-PN-Proof":await mac(key,"proof:"+token)},webSocket:client})
+  });
+  expect(await automaticUpgrade(db,config,ip,"SIN",send,.7)).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  const result=await automaticUpgrade(db,config,ip,"SIN",send,.69999);
+  expect(result?.status).toBe(101);
+  expect(ticket).toMatch(/^fd71:/);
+  expect(ticket).not.toBe(ip);
+  result!.webSocket!.accept();remote.accept();remote.close(1000);result!.webSocket!.close(1000);
+  const stamp=Date.now().toString();
+  const requestFor=async(peer:string)=>new Request(origin+"/api/portal/nodes/"+id+"/direct",{headers:{
+    Upgrade:"websocket","X-PN-Time":stamp,"X-PN-Peer":peer,
+    "X-PN-Auth":await mac(key,["direct",id,stamp,peer].join(":"))}});
+  expect(await authorizeDirect(await requestFor(ip),db,config,id)).toBeNull();
+  expect(await authorizeDirect(await requestFor(ticket),db,config,id)).toMatchObject({node:id,ip:ticket});
+  await expect(consumeTicket(db,ticket,id,2)).rejects.toThrow("blocked");
+  await expect(consumeTicket(db,ticket,"e".repeat(24),1)).rejects.toThrow("blocked");
+  expect(await consumeTicket(db,ticket,id,1)).toBe(ip);
+  await expect(consumeTicket(db,ticket,id,1)).rejects.toThrow("blocked");
+  await db.prepare("INSERT INTO pn_tcp_handoffs VALUES(?,?,1,?,unixepoch()-1)").bind(ticket,id,ip).run();
+  await expect(consumeTicket(db,ticket,id,1)).rejects.toThrow("blocked");
+  await db.prepare("UPDATE pn_tcp_handoffs SET expires=unixepoch()+20").run();
+  await db.prepare("UPDATE pn_nodes SET state='drain'").run();
+  await expect(consumeTicket(db,ticket,id,1)).rejects.toThrow("blocked");
+  await manage(db,config,{...p,revision:1,vpsTcpPercent:0});
+  expect(await automaticUpgrade(db,config,ip,"SIN",send,0)).toBeNull();
+  expect(send).toHaveBeenCalledTimes(1)
+});
+
+it("hides extra profiles during automatic routing, keeps old aliases and honors per-account exclusions",async()=>{
+  const {id,beat}=await activate();
+  const p={...defaults,mode:"vps",action:"policy",revision:0,vpsTcpPercent:100,autoNodes:[id+":1"],directRollout:100};
+  await manage(db,config,p);
+  await beat(10,Date.now()+3000);invalidate(db);
+  const s=await snapshot(db);
+  expect(await directOffer(db,config,uuid)).toBe(false);
+  expect((await selectDirect(s,uuid,"SIN"))?.id).toBe(id);
+  expect(await autoAllowed(s.policy,uuid)).toBe(true);
+  await manage(db,config,{...p,revision:1,hybridAssignment:{uuid,choice:"exclude"}});
+  expect(await autoAllowed((await snapshot(db)).policy,uuid)).toBe(false);
+  await db.prepare("UPDATE pn_nodes SET generation=generation+1,beat_ms=(unixepoch()+5)*1000").run();
+  invalidate(db);
+  const send=vi.fn();
+  expect(await automaticUpgrade(db,config,"8.8.8.8","SIN",send,0)).toBeNull();
+  expect(send).not.toHaveBeenCalled()
 });

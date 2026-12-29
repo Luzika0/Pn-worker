@@ -1,5 +1,5 @@
 import {classifyHost,paymentHost,type Profile} from "../fleet/profiles";
-import {hybridAccount,type HybridFallback} from "../fleet/hybrid";
+import {consumeTicket,isTicket,autoAllowed,hybridAccount,type HybridFallback} from "../fleet/hybrid";
 import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../fleet/direct";
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
@@ -220,14 +220,18 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
     let relayChannel:ReturnType<typeof webChannel>|undefined;
     if(!/^[A-Z]{3}$/.test(colo))colo="unknown";
     try {
-        if(node)await proveDirect(ws,client,node);
+        const automatic=!!node&&isTicket(node.ip);
+        if(node){
+            await proveDirect(ws,client,node);
+            if(automatic)ip=await consumeTicket(db,node.ip,node.node,node.generation);
+        }
         if (protocol && protocol !== "binary" && protocol !== "vless") client.prepend(earlyData(protocol));
         const {route, request:v, xudp} = await header(client);
         clearTimeout(timeout);
         transport = xudp ? "xudp" : route === "container" ? "udp" : "tcp";
         stage = "admission";
         const setupStart = Date.now();
-        if(node)v.uuid=await directAccount(db,v.uuid,node);
+        if(node&&!automatic)v.uuid=await directAccount(db,v.uuid,node);
         else if(hybrid)v.uuid=await hybridAccount(db,v.uuid,hybrid);
         const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),await shard?.(v.uuid));
         const lease = await ledger.admit(signal);
@@ -314,10 +318,12 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     return udp();
                 }
                 if(node){
-                    // Keep payment, games, DNS and IP-only requests on the
-                    // regular gateway. A pinned node never resolves the name.
-                    if(table&&(table.revision===node.revision||await hybridEligible(table.policy,v.uuid))&&
-                      !profile&&!paymentHost(v.address)&&!classifyHost(table.policy,v.address)&&!canonicalIp(v.address)&&v.port!==53&&
+                    // Automatic routing also accepts validated public IPs.
+                    // Explicit and learned game/payment routes take precedence.
+                    // Imported aliases retain their original hostname-only rule.
+                    if(table&&(automatic?await autoAllowed(table.policy,v.uuid):
+                      table.revision===node.revision||await hybridEligible(table.policy,v.uuid))&&
+                      !profile&&!paymentHost(v.address)&&!classifyHost(table.policy,v.address)&&(automatic||!canonicalIp(v.address))&&v.port!==53&&
                       !v.payload.byteLength)return {pinned:ips[0],adaptive:inRollout("reader",v.uuid,table.policy.tcpRollout)};
                     ws.send('{"kind":"gateway"}');
                 }

@@ -1,5 +1,5 @@
 import {monitor} from "./fleet/monitor";
-import {hybridUpgrade,type HybridFallback} from "./fleet/hybrid";
+import {automaticUpgrade,isTicket,hybridUpgrade,type HybridFallback} from "./fleet/hybrid";
 import {authorizeDirect} from "./fleet/direct";
 import {configured as fleetEnabled} from "./fleet/model";
 import {paymentRoute} from "./fleet/payment";
@@ -85,12 +85,16 @@ export default {
         if(!ip)return json({error:"missing_ip"},403);
         let fallback:HybridFallback|undefined;
         if(hybrid){
-          if(request.headers.has("Origin"))return json({error:"Unavailable"},403);
+          if(isTicket(ip)||request.headers.has("Origin"))return json({error:"Unavailable"},403);
           const route=await hybridUpgrade(env.PORTAL_DB!,env,hybrid[1],ip,
             !request.headers.has("Sec-WebSocket-Protocol")).catch(()=>null);
           if(!route)return json({error:"Unavailable"},403);
           if(route instanceof Response)return route;
           fallback=route;
+        }else if(fleetEnabled(env)&&!request.headers.has("Sec-WebSocket-Protocol")&&!request.headers.has("Origin")){
+          // Only switch before accepting a socket. Keep early data on the Worker.
+          const route=await automaticUpgrade(env.PORTAL_DB!,env,ip,String(request.cf?.colo??"")).catch(()=>null);
+          if(route)return route;
         }
         const [client,server]=Object.values(new WebSocketPair());
         const shard=env.ACCOUNT_BATCHING==="true"?async(uuid:string)=>{

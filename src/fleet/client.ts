@@ -215,7 +215,7 @@ function editor(node,policy=false){
   dialog(policy?"Routing settings":node?"Edit "+node.name:"Add a VPS");
   const form=el("form",null,"stack"),fields=el("div",null,"fields");
   const revision=data.revision;
-  const obj=policy?{tcpRollout:5,directRollout:0,...data.policy}:node?{...node,allowance:node.allowance/1e9}:{region:"SIN",weight:10,billing_day:1,max_sessions:512};
+  const obj=policy?{autoNodes:[],vpsTcpPercent:0,tcpRollout:5,directRollout:0,...data.policy}:node?{...node,allowance:node.allowance/1e9}:{region:"SIN",weight:10,billing_day:1,max_sessions:512};
   let section=fields;
   const inputs={};
   function field(key,title,min,max,scale=1){
@@ -241,6 +241,22 @@ function editor(node,policy=false){
     for(const [key,title] of Object.entries(modes))select.add(new Option(title,key));
     select.value=obj.mode;inputs.mode=()=>select.value;label.append(select);
     form.append(label,el("p","VPS only requires an available VPS for ordinary relayed sessions. Direct Worker TCP and DNS stay enabled. The payment setting in Games & payments applies in every mode."),fields);
+    const tcp=field("vpsTcpPercent","VPS TCP (%) · existing links",0,100);
+    const split=el("p",null,"hint");
+    const explain=()=>{split.textContent=select.value==="off"?"VPS routing paused":
+      "VPS "+tcp.value+"% / Worker "+(100-tcp.valueAsNumber)+"% of new connections. Actual bytes depend on destinations and server health."};
+    tcp.oninput=explain;
+    section.append(split);
+    form.append(el("p","Trusted VPSs can see the regular VPN UUID during setup, before the Worker checks account rules. Choose only servers you control. New and reinstalled servers need approval.","hint"));
+    const servers=el("div",null,"fields"),trusted=[];
+    for(const n of data.nodes){
+      const key=n.id+":"+n.generation,box=el("input"),label=el("label",null,"row");
+      box.name="trustedTcp";box.type="checkbox";box.checked=obj.autoNodes.includes(key);
+      box.disabled=!box.checked&&(n.state!=="active"||!!n.reason||n.version!==data.release);
+      label.append(box,n.name+" · "+n.host);servers.append(label);trusted.push({key,box})
+    }
+    inputs.autoNodes=()=>trusted.filter(t=>t.box.checked).map(t=>t.key);
+    form.append(servers);
     const canary=field("canary","Relay rollout (% of accounts)",1,100);
     field("timeout","Upgrade timeout (ms)",500,6000);
     field("containerGB","Container budget (GB)",1,1000000);
@@ -250,8 +266,8 @@ function editor(node,policy=false){
     form.append(el("p","The transfer threshold applies to each server and the Container. Usage is sampled. Existing sessions may continue. If the Container is unavailable or over budget, ordinary sessions can use eligible VPSs.","hint"));
     advanced("TCP performance & hybrid profiles");
     field("tcpRollout","Adaptive Worker TCP (%)",0,100);
-    const percent=field("directRollout","Hybrid rollout (%)",0,100);
-    section.append(el("small","Adaptive reads adjust the Worker buffer. This setting does not move users to a VPS."));
+    const percent=field("directRollout","Legacy hybrid profiles (%)",0,100);
+    section.append(el("small","Adaptive reads adjust the Worker buffer. Legacy rollout keeps imported aliases working. Automatic VPS TCP hides extra links."));
     const manual=toggle("hybridManual","Selected accounts only",obj.hybridManual);
     hybridSettings(section,percent,manual,inputs);
     advanced("Server load limits");
@@ -263,6 +279,7 @@ function editor(node,policy=false){
     field("nodeCents","Max per VPS (USD)",0,10000,100);
     field("maxNodes","Maximum servers",0,100);
     select.onchange=()=>{
+      explain();
       canary.disabled=select.value==="vps-only"||select.value==="off";
       if(select.value==="off")auto.checked=false;
       auto.disabled=!data.provider||select.value==="off"
@@ -375,8 +392,10 @@ function render(){
     (p.paymentContainer!==false?"Container only":"Standard routing");
   $("mode").textContent=modes[p.mode]+(!original&&p.mode!=="vps-only"?" · "+p.canary+"% rollout":"");
   const hybrid=p.hybridManual?"selected accounts only":(p.directRollout||0)+"%";
-  const capable=data.nodes.filter(hybridReady).length;
-  $("profileSummary").textContent+="  /  Adaptive TCP · "+(p.tcpRollout??5)+"%  /  Hybrid · "+(original?"paused":hybrid)+" · "+capable+" ready";
+  const tcp=original?0:p.vpsTcpPercent||0;
+  const capable=data.nodes.filter(n=>hybridReady(n)&&(p.autoNodes||[]).includes(n.id+":"+n.generation)).length;
+  $("profileSummary").textContent+="  /  VPS TCP target · "+tcp+"% / Worker · "+(100-tcp)+"%"+
+    (tcp?" · "+capable+" trusted ready":"  /  Legacy profiles · "+(original?"paused":hybrid))+"  /  Adaptive reads · "+(p.tcpRollout??5)+"%";
   if(data.tcpHour){
     const {offloaded,total}=data.tcpHour;
     const size=n=>n===0?"0 B":n<1000?n+" B":n<1e6?display(n/1e3)+" KB":n<1e9?display(n/1e6)+" MB":gb(n);

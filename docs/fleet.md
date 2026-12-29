@@ -204,6 +204,7 @@ For an existing fleet, run the following once from your configured deployment ch
 ```bash
 export PN_FLEET=1
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-direct.sql
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-tcp-handoffs.sql
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-node-capacity.sql
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-reseller-cards.sql
 npm run typecheck
@@ -211,9 +212,29 @@ npm run build
 npx cf deploy --secrets-file ../Pn-worker/.dev.vars.deploy
 ```
 
-Use the same optional build flags and secret file as your existing deployment. Run the migrations first in staging. Check the D1 backup before live rollout. A new install using the latest schema already has the two additions.
+Use the same optional build flags and secret file as your existing deployment. Run the migrations first in staging. Check the D1 backup before live rollout. A new install using the latest schema already includes these tables.
 
-### Keep the current VPN profile
+### Automatic TCP routing with the current VPN profile
+
+Open **Infrastructure → Routing settings**. Choose your trusted VPSs and set **VPS TCP (%) · existing links**. Save and allow a heartbeat for the change to take effect. No client needs a new URL, UUID, QR code or path. While automatic routing is on, the customer portal and reseller cards offer only the regular link. Previously imported aliases keep their separate rollout rules.
+
+| VPS TCP setting | New regular connections |
+| --- | --- |
+| 100 | Try a trusted VPS first whenever available |
+| 70 | Randomly select about 70% for VPS setup and leave about 30% on the Worker |
+| 0 | Use the original Worker path and stop automatic handoffs |
+
+The initial percentage samples new WebSockets before their destination or account is known. It cannot guarantee a share of bytes or unique users. The dashboard shows measured settled TCP separately. Adaptive reads affect Worker buffering. The relay rollout governs games and ordinary relay traffic.
+
+Only approve servers you control. A chosen node sees the regular UUID in the first VLESS frame, even for connections that ultimately use the gateway. A regular-only exception prevents direct TCP grants after account identification. A rotated or replacement node needs fresh approval. Automatic routing starts disabled until an operator selects trusted enrollments.
+
+The Worker verifies the signed upgrade before returning a native WebSocket and issues a single-use, 20-second handoff. Agent 57a96ffd echoes the opaque reference in its signed peer field using a private IPv6 representation. The Worker checks the socket challenge and consumes the reference for the exact node generation, restoring the original Cloudflare client IP before admission. Expired records cannot be used and scheduled cleanup removes abandoned records. The temporary table contains no VPN UUID. Each successful handoff adds a D1 insert and delete.
+
+Public TCP hosts and validated public IPs qualify after normal account, quota, destination and routing checks. Recognized games, payments, UDP, DNS and mux stay under gateway policy. Requests with Origin or WebSocket subprotocol headers stay on the original path. If no trusted node is healthy, the initial upgrade fails or D1 cannot create a handoff, the ordinary Worker handles the connection. A refused VPS dial can return to the Worker before any application bytes are sent. Established sockets cannot migrate.
+
+Deploy the migration and Worker everywhere before enabling the percentage. To pause, set it to 0 and save. Allow active connections to finish before rolling back code. Run `node scripts/check-hybrid.mjs --auto` to check regular UUIDs, public IPs, byte accounting and both fallback cases locally.
+
+### Adaptive Worker reads
 
 Open **Infrastructure → Routing settings → TCP performance & hybrid profiles**. Adaptive Worker TCP defaults to 5% of accounts. Existing percentages are preserved. Set it to 0 to return to standard reads on new connections. The sample is stable per account and independent of both relay routing and direct VPS profiles. If a configured fleet cannot load its policy, its TCP reader falls back to standard reads.
 
@@ -231,8 +252,8 @@ For a live comparison, check the `reader` field in sampled `[VPN Timing]` logs f
 
 ### Offer an optional second profile
 
-1. Keep **Hybrid rollout** at 0 with **Selected accounts only** unchecked while upgrading. Choose a dedicated, operator-controlled DNS-only VPS. Use **Drain**, wait for zero sessions, then follow the pinned **Update** procedure above. The new one-shot transport service installs the locked WebSocket dependency from npm on the VPS. Confirm the signed probe and heartbeat, then activate the server. Older agents continue providing ordinary relay service.
-2. Enable fleet routing and select a test account or set **Hybrid rollout** to 5%. Wait for the next heartbeat and dashboard refresh. A healthy updated server is required. Automatic selection considers regional proximity, measured latency, available capacity, transfer headroom, weights and recent failures. Selection happens when a profile is requested. No paid servers are ordered.
+1. Keep **Legacy hybrid profiles** at 0 with **Selected accounts only** unchecked while upgrading. Choose a dedicated, operator-controlled DNS-only VPS. Use **Drain**, wait for zero sessions, then follow the pinned **Update** procedure above. The new one-shot transport service installs the locked WebSocket dependency from npm on the VPS. Confirm the signed probe and heartbeat, then activate the server. Older agents continue providing ordinary relay service.
+2. Enable fleet routing and select a test account or set **Legacy hybrid profiles** to 5%. Wait for the next heartbeat and dashboard refresh. A healthy updated server is required. Automatic selection considers regional proximity, measured latency, available capacity, transfer headroom, weights and recent failures. Selection happens when a profile is requested. No paid servers are ordered.
 3. An eligible user can open **Optional hybrid VPS profile** in the customer portal or on their reseller card and import the QR or link as a second profile. Keep the existing profile for recovery. Updated nodes issue a hybrid profile using the configured Worker host. Older direct profiles still point to one VPS. Keep the regular profile for recovery.
 4. Test a download to a domain, small requests, calls, games, payment routing, quota exhaustion and switching networks. Compare settled VPS bytes and Worker CPU. The direct socket still requires Worker authorization for every connection, which can add setup latency and D1 reads. The potential savings are greatest on sustained downloads. Pause hybrid if small requests or calls regress.
 
@@ -240,13 +261,13 @@ The agent accepts standard binary VLESS WebSocket frames on `/direct` and signed
 
 The Worker checks the shared account, expiry, live IP limits, byte budget, destination policy and DNS before granting a pinned TCP destination. Ordinary hostname TCP payloads can stay on the VPS. Literal addresses, UDP, XUDP, DNS, recognized games and recognized payment hosts retain the managed routing path. Encrypted traffic with no hostname cannot always be classified. The agent stops on control loss or lease exhaustion. An unreported final lease keeps the reserved bytes charged and its slot ages out at the lease deadline. A broken connection is never replayed.
 
-### Assign hybrid access
+### Assign legacy hybrid access
 
 Open **Admin → Infrastructure → Routing settings → TCP performance & hybrid profiles**. Check the number of healthy hybrid servers. The dashboard shows the configured percentage even when no server is ready. A new profile requires an updated server and a fresh heartbeat after the routing change.
 
 | Goal | Settings |
 | --- | --- |
-| Offer hybrid to a share of accounts | Clear **Selected accounts only**, then enter any whole percentage from 1 to 100 in **Hybrid rollout**. For example, 65 selects about 65% of accounts. The same accounts stay included as you increase the percentage. |
+| Offer hybrid to a share of accounts | Clear **Selected accounts only**, then enter any whole percentage from 1 to 100 in **Legacy hybrid profiles**. For example, 65 selects about 65% of accounts. The same accounts stay included as you increase the percentage. |
 | Pilot with named accounts | Check **Selected accounts only**, enter a regular VPN UUID, choose **Include in hybrid** and click **Save routing**. Repeat for each customer. Only explicitly included accounts qualify. This clears the percentage to 0. |
 | Make an exception | In percentage mode above 0%, **Include in hybrid** adds a customer outside the sample. **Regular only** excludes that customer even at 100%. |
 | Undo one assignment | Paste the UUID and choose **Follow rollout**, or choose the matching fingerprint in **Saved exceptions**. Save routing. |
@@ -256,11 +277,11 @@ The dashboard shows a short fingerprint for each exception. The routing policy s
 
 **VPS TCP offload this hour** shows TCP bytes settled directly on nodes divided by all settled TCP bytes since the top of the hour. It includes legacy direct TCP in the numerator and relay fallback only in the denominator. Unsettled leases may appear later. It does not measure CPU savings.
 
-The percentage controls profile eligibility. Traffic share depends on which customers import the second profile, how much data they send and which connections can be offloaded. Adaptive TCP, relay rollout, and Cloudflare Worker deployment percentages are independent. To verify both modes locally, run `node scripts/check-hybrid.mjs` and `node scripts/check-hybrid.mjs --manual`.
+The legacy percentage controls profile eligibility. Traffic share depends on which customers import the second profile, how much data they send and which connections can be offloaded. Adaptive TCP, relay rollout, and Cloudflare Worker deployment percentages are independent. To verify both modes locally, run `node scripts/check-hybrid.mjs` and `node scripts/check-hybrid.mjs --manual`.
 
 Pausing hybrid disables new direct sessions after policy propagation. Existing streams can finish. Drain before maintenance. Rotating a node changes its generation and requires a fresh direct profile. Leave additive tables in place for rollback.
 
-## Hybrid WebSocket forwarding
+## Legacy hybrid WebSocket forwarding
 
 The regular `/ws` address stays available. The extra profile uses a node-specific alias and
 `/hybrid/<node-id>` on the Worker domain. The path contains no customer credentials.
