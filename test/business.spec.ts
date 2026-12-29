@@ -133,6 +133,9 @@ it("retries transient failures, removes blocked chats and keeps admin alerts pri
   expect((await get("alerts",user)).enabled).toBe(true);
 });
 it("bundles sales per chat and sends reseller expiries only to the owner",async()=>{
+  // Test two runs on the same Cambodia calendar day. The reminder key
+  // changes at local midnight, even if those runs are only minutes apart.
+  const now=Date.parse("2026-12-15T05:00:00Z")/1000;
   await run("INSERT INTO telegram_links VALUES('42','123',?),('43','456',?),('admin','321',?)",now-1,now-1,now-1);
   await run("INSERT INTO portal_resellers VALUES('42',1,1),('43',1,1)");
   await run(`INSERT INTO reseller_orders(id,owner,quantity,unit_cents,created_at,expires_at,transaction_id,paid_at)
