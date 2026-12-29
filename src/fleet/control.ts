@@ -1,8 +1,9 @@
+import {UUID} from "../portal/plans";
 import {billingPeriod} from "../network/traffic";
 import {canonicalIp,isAllowedDestination} from "../security/destination";
 import {HttpError} from "../portal/accounts";
 import {sha256,sameSecret,randomHex} from "../portal/crypto";
-import {GB,check,configured,defaults,directCapable,dnsReady,hostname,integer,mac,nodeKey,release,snapshot,settings,
+import {GB,check,hybridEnabled,maxHybridRules,type HybridRules,configured,defaults,directCapable,dnsReady,hostname,integer,mac,nodeKey,release,snapshot,settings,
   time,unavailable,cycleUsage,exhausted,type Body,type FleetEnv,type RelayNode,type Snapshot} from "./model";
 import {invalidate,signedOpen} from "./routing";
 
@@ -120,7 +121,7 @@ export async function nodeEndpoint(db:D1Database,env:FleetEnv,id:string,action:s
   // Explicitly activated servers must be prepared before the first canary.
   // The Worker only signs customer upgrades when routing is enabled.
   return {accept:!unavailable(updated,policy,now),max:updated.max_sessions,
-    ...(policy.mode!=="off"&&policy.directRollout>0&&directCapable(updated.version)?{direct:true}:{})}
+    ...(hybridEnabled(policy)&&directCapable(updated.version)?{direct:true}:{})}
 }
 export async function probe(db:D1Database,n:RelayNode,env:FleetEnv){
   const start=Date.now();
@@ -153,17 +154,42 @@ export function capacity(s:Snapshot,now:number){
 export async function overview(db:D1Database,env:FleetEnv){
   const now=time();
   const s=await snapshot(db);
-  const [events,hours,totals,orders]=await db.batch([
+  const [events,hours,totals,orders,tcp]=await db.batch([
     db.prepare("SELECT at,kind,message FROM pn_events WHERE kind!='sample' ORDER BY at DESC LIMIT 25"),
     db.prepare("SELECT * FROM pn_capacity WHERE hour>=? ORDER BY hour").bind(now-7*86400),
     db.prepare("SELECT substr(route,5,24) id,sum(uploaded+downloaded) AS bytes FROM vpn_traffic_hourly WHERE route LIKE 'vps:%' AND hour>=? GROUP BY 1").bind(billingPeriod(now,s.policy.day).start),
-    db.prepare("SELECT id,created,cost,status,node FROM pn_requests WHERE status!='retired' ORDER BY created DESC")
+    db.prepare("SELECT id,created,cost,status,node FROM pn_requests WHERE status!='retired' ORDER BY created DESC"),
+    // Only a pinned TCP grant moves payload handling off the Worker. Include
+    // TCP relays in the denominator but keep UDP, XUDP and DNS out of both.
+    db.prepare(`SELECT coalesce(sum(CASE WHEN route LIKE 'vps:%:tcp' THEN uploaded+downloaded ELSE 0 END),0) AS offloaded,
+      coalesce(sum(uploaded+downloaded),0) AS total FROM vpn_traffic_hourly
+      WHERE hour=? AND (route IN ('tcp','tcp-fallback') OR route LIKE 'vps:%:tcp' OR route LIKE 'vps:%:tcp-fallback')`)
+      .bind(Math.floor(now/3600)*3600)
   ]);
   const usage=new Map((totals.results as {id:string;bytes:number}[]).map(r=>[r.id,r.bytes]));
   const nodes=s.nodes.map(n=>({...n,used:cycleUsage(n,now),reason:unavailable(n,s.policy,now),
     settled:usage.get(n.id)??0,reset:billingPeriod(now,n.billing_day).end}));
-  return {...s,nodes,now,release,alerts:events.results,hours:hours.results,orders:orders.results,
+  // Keep exceptions out of the policy echoed on every dashboard save.
+  const {hybridRules,...policy}=s.policy;
+  return {...s,tcpHour:tcp.results[0],policy,hybridRules,maxHybridRules,nodes,now,release,alerts:events.results,hours:hours.results,orders:orders.results,
     capacity:capacity(s,now),containerDrain:exhausted(s,now),dns:dnsReady(env),provider:providerReady(env),configured:configured(env)}
+}
+async function updateHybridRule(db:D1Database,rules:HybridRules,input:unknown){
+  if(input===undefined)return;
+  check(input&&typeof input==="object"&&!Array.isArray(input),"Invalid assignment.");
+  const {uuid,choice,key}=input as Body;
+  if(choice==="auto"&&typeof key==="string"){
+    check(Object.hasOwn(rules,key),"Refresh the assignment list.",409);
+    delete rules[key];return
+  }
+  check(typeof uuid==="string"&&UUID.test(uuid),"Enter the customer's regular VPN UUID.");
+  check(choice==="include"||choice==="exclude"||choice==="auto","Choose a valid assignment.");
+  const id=uuid.toLowerCase(),hash=await sha256(id);
+  if(choice==="auto"){delete rules[hash];return}
+  check(Object.hasOwn(rules,hash)||Object.keys(rules).length<maxHybridRules,"Remove an exception before adding another.",409);
+  const exists=await db.prepare("SELECT 1 FROM vpn_access WHERE uuid=? LIMIT 1").bind(id).first();
+  check(exists,"No customer found. Use the regular VPN UUID.",404);
+  rules[hash]=choice
 }
 export async function manage(db:D1Database,env:FleetEnv,b:Body){
   check(configured(env),"Set FLEET_KEY to a 64-character random hex secret before setup.",503);
@@ -178,21 +204,28 @@ export async function manage(db:D1Database,env:FleetEnv,b:Body){
     return {ok:true}
   }
   if(b.action==="policy"){
-    const p=settings(b);
-    if(p.directRollout>0&&p.mode!=="off"){
+    const old=await snapshot(db);
+    check(old.revision===revision(),"Refresh before saving settings.",409);
+    // Never accept a bulk replacement from a stale dashboard or another editor.
+    const p=settings({...b,hybridManual:b.hybridManual??old.policy.hybridManual,hybridRules:old.policy.hybridRules});
+    await updateHybridRule(db,p.hybridRules,b.hybridAssignment);
+    if(hybridEnabled(p)){
       const migrated=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pn_direct_profiles'").first();
       check(migrated,"Apply upgrade-direct.sql before offering direct profiles.",409);
     }
     if(p.automatic)check(providerReady(env),"Connect a provisioning provider first.");
     if(p.mode!=="off"){
-      const old=await snapshot(db);
       if(p.games!=="off"){
         check(p.gameTarget!=="container"||p.mode!=="vps-only","VPS only cannot use a Container preference for games.");
         if(p.gameTarget!=="auto"&&p.gameTarget!=="container")
           check(old.nodes.some(n=>n.id===p.gameTarget),"Choose an existing game relay.");
         check(p.games!=="manual"||p.gameRules.length>0,"Add at least one game domain or IP for manual mode.");
       }
-      check(old.nodes.some(n=>!unavailable(n,p,time())),"Activate and verify a healthy relay first. Wait for its next heartbeat and refresh.",409);
+      // A host outage must not prevent an operator from pausing hybrid.
+      const pause=hybridEnabled(old.policy)&&!hybridEnabled(p)&&
+        JSON.stringify({...p,hybridRules:{},hybridManual:false,directRollout:0})===
+        JSON.stringify({...old.policy,hybridRules:{},hybridManual:false,directRollout:0});
+      check(pause||old.nodes.some(n=>!unavailable(n,p,time())),"Activate and verify a healthy relay first. Wait for its next heartbeat and refresh.",409);
     }
     const start=billingPeriod(time(),p.day).start;
     // A change to the billing day must take effect together with the new

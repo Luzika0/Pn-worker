@@ -3,33 +3,32 @@ import {settings as serverSettings,vpnHosts} from "../portal/accounts";
 import {canonicalIp} from "../security/destination";
 import {vlessLink,UUID} from "../portal/plans";
 import {sameSecret,randomHex} from "../portal/crypto";
-import {check,configured,hostname,mac,nodeKey,release,directCapable,time,unavailable,type FleetEnv,type Snapshot} from "./model";
-import {inRollout,rank,routingTable} from "./routing";
+import {check,hybridEnabled,type Policy,configured,hostname,mac,nodeKey,release,directCapable,time,unavailable,type FleetEnv,type Snapshot} from "./model";
+import {hybridEligible,rank,routingTable} from "./routing";
 import type {Lease} from "../security/admission";
 import type {Ledger} from "../network/ledger";
 import type {ByteChannel} from "../network/relay";
 
-export type DirectSession={node:string;generation:number;ip:string;auth:string;key:string;rollout:number};
-const enabled=(s:Snapshot)=>s.policy.mode!=="off"&&s.policy.directRollout>0;
+export type DirectSession={node:string;generation:number;ip:string;auth:string;key:string;policy:Policy;revision:number};
 
-export function selectDirect(s:Snapshot,uuid:string,colo:string){
-  if(!enabled(s)||!inRollout("direct",uuid,s.policy.directRollout))return;
+export async function selectDirect(s:Snapshot,uuid:string,colo:string){
+  if(!await hybridEligible(s.policy,uuid))return;
   // Use the same latency, capacity, transfer, health and stable affinity as
   // ordinary traffic, excluding older agents before the shortlist is taken.
   const announced=s.updated?(s.updated+1)*1000:0;
-  return rank({...s,nodes:s.nodes.filter(n=>directCapable(n.version)&&n.beat_ms>=announced)},uuid,colo,time())
+  return rank({...s,nodes:s.nodes.filter(n=>n.version===release&&n.beat_ms>=announced)},uuid,colo,time())
     .find(n=>n!==null)
 }
 export async function directOffer(db:D1Database,env:FleetEnv,uuid:string){
   if(!configured(env))return false;
   try{
     const s=await routingTable(db);
-    return !!selectDirect(s,uuid,"")
+    return !!await selectDirect(s,uuid,"")
   }catch{return false}
 }
 export async function issueDirect(db:D1Database,env:FleetEnv,uuid:string,colo:string,cardLabel?:string){
   check(configured(env)&&UUID.test(uuid),"Direct access unavailable",403);
-  const s=await routingTable(db),n=selectDirect(s,uuid,colo);
+  const s=await routingTable(db),n=await selectDirect(s,uuid,colo);
   check(n,"No healthy direct server. Use your regular profile.",503);
   const host=hostname(n.host,env);
   // Scope the random alias to a single node generation. A second request
@@ -59,10 +58,10 @@ export async function authorizeDirect(req:Request,db:D1Database,env:FleetEnv,id:
   if(!configured(env)||req.method!=="GET"||req.headers.get("Upgrade")?.toLowerCase()!=="websocket"||
     req.headers.has("Origin")||!ip||!/^[0-9]{13}$/.test(stamp)||Math.abs(+stamp-Date.now())>30000||!/^[a-f0-9]{64}$/.test(auth))return null;
   const s=await routingTable(db),n=s.nodes.find(n=>n.id===id);
-  if(!enabled(s)||!n||!directCapable(n.version)||unavailable(n,s.policy,time()))return null;
+  if(!hybridEnabled(s.policy)||!n||!directCapable(n.version)||unavailable(n,s.policy,time()))return null;
   const key=await nodeKey(env,n);
   if(!await sameSecret(auth,await mac(key,["direct",id,stamp,ip].join(":"))))return null;
-  return {node:id,generation:n.generation,auth,key,ip,rollout:s.policy.directRollout}
+  return {node:id,generation:n.generation,auth,key,ip,policy:s.policy,revision:s.revision}
 }
 export async function proveDirect(ws:WebSocket,client:ByteChannel,d:DirectSession){
   const nonce=randomHex(24);ws.send(nonce);
@@ -73,7 +72,7 @@ export async function directAccount(db:D1Database,alias:string,d:DirectSession){
   const uuid=await db.prepare(`SELECT p.uuid FROM pn_direct_profiles p JOIN pn_nodes n ON n.id=p.node AND n.generation=p.generation
     WHERE p.alias=? AND p.node=? AND p.generation=? AND n.state='active' AND n.ready=1 AND n.beat_ms>=(unixepoch()-60)*1000`)
     .bind(alias,d.node,d.generation).first<string>("uuid");
-  if(!uuid||!inRollout("direct",uuid,d.rollout))throw Error("blocked");
+  if(!uuid||!await hybridEligible(d.policy,uuid))throw Error("blocked");
   return uuid
 }
 

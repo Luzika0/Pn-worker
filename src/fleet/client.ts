@@ -159,9 +159,62 @@ function profiles(){
   };
   body.append(form);mode.focus()
 }
+const hybridReady=n=>n.version===data.release&&!n.reason&&n.beat_ms>=((data.updated||0)+1)*1000;
+function hybridSettings(section,percent,manual,inputs){
+  const panel=section.parentElement;
+  const rules=data.hybridRules||{},entries=Object.entries(rules);
+  const ready=data.nodes.filter(hybridReady).length;
+  const presets=el("div",null,"row");
+  const buttons=[0,25,50,75,100].map(value=>btn(value+"%",()=>{percent.value=value;percent.focus()}));
+  presets.append(...buttons);
+  const status=el("p",ready?ready+" hybrid "+(ready===1?"server is":"servers are")+" ready.":"No hybrid server is ready. Check the agent version, capacity and heartbeat. Customers can keep using the regular profile.",ready?"hint":"notice");
+  const label=el("label","Customer VPN UUID (optional)"),uuid=el("input");
+  uuid.type="password";uuid.autocomplete="off";uuid.name="hybridUuid";uuid.maxLength=36;
+  uuid.placeholder="Regular profile UUID";label.append(uuid);
+  const action=el("label","Customer assignment"),choice=el("select");choice.name="hybridChoice";
+  for(const [value,text] of [["","No change"],["include","Include in hybrid"],["exclude","Regular only"],["auto","Follow rollout"]])
+    choice.add(new Option(text,value));
+  action.append(choice);
+  const grid=el("div",null,"fields");grid.append(label,action);
+  const match=el("small","Enter a UUID to check its current assignment.");
+  const list=el("details",null,"rule"),reset=el("select"),remove=el("label","Return an account to automatic selection");
+  reset.name="hybridReset";reset.add(new Option("No change",""));
+  for(const [key,mode] of entries)reset.add(new Option("#"+key.slice(0,10)+(mode==="include"?" · Include":" · Regular only"),key));
+  remove.append(reset);list.append(el("summary","Saved exceptions · "+entries.length+" / "+(data.maxHybridRules||100)),remove);
+  list.hidden=!entries.length;
+  manual.onchange=()=>{
+    percent.disabled=manual.checked;
+    for(const b of buttons)b.disabled=manual.checked;
+    if(manual.checked)percent.value=0
+  };manual.onchange();
+  const validate=()=>{
+    const value=uuid.value.trim();
+    uuid.setCustomValidity(value&&!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)?
+      "Enter a valid VPN UUID.":choice.value&&!value?"Enter the customer’s regular UUID.":"");
+    choice.setCustomValidity(uuid.value.trim()&&!choice.value?"Select a customer assignment.":"");
+    reset.disabled=!!(choice.value||uuid.value.trim());
+    if(reset.disabled)reset.value=""
+  };
+  choice.onchange=validate;
+  uuid.oninput=async()=>{
+    validate();
+    const value=uuid.value.trim().toLowerCase();
+    if(!value){match.textContent="Enter a UUID to check its current assignment.";return}
+    if(!uuid.validity.valid){match.textContent=uuid.validationMessage;return}
+    const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
+    const key=Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,"0")).join("");
+    if(value===uuid.value.trim().toLowerCase())
+      match.textContent="#"+key.slice(0,10)+" · "+({include:"Included",exclude:"Regular only"}[rules[key]]||"Follows rollout")
+  };
+  inputs.hybridAssignment=()=>choice.value?{uuid:uuid.value.trim(),choice:choice.value}:reset.value?{key:reset.value,choice:"auto"}:undefined;
+  panel.append(el("small","Hybrid presets"),presets,el("p","Set any whole percentage from 0 to 100. In percentage mode, 0 turns hybrid off. Selected accounts only clears the percentage and offers hybrid only to included accounts.","hint"),
+    el("p","Above 0%, Include overrides the percentage. Regular only always excludes the account. Customers must import the optional profile. Changes apply on reconnect.","hint"),
+    status,grid,match,list)
+}
 function editor(node,policy=false){
   dialog(policy?"Routing settings":node?"Edit "+node.name:"Add a VPS");
   const form=el("form",null,"stack"),fields=el("div",null,"fields");
+  const revision=data.revision;
   const obj=policy?{tcpRollout:5,directRollout:0,...data.policy}:node?{...node,allowance:node.allowance/1e9}:{region:"SIN",weight:10,billing_day:1,max_sessions:512};
   let section=fields;
   const inputs={};
@@ -188,17 +241,19 @@ function editor(node,policy=false){
     for(const [key,title] of Object.entries(modes))select.add(new Option(title,key));
     select.value=obj.mode;inputs.mode=()=>select.value;label.append(select);
     form.append(label,el("p","VPS only requires an available VPS for ordinary relayed sessions. Direct Worker TCP and DNS stay enabled. The payment setting in Games & payments applies in every mode."),fields);
-    const canary=field("canary","Rollout (% of accounts)",1,100);
+    const canary=field("canary","Relay rollout (% of accounts)",1,100);
     field("timeout","Upgrade timeout (ms)",500,6000);
     field("containerGB","Container budget (GB)",1,1000000);
     field("marginGB","Other usage + reserve (GB)",0,1000000);
     field("day","Container reset day (UTC)",1,31);
     field("drain","Stop new sessions at (%)",10,100);
     form.append(el("p","The transfer threshold applies to each server and the Container. Usage is sampled. Existing sessions may continue. If the Container is unavailable or over budget, ordinary sessions can use eligible VPSs.","hint"));
-    advanced("TCP performance & direct profiles");
+    advanced("TCP performance & hybrid profiles");
     field("tcpRollout","Adaptive Worker TCP (%)",0,100);
-    field("directRollout","Offer direct VPS profiles (%)",0,100);
-    section.append(el("small","Adaptive reads use 8–64 KiB without waiting for a full buffer. Start at 5%. Set 0 to restore regular reads."),el("small","Hybrid profiles require the database upgrade and updated nodes. Keep 0 until ready. Eligible customers choose a separate profile. Reducing this percentage stops excluded profiles on reconnect."));
+    const percent=field("directRollout","Hybrid rollout (%)",0,100);
+    section.append(el("small","Adaptive reads adjust the Worker buffer. This setting does not move users to a VPS."));
+    const manual=toggle("hybridManual","Selected accounts only",obj.hybridManual);
+    hybridSettings(section,percent,manual,inputs);
     advanced("Server load limits");
     for(const [k,l] of [["cpu","CPU"],["ram","Memory"],["sessions","Session capacity"],["bandwidth","Network speed"]])field(k,l+" (%)",10,100);
     advanced("Automatic provisioning");
@@ -239,7 +294,7 @@ function editor(node,policy=false){
       if(input.automatic&&!confirm("Authorize new paid server orders up to "+usd(input.monthlyCents)+" per month?"))return;
       if(input.mode==="vps-only"&&obj.gameTarget==="container"&&obj.games!=="off"&&
          !confirm("VPS only switches the preferred game relay to Automatic. Continue?"))return;
-      save({...obj,...input,gameTarget:input.mode==="vps-only"&&obj.gameTarget==="container"?"auto":obj.gameTarget,action:"policy",revision:data.revision})
+      save({...obj,...input,gameTarget:input.mode==="vps-only"&&obj.gameTarget==="container"?"auto":obj.gameTarget,action:"policy",revision})
     }else{
       input.region=input.region.toUpperCase();if(input.host)input.host=input.host.toLowerCase();
       save({...input,action:node?"edit":"create",id:node?.id,revision:node?.revision})
@@ -255,6 +310,7 @@ function server(n){
   const state=n.reason||(data.policy.mode==="off"?"ready · routing off":"ready");
   title.append(el("span",state,"badge "+(n.reason?"warn":"")));
   head.append(title,el("small",n.region+" · "+n.host));
+  if(n.joined)head.append(el("p",n.version!==data.release?"Hybrid requires an agent update":hybridReady(n)?"Ready for hybrid":"Hybrid waiting for a healthy heartbeat","hint"));
   const list=el("dl");
   for(const [k,v] of [["CPU",n.cpu==null?"—":n.cpu+"%"],["RAM",n.ram==null?"—":n.ram+"%"],
     ["Probe",n.rtt==null?"—":n.rtt+" ms"],["Live sessions",n.sessions+" / "+Math.min(n.max_sessions,n.installed_limit??n.max_sessions)],["Mbps",display(n.speed)+" / "+n.mbps],["Monthly",usd(n.cost)]]){
@@ -318,6 +374,15 @@ function render(){
   $("profileSummary").textContent=(original?"Games paused":"Gaming · "+({auto:"Automatic",manual:"Manual"}[p.games]||"Off"))+"  /  Payments · "+
     (p.paymentContainer!==false?"Container only":"Standard routing");
   $("mode").textContent=modes[p.mode]+(!original&&p.mode!=="vps-only"?" · "+p.canary+"% rollout":"");
+  const hybrid=p.hybridManual?"selected accounts only":(p.directRollout||0)+"%";
+  const capable=data.nodes.filter(hybridReady).length;
+  $("profileSummary").textContent+="  /  Adaptive TCP · "+(p.tcpRollout??5)+"%  /  Hybrid · "+(original?"paused":hybrid)+" · "+capable+" ready";
+  if(data.tcpHour){
+    const {offloaded,total}=data.tcpHour;
+    const size=n=>n===0?"0 B":n<1000?n+" B":n<1e6?display(n/1e3)+" KB":n<1e9?display(n/1e6)+" MB":gb(n);
+    const details=total?display(offloaded*100/total)+"% · "+size(offloaded)+" of "+size(total)+" settled TCP":"Waiting for settled traffic";
+    $("profileSummary").append(el("br"),el("strong","VPS TCP offload this hour · "+details))
+  }
   $("updated").textContent="Updated "+date(data.now)+" · GMT+7";
   const stats=$("stats");stats.replaceChildren();
   function metric(name,value,caption,progress){

@@ -196,7 +196,7 @@ Use the same optional build flags and secret file as your existing deployment. R
 
 ### Keep the current VPN profile
 
-Open **Infrastructure → Routing settings → TCP performance & direct profiles**. Adaptive Worker TCP defaults to 5% of accounts. Existing percentages are preserved. Set it to 0 to return to standard reads on new connections. The sample is stable per account and independent of both relay routing and direct VPS profiles. If a configured fleet cannot load its policy, its TCP reader falls back to standard reads.
+Open **Infrastructure → Routing settings → TCP performance & hybrid profiles**. Adaptive Worker TCP defaults to 5% of accounts. Existing percentages are preserved. Set it to 0 to return to standard reads on new connections. The sample is stable per account and independent of both relay routing and direct VPS profiles. If a configured fleet cannot load its policy, its TCP reader falls back to standard reads.
 
 Without a fleet, the same 5% default applies. To change it, add `TCP_READER_PERCENT: bindings.text("25")` to the Worker env in your managed configuration and redeploy. Use an integer from 0 through 100. An invalid value disables the adaptive reader. `ADAPTIVE_TCP_ENABLED` controls handshake timing separately.
 
@@ -212,16 +212,34 @@ For a live comparison, check the `reader` field in sampled `[VPN Timing]` logs f
 
 ### Offer an optional second profile
 
-1. Keep **Offer direct VPS profiles** at 0 while upgrading. Choose a dedicated, operator-controlled DNS-only VPS. Use **Drain**, wait for zero sessions, then follow the pinned **Update** procedure above. The new one-shot transport service installs the locked WebSocket dependency from npm on the VPS. Confirm the signed probe and heartbeat, then activate the server. Older agents continue providing ordinary relay service.
-2. Enable fleet routing and set the direct percentage to 5. Wait for the next heartbeat and dashboard refresh. A healthy updated server is required. Automatic selection considers regional proximity, measured latency, available capacity, transfer headroom, weights and recent failures. Selection happens when a profile is requested. No paid servers are ordered.
+1. Keep **Hybrid rollout** at 0 with **Selected accounts only** unchecked while upgrading. Choose a dedicated, operator-controlled DNS-only VPS. Use **Drain**, wait for zero sessions, then follow the pinned **Update** procedure above. The new one-shot transport service installs the locked WebSocket dependency from npm on the VPS. Confirm the signed probe and heartbeat, then activate the server. Older agents continue providing ordinary relay service.
+2. Enable fleet routing and select a test account or set **Hybrid rollout** to 5%. Wait for the next heartbeat and dashboard refresh. A healthy updated server is required. Automatic selection considers regional proximity, measured latency, available capacity, transfer headroom, weights and recent failures. Selection happens when a profile is requested. No paid servers are ordered.
 3. An eligible user can open **Optional hybrid VPS profile** in the customer portal or on their reseller card and import the QR or link as a second profile. Keep the existing profile for recovery. Updated nodes issue a hybrid profile using the configured Worker host. Older direct profiles still point to one VPS. Keep the regular profile for recovery.
-4. Test a download to a domain, small requests, calls, games, payment routing, quota exhaustion and switching networks. Compare settled VPS bytes and Worker CPU. The direct socket still requires Worker authorization for every connection, which can add setup latency and D1 reads. The potential savings are greatest on sustained downloads. Disable the direct percentage if small requests or calls regress.
+4. Test a download to a domain, small requests, calls, games, payment routing, quota exhaustion and switching networks. Compare settled VPS bytes and Worker CPU. The direct socket still requires Worker authorization for every connection, which can add setup latency and D1 reads. The potential savings are greatest on sustained downloads. Pause hybrid if small requests or calls regress.
 
 The agent accepts standard binary VLESS WebSocket frames on `/direct` and signed Worker upgrades on `/hybrid`. Caddy overwrites the peer IP from the TCP connection. Keep the host DNS-only and do not expose port 9080. The agent needs authenticated WebSocket access to the portal node control endpoint. Browser challenges on that endpoint prevent admission. The Worker checks a signed upgrade and a fresh challenge before accepting a node-specific alias. The normal UUID stays with the Worker. Each node is trusted to report the client IP and metered byte counts honestly. Only use nodes you operate.
 
 The Worker checks the shared account, expiry, live IP limits, byte budget, destination policy and DNS before granting a pinned TCP destination. Ordinary hostname TCP payloads can stay on the VPS. Literal addresses, UDP, XUDP, DNS, recognized games and recognized payment hosts retain the managed routing path. Encrypted traffic with no hostname cannot always be classified. The agent stops on control loss or lease exhaustion. An unreported final lease keeps the reserved bytes charged and its slot ages out at the lease deadline. A broken connection is never replayed.
 
-Returning the direct percentage to 0 disables new direct sessions after policy propagation. Existing streams can finish. Drain before maintenance. Rotating a node changes its generation and requires a fresh direct profile. Leave additive tables in place for rollback.
+### Assign hybrid access
+
+Open **Admin → Infrastructure → Routing settings → TCP performance & hybrid profiles**. Check the number of healthy hybrid servers. The dashboard shows the configured percentage even when no server is ready. A new profile requires an updated server and a fresh heartbeat after the routing change.
+
+| Goal | Settings |
+| --- | --- |
+| Offer hybrid to a share of accounts | Clear **Selected accounts only**, then enter any whole percentage from 1 to 100 in **Hybrid rollout**. For example, 65 selects about 65% of accounts. The same accounts stay included as you increase the percentage. |
+| Pilot with named accounts | Check **Selected accounts only**, enter a regular VPN UUID, choose **Include in hybrid** and click **Save routing**. Repeat for each customer. Only explicitly included accounts qualify. This clears the percentage to 0. |
+| Make an exception | In percentage mode above 0%, **Include in hybrid** adds a customer outside the sample. **Regular only** excludes that customer even at 100%. |
+| Undo one assignment | Paste the UUID and choose **Follow rollout**, or choose the matching fingerprint in **Saved exceptions**. Save routing. |
+| Pause all new hybrid connections | Clear **Selected accounts only**, enter 0% and save. Saved exceptions remain available when you resume. Original routing also pauses hybrid. |
+
+The dashboard shows a short fingerprint for each exception. The routing policy stores up to 100 hashed identifiers, with no customer UUIDs in the saved rules. Standard accounts need no exception. Edits apply to new connections after the routing cache refreshes. Exclusions apply to previously issued aliases on reconnect, including Worker fallback. All normal account checks still apply.
+
+**VPS TCP offload this hour** shows TCP bytes settled directly on nodes divided by all settled TCP bytes since the top of the hour. It includes legacy direct TCP in the numerator and relay fallback only in the denominator. Unsettled leases may appear later. It does not measure CPU savings.
+
+The percentage controls profile eligibility. Traffic share depends on which customers import the second profile, how much data they send and which connections can be offloaded. Adaptive TCP, relay rollout, and Cloudflare Worker deployment percentages are independent. To verify both modes locally, run `node scripts/check-hybrid.mjs` and `node scripts/check-hybrid.mjs --manual`.
+
+Pausing hybrid disables new direct sessions after policy propagation. Existing streams can finish. Drain before maintenance. Rotating a node changes its generation and requires a fresh direct profile. Leave additive tables in place for rollback.
 
 ## Hybrid WebSocket forwarding
 

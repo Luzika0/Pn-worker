@@ -3,7 +3,7 @@
 import {readFileSync} from "node:fs";
 import {createServer,connect,Socket} from "node:net";
 import {once} from "node:events";
-import {createHmac,randomBytes} from "node:crypto";
+import {createHash,createHmac,randomBytes} from "node:crypto";
 import assert from "node:assert/strict";
 import {Miniflare,convertV4MiniflareOptions} from "miniflare";
 import {build} from "esbuild";
@@ -87,6 +87,10 @@ try{
  const sql=readFileSync("schema.sql","utf8").replace(/^--.*$/gm,"").trim().split(/;\s*(?=CREATE\s|DROP VIEW|$)/).filter(Boolean);
  await db.batch(sql.map(s=>db.prepare(s)));
  const {release,policy}=await (await mf.dispatchFetch("http://localhost/config")).json();
+ if(process.argv.includes("--manual")){
+   policy.hybridManual=true;policy.directRollout=0;
+   policy.hybridRules={[createHash("sha256").update(original).digest("hex")]:"include"};
+ }
  await db.prepare("INSERT INTO vpn_manual(uuid,name,created_at,connection_limit,ip_limit,validity_days,quota_bytes) VALUES(?,'fixture',1,1,1,0,100000000)").bind(original).run();
  await db.prepare("INSERT INTO pn_policy(id,settings,revision,updated) VALUES(1,?,1,unixepoch()-3)").bind(JSON.stringify(policy)).run();
  await db.prepare(`INSERT INTO pn_nodes(id,name,host,region,state,max_sessions,cost,allowance,billing_day,mbps,weight,created,changed,ready,beat_ms,checked,rtt,cpu,ram,version)

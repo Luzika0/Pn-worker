@@ -3,7 +3,7 @@ import {hybridAccount,type HybridFallback} from "../fleet/hybrid";
 import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../fleet/direct";
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
-import {choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable,inRollout} from "../fleet/routing";
+import {hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable,inRollout} from "../fleet/routing";
 import {sampleDiagnostic} from "./diagnostics";
 import {tcpReader} from "./tcp-reader";
 import {configured,type Policy} from "../fleet/model";
@@ -316,7 +316,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 if(node){
                     // Keep payment, games, DNS and IP-only requests on the
                     // regular gateway. A pinned node never resolves the name.
-                    if(table&&table.policy.mode!=="off"&&inRollout("direct",v.uuid,table.policy.directRollout)&&
+                    if(table&&(table.revision===node.revision||await hybridEligible(table.policy,v.uuid))&&
                       !profile&&!paymentHost(v.address)&&!classifyHost(table.policy,v.address)&&!canonicalIp(v.address)&&v.port!==53&&
                       !v.payload.byteLength)return {pinned:ips[0],adaptive:inRollout("reader",v.uuid,table.policy.tcpRollout)};
                     ws.send('{"kind":"gateway"}');

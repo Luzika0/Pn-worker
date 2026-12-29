@@ -484,16 +484,16 @@ it("ignores an old failed dial after recovery and keeps a different backend avai
   expect(history.get(first!.id).failures).toBe(0);
 });
 
-it("selects upgraded healthy nodes only and keeps the two rollouts independent",()=>{
+it("selects upgraded healthy nodes only and keeps the two rollouts independent",async()=>{
   const s=table();
   const [a,b]=s.nodes;a.version=b.version=release;
-  expect(selectDirect(s,uuid,"SIN")).toBeUndefined();
+  expect(await selectDirect(s,uuid,"SIN")).toBeUndefined();
   s.policy.directRollout=100;
   b.version="0".repeat(40);
-  expect(selectDirect(s,uuid,"SIN")).toBe(a);
-  a.cpu=99;expect(selectDirect(s,uuid,"SIN")).toBeUndefined();
-  b.version=release;expect(selectDirect(s,uuid,"SIN")).toBe(b);
-  b.state="drain";expect(selectDirect(s,uuid,"SIN")).toBeUndefined();
+  expect(await selectDirect(s,uuid,"SIN")).toBe(a);
+  a.cpu=99;expect(await selectDirect(s,uuid,"SIN")).toBeUndefined();
+  b.version=release;expect(await selectDirect(s,uuid,"SIN")).toBe(b);
+  b.state="drain";expect(await selectDirect(s,uuid,"SIN")).toBeUndefined();
   expect(inRollout("reader",uuid,0)).toBe(false);
   expect(inRollout("reader",uuid,100)).toBe(true);
   const group=Array.from({length:1000},(_,i)=>uuid+i);
@@ -648,4 +648,102 @@ it("applies the signed installed limit even when the dashboard advertises more",
   await db.prepare("UPDATE pn_nodes SET target=?,state='drain',changed=unixepoch()-90,sessions=0 WHERE id=?").bind(release,id).run();
   expect(await nodeEndpoint(db,config,id,"release",query,"")).toMatchObject({release,limit:500,
     capacityProof:await mac(key,"capacity:"+stamp+":"+release+":500")})
+});
+
+it("targets a customer with zero general rollout and rechecks exceptions on both alias paths",async()=>{
+  const {id,beat,key}=await activate();
+  const base={...defaults,mode:"vps",action:"policy",tcpRollout:79};
+  const other="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const include={uuid,choice:"include"};
+  const hash=await sha256(uuid);
+  const manual={...base,hybridManual:true,hybridAssignment:include,revision:0};
+  await manage(db,config,manual);
+  await expect(manage(db,config,manual)).rejects.toThrow(/Refresh/);
+  const t=Date.now();
+  expect(await (await beat(10,t+3000)).json()).toMatchObject({direct:true});
+  invalidate(db);
+  const view=await overview(db,config);
+  expect(view.policy).toMatchObject({hybridManual:true,directRollout:0,tcpRollout:79});
+  expect(view.hybridRules).toEqual({[hash]:"include"});
+  expect(JSON.stringify(view)).not.toContain(uuid);
+  expect(await directOffer(db,config,uuid)).toBe(true);
+  expect(await directOffer(db,config,other)).toBe(false);
+  await expect(issueDirect(db,config,other,"SIN")).rejects.toThrow(/regular profile/);
+  const alias=new URL((await issueDirect(db,config,uuid,"SIN")).link).username;
+  const ip="8.8.4.4",stamp=String(t),auth=await mac(key,["direct",id,stamp,ip].join(":"));
+  const req=new Request(origin+"/api/portal/nodes/"+id+"/direct",{headers:{
+    Upgrade:"websocket","X-PN-Auth":auth,"X-PN-Peer":ip,"X-PN-Time":stamp}});
+  async function verify(ok:boolean){
+    const backup=await hybridUpgrade(db,config,id,ip,false);
+    const node=await authorizeDirect(req,db,config,id);
+    if(!backup||backup instanceof Response||!node)throw Error("missing hybrid route");
+    for(const account of [()=>directAccount(db,alias,node),()=>hybridAccount(db,alias,backup)]){
+      if(ok)expect(await account()).toBe(uuid);
+      else await expect(account()).rejects.toThrow("blocked")
+    }
+  }
+  await verify(true);
+  await manage(db,config,{...base,revision:1,directRollout:100,hybridAssignment:{uuid,choice:"exclude"}});
+  await beat(20,t+5000);invalidate(db);
+  expect(await directOffer(db,config,uuid)).toBe(false);
+  expect(await directOffer(db,config,other)).toBe(true);
+  await verify(false);
+  // Other admin editors cannot silently clear the saved list.
+  await manage(db,config,{...base,revision:2,directRollout:87,hybridRules:{[hash]:"include"}});
+  expect((await snapshot(db)).policy.hybridRules).toEqual({[hash]:"exclude"});
+  await manage(db,config,{...base,revision:3,directRollout:100,hybridAssignment:{key:hash,choice:"auto"}});
+  await beat(30,t+7000);invalidate(db);
+  await verify(true);
+  expect((await snapshot(db)).policy.hybridRules).toEqual({});
+  await manage(db,config,{...base,revision:4,directRollout:0,hybridAssignment:include});
+  expect(await hybridUpgrade(db,config,id,ip,false)).toBeNull();
+  expect(await authorizeDirect(req,db,config,id)).toBeNull();
+  expect(await directOffer(db,config,uuid)).toBe(false);
+});
+it("rejects unsupported percentages, malformed assignments and unknown accounts without changing policy",async()=>{
+  const b={...defaults,action:"policy",revision:0};
+  for(const n of [-1,100.1,25.5,101,"99"]){
+    await expect(manage(db,config,{...b,directRollout:n})).rejects.toThrow();
+    await expect(manage(db,config,{...b,tcpRollout:n})).rejects.toThrow()
+  }
+  for(const hybridAssignment of [{uuid,choice:"force"},{uuid:"invalid",choice:"include"},
+      {uuid:crypto.randomUUID(),choice:"include"},{key:"__proto__",choice:"auto"}])
+    await expect(manage(db,config,{...b,hybridAssignment})).rejects.toThrow();
+  expect((await snapshot(db)).revision).toBe(0)
+});
+it("expands hybrid coverage monotonically above 25 percent and preserves routing and health gates",async()=>{
+  const s=table(),p=s.policy;
+  const n=s.nodes[0];n.version=release;
+  const sample=Array.from({length:1000},(_,i)=>uuid+i);
+  const selected=(percent:number)=>sample.filter(u=>inRollout("direct",u,percent));
+  for(const x of [26,50,73,90,100]){
+    expect(selected(x).length).toBeGreaterThan(selected(25).length);
+    expect(selected(25).every(u=>inRollout("direct",u,x))).toBe(true)
+  }
+  p.directRollout=1;
+  const picked=sample.find(u=>!inRollout("direct",u,1))!;
+  p.hybridRules={[await sha256(picked)]:"include"};
+  expect(await selectDirect(s,picked,"SIN")).toBe(n);
+  n.cpu=98;expect(await selectDirect(s,picked,"SIN")).toBeUndefined();
+  n.cpu=1;p.mode="off";expect(await selectDirect(s,picked,"SIN")).toBeUndefined()
+});
+
+it("shows measured TCP offload separately from profile eligibility, UDP and older traffic",async()=>{
+  expect((await overview(db,config)).tcpHour).toEqual({offloaded:0,total:0});
+  const vps="vps:"+"a".repeat(24)+":";
+  for(const [route,n] of [["tcp",60],[vps+"tcp",18],[vps+"tcp-fallback",10],["tcp-fallback",4],
+    [vps+"udp",500],["doh",300],["xudp",400]] as const){
+    await db.prepare("INSERT INTO vpn_traffic_hourly VALUES(unixepoch()/3600*3600,?,?,2)").bind(route,n).run()
+  }
+  await db.prepare("INSERT INTO vpn_traffic_hourly VALUES(unixepoch()/3600*3600-3600,?,10000,10)").bind(vps+"tcp").run();
+  expect((await overview(db,config)).tcpHour).toEqual({offloaded:20,total:100})
+});
+it("allows an emergency hybrid pause without relaxing the relay activation check during an outage",async()=>{
+  await activate();
+  const policy={...defaults,mode:"vps",action:"policy"};
+  await manage(db,config,{...policy,revision:0,directRollout:65});
+  await db.prepare("UPDATE pn_nodes SET ready=0").run();
+  await expect(manage(db,config,{...policy,revision:1,mode:"vps-only"})).rejects.toThrow(/healthy relay/);
+  await manage(db,config,{...policy,revision:1});
+  expect((await snapshot(db)).policy.directRollout).toBe(0)
 });

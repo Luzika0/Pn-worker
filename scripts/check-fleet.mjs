@@ -8,7 +8,7 @@ const res=fleetPage(),html=await res.text();
 const node={id:"a".repeat(24),name:"Singapore",host:"vps.example.org",region:"SIN",state:"active",ready:true,reason:"",
   sessions:10,cpu:10,ram:20,rtt:62,reset:1800000000,speed:25,mbps:1000,cost:500,used:125e9,allowance:500e9,
   settled:110e9,version:"f".repeat(40),weight:10,billing_day:1,max_sessions:500,beat_ms:Date.now(),joined:1,revision:1};
-const fixture={now:1800000000,observed:1800000000,configured:true,dns:false,provider:false,bytes:250e9,revision:2,
+const fixture={tcpHour:{offloaded:4000000,total:5000000},now:1800000000,observed:1800000000,configured:true,dns:false,provider:false,bytes:250e9,revision:2,
   capacity:{load:150,usable:6000,projected:1600e9,sessions:100,spend:3500,headroom:4050},hours:[{hour:1800000000,mbps:120}],forecast:{peak:120,projected:140},
   nodes:Array.from({length:7},(_,i)=>({...node,id:String(i).repeat(24),name:node.name+" "+i})),alerts:[],orders:[],release:node.version,
   policy:{mode:"vps",canary:5,cpu:75,ram:80,sessions:85,bandwidth:85,drain:90,containerGB:500,day:1,marginGB:0,timeout:2200,monthlyCents:0,nodeCents:0,maxNodes:0,automatic:false}};
@@ -37,6 +37,7 @@ try{
     await page.locator("article").first().waitFor();
     const fit=async()=>assert.ok(await page.evaluate(()=>[document.documentElement,...document.querySelectorAll("dialog[open]")].every(e=>e.scrollWidth<=e.clientWidth+1)),"Overflow at "+width);
     await fit();
+    assert.match(await page.innerText("#profileSummary"),/VPS TCP offload this hour · 80% · 4 MB of 5 MB/);
     await click("Next");assert.equal(await page.locator("article").count(),1);
     await page.fill("#search","Singapore 2");assert.equal(await page.locator("article").count(),1);
     await click("Edit");await fit();await click("Save server");await page.locator("dialog").waitFor({state:"hidden"});
@@ -58,13 +59,28 @@ try{
     assert.equal(submitted.at(-1).gameTarget,fixture.nodes[1].id);
     assert.equal(submitted.at(-1).paymentContainer,true);
     await click("Routing settings");await fit();
-    await page.getByText("TCP performance & direct profiles",{exact:true}).click();
+    await page.getByText("TCP performance & hybrid profiles",{exact:true}).click();
     assert.equal(await page.inputValue("[name=tcpRollout]"),"5");
     assert.equal(await page.inputValue("[name=directRollout]"),"0");
-    await page.fill("[name=tcpRollout]","20");await page.fill("[name=directRollout]","5");await fit();
+    await page.fill("[name=tcpRollout]","35");await click("100%");
+    assert.equal(await page.inputValue("[name=directRollout]"),"100");
+    await page.fill("[name=directRollout]","65");await fit();
     await page.selectOption("[name=mode]","balanced");await click("Save routing");await page.locator("dialog").waitFor({state:"hidden"});
-    assert.equal(submitted.at(-1).tcpRollout,20);assert.equal(submitted.at(-1).directRollout,5);
+    assert.equal(submitted.at(-1).tcpRollout,35);assert.equal(submitted.at(-1).directRollout,65);
+    assert.equal(submitted.at(-1).hybridAssignment,undefined);
     assert.equal(submitted.at(-1).mode,"balanced");assert.equal(submitted.at(-1).automatic,false);
+    await click("Routing settings");
+    await page.getByText("TCP performance & hybrid profiles",{exact:true}).click();
+    await page.check("[name=hybridManual]");
+    assert.equal(await page.isDisabled("[name=directRollout]"),true);
+    const uuid="11111111-1111-4111-8111-111111111111";
+    await page.fill("[name=hybridUuid]",uuid);
+    assert.equal(await page.getAttribute("[name=hybridUuid]","type"),"password");
+    await page.selectOption("[name=hybridChoice]","include");
+    await page.getByText(/#.{10} · Follows rollout/).waitFor();await fit();
+    await click("Save routing");await page.locator("dialog").waitFor({state:"hidden"});
+    assert.deepEqual(submitted.at(-1).hybridAssignment,{uuid,choice:"include"});
+    assert.equal(submitted.at(-1).hybridManual,true);assert.equal(submitted.at(-1).directRollout,0);
     await click("+ Add VPS");await fit();
     for(const [key,value] of Object.entries({name:"Test",host:"sg2.example.org",mbps:"500",allowance:"750",cost:"4.50"}))
       await page.fill("[name="+key+"]",value);

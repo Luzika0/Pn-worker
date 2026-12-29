@@ -1,8 +1,8 @@
 import {sameSecret, randomHex} from "../portal/crypto";
-import {configured, hostname, mac, nodeKey, release, time, unavailable, type FleetEnv} from "./model";
-import {inRollout, routingTable} from "./routing";
+import {hybridEnabled,type Policy,configured, hostname, mac, nodeKey, release, time, unavailable, type FleetEnv} from "./model";
+import {hybridEligible, routingTable} from "./routing";
 
-export type HybridFallback = {node:string; generation:number; rollout:number};
+export type HybridFallback = {node:string; generation:number; policy:Policy};
 
 // An alias is scoped to one node and enrollment. Never accept the normal
 // VPN UUID, a revoked enrollment, or an account outside the rollout.
@@ -11,7 +11,7 @@ export async function hybridAccount(db:D1Database, alias:string, route:HybridFal
     JOIN pn_nodes n ON n.id=p.node AND n.generation=p.generation
     WHERE p.alias=? AND p.node=? AND p.generation=? AND n.state IN ('active','drain')`)
     .bind(alias,route.node,route.generation).first<string>("uuid");
-  if(!uuid||!inRollout("direct",uuid,route.rollout))throw Error("blocked");
+  if(!uuid||!await hybridEligible(route.policy,uuid))throw Error("blocked");
   return uuid
 }
 
@@ -22,8 +22,8 @@ export async function hybridUpgrade(db:D1Database,env:FleetEnv,id:string,ip:stri
   allowProxy:boolean,send:typeof fetch=(input,init)=>fetch(input,init)):Promise<Response|HybridFallback|null>{
   if(!configured(env))return null;
   const s=await routingTable(db),n=s.nodes.find(r=>r.id===id);
-  if(!n||!["active","drain"].includes(n.state)||s.policy.mode==="off"||!s.policy.directRollout)return null;
-  const fallback={node:id,generation:n.generation,rollout:s.policy.directRollout};
+  if(!n||!["active","drain"].includes(n.state)||!hybridEnabled(s.policy))return null;
+  const fallback={node:id,generation:n.generation,policy:s.policy};
   if(!allowProxy||n.version!==release||n.beat_ms<((s.updated??0)+1)*1000||unavailable(n,s.policy,time()))return fallback;
   const key=await nodeKey(env,n);
   const stamp=time(),nonce=randomHex(16);

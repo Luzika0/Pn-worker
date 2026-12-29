@@ -26,12 +26,18 @@ export interface RelayNode {
   cpu:number|null;ram:number|null;sessions:number;cycle:number;used:number;speed:number;version:string|null;
   created:number;changed:number;auto_dns:number;external:number;target:string|null;activated:number;
 }
+export type HybridRules=Record<string,"include"|"exclude">;
+export const maxHybridRules=100;
 export const defaults={
+  hybridManual:false,hybridRules:{} as HybridRules,
   ...baseProfiles,
   mode:"off",canary:100,tcpRollout:5,directRollout:0,cpu:75,ram:80,sessions:85,bandwidth:85,drain:90,
   containerGB:500,day:1,marginGB:0,timeout:2200,monthlyCents:0,nodeCents:0,maxNodes:0,automatic:false
 };
 export type Policy=typeof defaults;
+export function hybridEnabled(p:Policy){
+  return p.mode!=="off"&&(p.hybridManual?Object.values(p.hybridRules).includes("include"):p.directRollout>0)
+}
 export type Snapshot={policy:Policy;revision:number;updated?:number;observed:number;start:number;bytes:number;nodes:RelayNode[]};
 export type Body=Record<string,unknown>;
 export function check(condition:unknown,message="Invalid settings",status=400):asserts condition {
@@ -47,6 +53,16 @@ export function settings(b:Body):Policy{
   s.mode=b.mode;
   s.tcpRollout=integer(b.tcpRollout??defaults.tcpRollout,0,100);
   s.directRollout=integer(b.directRollout??defaults.directRollout,0,100);
+  check(b.hybridManual===undefined||typeof b.hybridManual==="boolean","Choose a valid hybrid mode.");
+  s.hybridManual=b.hybridManual===true;
+  if(s.hybridManual)s.directRollout=0;
+  const rules=b.hybridRules??{};
+  check(typeof rules==="object"&&!Array.isArray(rules)&&Object.keys(rules).length<=maxHybridRules);
+  s.hybridRules={};
+  for(const [key,value] of Object.entries(rules)){
+    check(/^[a-f0-9]{64}$/.test(key)&&(value==="include"||value==="exclude"));
+    s.hybridRules[key]=value
+  }
   for(const k of ["cpu","ram","sessions","bandwidth","drain"] as const)s[k]=integer(b[k],10,100);
   s.canary=integer(b.canary,1,100);s.day=integer(b.day,1,31);
   s.containerGB=integer(b.containerGB,1,1000000);s.marginGB=integer(b.marginGB,0,1000000);

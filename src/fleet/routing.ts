@@ -1,8 +1,8 @@
 import {classifyHost,type Profile} from "./profiles";
 import {sampleDiagnostic} from "../network/diagnostics";
 import {billingPeriod} from "../network/traffic";
-import {sameSecret} from "../portal/crypto";
-import {sessionCap,mac,nodeKey,sign,unavailable,cycleUsage,exhausted,time,snapshot,hostname,type Snapshot,type RelayNode,type FleetEnv} from "./model";
+import {sameSecret,sha256} from "../portal/crypto";
+import {hybridEnabled,type Policy,sessionCap,mac,nodeKey,sign,unavailable,cycleUsage,exhausted,time,snapshot,hostname,type Snapshot,type RelayNode,type FleetEnv} from "./model";
 
 type Health={until:number;latency:number;failures:number;probing?:boolean};
 export class RelayUnavailable extends Error {
@@ -35,6 +35,15 @@ function hash(text:string){
 }
 export function inRollout(group:"reader"|"direct",uuid:string,percent:number){
   return percent>=100||percent>0&&hash(group+":"+uuid.toLowerCase())*100<percent;
+}
+// Only optional profiles need this decision. Ordinary /ws never hashes a UUID here.
+export async function hybridEligible(p:Policy,uuid:string){
+  if(!hybridEnabled(p))return false;
+  if(Object.keys(p.hybridRules).length){
+    const rule=p.hybridRules[await sha256(uuid.toLowerCase())];
+    if(rule)return rule==="include"
+  }
+  return !p.hybridManual&&inRollout("direct",uuid,p.directRollout)
 }
 // Select a profile before attempting direct TCP. DNS itself always keeps
 // its normal resolver, and a canary exclusion keeps the old game path.
