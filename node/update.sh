@@ -11,7 +11,8 @@ stamp=str(int(time.time()*1000))
 mac=hmac.new(c['key'].encode(),('update:'+c['id']+':'+stamp).encode(),hashlib.sha256).hexdigest()
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args): return None
-req=urllib.request.Request(c['origin']+'/api/portal/nodes/'+c['id']+'/release',headers={'X-PN-Time':stamp,'X-PN-Auth':mac})
+req=urllib.request.Request(c['origin']+'/api/portal/nodes/'+c['id']+'/release',headers={'User-Agent':'PN-Relay-Updater/1.0','Accept':'application/json','Cache-Control':'no-store',
+             'X-PN-Time':stamp,'X-PN-Auth':mac})
 with urllib.request.build_opener(NoRedirect()).open(req,timeout=12) as r:
     a=json.load(r)
 v=a.get('release')

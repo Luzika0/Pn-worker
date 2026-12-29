@@ -263,11 +263,34 @@ can disconnect during a failure. The regular profile is the recovery option.
 On existing fleets, apply `upgrade-node-capacity.sql` before deploying this Worker.
 Updated agents report signed installed capacity. Routing uses the smaller of that
 limit and the configured capacity. Legacy reports leave the installed value unknown.
-For a host that needs a new limit, set the desired capacity, select **Update** and
-wait for zero sessions and at least 75 seconds of drain. On that host only, use
-the pinned release's installer with `--update RELEASE --sync-limit`. The installer
-checks the signed release and capacity, preserves existing credentials and keeps
-the previous release for rollback. A normal update does not raise local limits.
+Dashboard edits up to the installed maximum apply to new sessions on the next
+heartbeat. Raising that maximum requires a host capacity sync. A normal version
+update preserves the installed limit.
+
+### Sync an existing host
+
+Use the latest reviewed `node/install.sh` on the host, even if its installed
+agent is older. Download it from the specific Git commit you reviewed. The
+copy bundled with release `57a96ffd` predates the two commands below.
+
+1. While the node is still active, run `sudo bash node/install.sh --check-limit`.
+   An unapproved response is normal for an active node. An HTTP error is not.
+   For a 403, check the Ray ID and time in Cloudflare Security Events. If the
+   Worker rejected the proof, check host time and node enrollment. Keep keys private.
+2. In Infrastructure, save the intended capacity and select **Update** for
+   that server. Wait for zero sessions, a current heartbeat and more than 75
+   seconds since the last edit. Leave the server draining.
+3. For example, run `sudo bash node/install.sh --sync-limit 2000` for a dashboard
+   value of 2,000. The argument must match the signed approval. This keeps the
+   current version and reuses its local Rust image when available. If the Worker
+   requests a different version, follow the pinned version upgrade procedure.
+4. Confirm the new installed limit on the next heartbeat. Use **Probe**, then
+   **Activate**. Check the live session count before changing any other node.
+
+Sync checks the signed approval again before switching services. The previous
+release stays available for rollback. The original `--update RELEASE --sync-limit`
+syntax is also supported. Run `python3 scripts/check-capacity.py` for isolated
+installer tests without a live VPS or Cloudflare account.
 Probe and reactivate only after the heartbeat shows the intended release and limit.
 
 Run `node scripts/check-hybrid.mjs` on Node 24 for a local transfer, a failed

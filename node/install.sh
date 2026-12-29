@@ -36,9 +36,82 @@ point() {
   ln -sfn "$1" "$base/$2.new"
   mv -Tf "$base/$2.new" "$base/$2"
 }
+# Sync mode prints only the signed limit. Check mode also works while the
+# node is active, without downloading code or starting Docker.
+approved_limit() {
+  python3 - "$1" "$2" <<'PY'
+import json,urllib.request,urllib.error,time,hmac,hashlib,sys,re
+from pathlib import Path
+c=json.loads(Path("current/node.json").read_text())
+if not (re.fullmatch(r'https://[a-z0-9.-]+',c['origin']) and re.fullmatch('[a-f0-9]{24}',c['id'])
+        and re.fullmatch('[a-f0-9]{64}',c['key'])):
+    raise SystemExit("Invalid local relay configuration.")
+class LocalOrigin(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args): return None
+stamp=str(int(time.time()*1000))
+def mac(text):
+    return hmac.new(c['key'].encode(),text.encode(),hashlib.sha256).hexdigest()
+request=urllib.request.Request(c['origin']+'/api/portal/nodes/'+c['id']+'/release',
+    headers={'User-Agent':'PN-Relay-Updater/1.0','Accept':'application/json','Cache-Control':'no-store',
+             'X-PN-Time':stamp,'X-PN-Auth':mac('update:'+c['id']+':'+stamp)})
+try:
+    with urllib.request.build_opener(LocalOrigin()).open(request,timeout=12) as r:
+        response=json.loads(r.read(4096))
+except urllib.error.HTTPError as e:
+    ray=e.headers.get('CF-Ray','')
+    suffix=' (Ray '+ray+')' if re.fullmatch(r'[a-fA-F0-9]{12,32}(-[A-Za-z]{3})?',ray) else ''
+    try:
+        body=json.loads(e.read(4096))
+    except (ValueError,UnicodeError):
+        body=None
+    if isinstance(body,dict) and body.get('error')=='Invalid proof':
+        detail='Worker rejected node authentication. Check host time and enrollment.'
+    elif isinstance(body,dict) and body.get('error')=='Use the configured portal domain':
+        detail='Check the configured portal origin.'
+    elif e.code==403:
+        detail='Check the request in Cloudflare Security Events.'
+    else:
+        detail='Check the portal endpoint.'
+    raise SystemExit('Release check HTTP '+str(e.code)+suffix+'. '+detail)
+except (OSError,ValueError):
+    raise SystemExit("Release check failed. Check portal connectivity and the JSON response.")
+if not isinstance(response,dict) or 'release' not in response:
+    raise SystemExit("Invalid release response.")
+if response['release'] is None:
+    if sys.argv[1]=='check':
+        print("Release endpoint reachable. No update approved yet. Installed limit",c['limit'])
+        sys.exit(0)
+    raise SystemExit("Select Update, wait for zero sessions and a fresh heartbeat at least 75 seconds after the last edit, then retry.")
+target=response['release']
+limit=response.get('limit')
+proof=response.get('capacityProof')
+if (not isinstance(target,str) or not re.fullmatch('[a-f0-9]{40}',target)
+    or type(limit)!=int or not 32<=limit<=10000 or not isinstance(proof,str)
+    or not re.fullmatch('[a-f0-9]{64}',proof)
+    or not hmac.compare_digest(mac('capacity:'+stamp+':'+target+':'+str(limit)),proof)):
+    raise SystemExit('Invalid signed capacity approval.')
+if sys.argv[1]=='check':
+    print('Installed limit',c['limit'],'· Approved limit',limit,'· Release',target[:8])
+elif target!=sys.argv[1] or (sys.argv[2] and str(limit)!=sys.argv[2]):
+    raise SystemExit('Approved release or limit changed. Check Infrastructure before retrying.')
+else:
+    print(limit)
+PY
+}
 old=$(readlink -f current || true)
 sync_limit=0
+expected_limit=
 case ${1:-} in
+  --check-limit)
+    [[ $# == 1 && -f current/node.json ]] || exit 1
+    approved_limit check ""
+    exit 0 ;;
+  --sync-limit)
+    [[ $# == 2 && -f current/node.env && $2 =~ ^[0-9]{2,5}$ ]] || { echo "Usage: --sync-limit EXPECTED_LIMIT" >&2; exit 1; }
+    release=$(sed -n 's/^RELEASE=//p' current/node.env)
+    expected_limit=$2
+    sync_limit=1
+    set -- --update "$release" --sync-limit ;;
   --rollback)
     [[ -f previous/node.env && -f current/node.env ]] || exit 1
     target=$(readlink -f previous)
@@ -66,17 +139,31 @@ case ${1:-} in
     [[ "$token" =~ ^[a-f0-9]{64}$ ]] || exit 1 ;;
 esac
 [[ "$release" =~ ^[0-9a-f]{40}$ ]] || exit 1
+approved=
+if ((sync_limit)); then
+  approved=$(approved_limit "$release" "$expected_limit")
+  echo "Approved installed capacity: $approved"
+fi
 if ! command -v docker >/dev/null; then
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2
   systemctl enable --now docker
 fi
 docker compose version >/dev/null
-mkdir "$work/src"
-curl --proto '=https' --proto-redir '=https' -fsSL --max-time 120 "https://codeload.github.com/Luzika0/Pn-worker/tar.gz/$release" |
-  tar -xz --strip-components=1 --no-same-owner -C "$work/src"
-chmod 644 "$work/src/node/agent.mjs" "$work/src/node/Caddyfile" "$work/src/container_src/trojan-rs.toml.template"
-chmod 644 "$work/src/node/direct.mjs" "$work/src/src/network/relay.ts" "$work/src/src/security/destination.ts"
+reuse=0
+if ((sync_limit)) && grep -qx "RELEASE=$release" current/node.env &&
+   [[ -f current/src/node/compose.yaml ]] && docker image inspect "pncam-rust:$release" >/dev/null 2>&1; then
+  # Same-version capacity change. Keep the current source and Rust image
+  # and stage separate config files so the previous release stays intact.
+  cp -a current/src "$work/src"
+  reuse=1
+else
+  mkdir "$work/src"
+  curl --proto '=https' --proto-redir '=https' -fsSL --max-time 120 "https://codeload.github.com/Luzika0/Pn-worker/tar.gz/$release" |
+    tar -xz --strip-components=1 --no-same-owner -C "$work/src"
+  chmod 644 "$work/src/node/agent.mjs" "$work/src/node/Caddyfile" "$work/src/container_src/trojan-rs.toml.template"
+  chmod 644 "$work/src/node/direct.mjs" "$work/src/src/network/relay.ts" "$work/src/src/security/destination.ts"
+fi
 if [[ $1 == --update ]]; then
   cp current/node.json "$work/config.json"
   cp current/vless "$work/vless"
@@ -87,29 +174,14 @@ else
     "$origin/api/portal/nodes/$id/join" > "$work/config.json"
   unset token
 fi
-python3 - "$work" "$release" "$sync_limit" <<'PY'
+python3 - "$work" "$release" "$approved" <<'PY'
 from pathlib import Path
 import sys,json,re
 p=Path(sys.argv[1])
 c=json.loads((p/'config.json').read_text())
-if sys.argv[3]=='1':
-    # Manual host opt-in only. Require a fresh, signed, drained update
-    # for this exact node and version. Never log secrets or rotate the ID.
-    import urllib.request,time,hmac,hashlib
-    class LocalOrigin(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self,*args): return None
-    stamp=str(int(time.time()*1000))
-    def mac(text):
-        return hmac.new(c['key'].encode(),text.encode(),hashlib.sha256).hexdigest()
-    request=urllib.request.Request(c['origin']+'/api/portal/nodes/'+c['id']+'/release',
-        headers={'X-PN-Time':stamp,'X-PN-Auth':mac('update:'+c['id']+':'+stamp)})
-    with urllib.request.build_opener(LocalOrigin()).open(request,timeout=12) as r:
-        response=json.load(r)
-    limit=response.get('limit')
-    if (response.get('release')!=sys.argv[2] or type(limit)!=int or not 32<=limit<=10000 or
-        not hmac.compare_digest(mac('capacity:'+stamp+':'+sys.argv[2]+':'+str(limit)),response.get('capacityProof',''))):
-        raise SystemExit('Select Update, wait for zero sessions and a fresh heartbeat, then retry.')
-    print('Approved installed capacity:',c['limit'],'->',limit)
+if sys.argv[3]:
+    limit=int(sys.argv[3])
+    if not 32<=limit<=10000: raise SystemExit("Invalid capacity.")
     c['limit']=limit
 c['version']=sys.argv[2]
 if not re.fullmatch('[0-9a-f]{24}',c['id']) or not re.fullmatch('[0-9a-f]{64}',c['key']): raise ValueError()
@@ -128,8 +200,16 @@ chown 65532:65532 "$work/node.json" "$work/vless"
 chmod 400 "$work/node.json" "$work/vless"
 compose "$work" config -q
 # Keep the previous image running throughout compilation.
-compose "$work" build vpn
-compose "$work" pull agent https counters
+if ((!reuse)); then
+  compose "$work" build vpn
+  compose "$work" pull agent https counters
+fi
+if ((sync_limit)); then
+  # A long build can outlive drain or a dashboard edit. Never switch
+  # services if the operator changed the target, limit or state.
+  confirmed=$(approved_limit "$release" "$approved")
+  [[ "$confirmed" == "$approved" ]] || exit 1
+fi
 if ! activate "$work"; then
   if [[ -f "$old/node.env" ]]; then
     echo "Health check failed. Restoring previous release." >&2
