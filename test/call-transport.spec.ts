@@ -270,3 +270,57 @@ it("reports the first fault per label and counts repeats without a flush timer",
   expect(sampleDiagnostic("test-vps",10010)).toBe(200);
   expect(sampleDiagnostic("test-vps",20010)).toBe(0);
 });
+
+it("packs only ready TCP bytes, keeps large views intact and delivers the next small reply immediately",async()=>{
+  const {channel,receive}=socket(true);
+  channel.packQueuedTcp();
+  const first=Uint8Array.of(4,5);
+  const ready=channel.read();
+  receive(first);
+  expect((await ready)?.buffer).toBe(first.buffer);
+  receive(Uint8Array.of(7));
+  receive(Uint8Array.of(8,9));
+  channel.prepend(Uint8Array.of(6));
+  const large=new Uint8Array(65536).fill(17);
+  receive(large);
+  expect(await channel.read()).toEqual(Uint8Array.of(6,7,8,9));
+  expect((await channel.read())?.buffer).toBe(large.buffer);
+  const next=channel.read();
+  await expect(channel.read()).rejects.toThrow("Concurrent channel read");
+  receive(Uint8Array.of(10));
+  expect(await next).toEqual(Uint8Array.of(10));
+  channel.close();
+  expect(await channel.read()).toBeNull();
+});
+
+it("preserves packed burst order through the last partial block and reports a late upstream loss",async()=>{
+  const {channel,receive,ws}=socket(true);
+  channel.packQueuedTcp();
+  const input=Uint8Array.from({length:70007},(_,i)=>i%251);
+  for(let i=0;i<input.length;i+=151)receive(input.slice(i,i+151));
+  ws.dispatchEvent(Object.assign(new Event("close"),{code:1006}));
+  let at=0;
+  while(at<input.length){
+    const bytes=(await channel.read())!;
+    expect(bytes.length).toBeLessThanOrEqual(16384);
+    expect(bytes.every((b,i)=>input[at+i]===b)).toBe(true);
+    at+=bytes.length;
+  }
+  expect(at).toBe(input.length);
+  await expect(channel.read()).rejects.toMatchObject({code:1006,side:"container"});
+});
+
+it("settles a queued TCP burst once and stops before an over-budget download",async()=>{
+  const client=socket(),remote=socket(true);
+  remote.channel.packQueuedTcp();
+  remote.receive(Uint8Array.of(11,12));
+  remote.receive(Uint8Array.of(13));
+  remote.receive(new Uint8Array(65536));
+  const initial={id:"a",sessionId:"s",generation:1,expiresAt:30,byteBudget:3};
+  const release=vi.fn(async()=>{}),renew=vi.fn(async()=>{throw Error("quota_exhausted")});
+  await expect(relayTcp(client.channel,remote.channel,initial,{release,renew},{now:()=>1}))
+    .rejects.toThrow("quota_exhausted");
+  expect(client.ws.send).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(11,12,13));
+  expect(renew).toHaveBeenCalledExactlyOnceWith(initial,{uploadedBytes:0,downloadedBytes:3});
+  expect(release).toHaveBeenCalledExactlyOnceWith(initial,{uploadedBytes:0,downloadedBytes:3});
+});

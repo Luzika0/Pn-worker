@@ -7,7 +7,16 @@ export interface NetworkOptions extends TrafficOptions,FleetEnv {
     QUIC_TCP_HOSTS?: string;
     FASTEST_IP_ENABLED?: string;
     ADAPTIVE_TCP_ENABLED?: string;
+    TCP_READER_PERCENT?: string;
     RELAY_INSTANCE_COUNT?: string;
+}
+
+// Non-fleet deployments have no policy table. Keep their reader rollout
+// independent of both the TCP dial timing flag and direct VPS profiles.
+export function readerPercent(options:NetworkOptions){
+    const raw=options.TCP_READER_PERCENT;
+    if(raw===undefined)return 5;
+    return /^(?:100|[1-9]?\d)$/.test(raw)?Number(raw):0;
 }
 
 // Route a member's connections consistently without storing identifiers or

@@ -55,7 +55,27 @@ class ReceiveQueue {
         return true;
     }
 
-    shift() {
+    shift(pack: boolean) {
+        // Only pack TCP bytes already waiting behind a write. No timer,
+        // speculative read, or extra copy for a single or a large message.
+        if (pack && this.blocks.length > 1 && this.blocks[0].length < BLOCK) {
+            const blocks = this.blocks;
+            let count = 1, length = blocks[0].length;
+            while (count < blocks.length && length + blocks[count].length <= BLOCK) {
+                length += blocks[count++].length;
+            }
+            // An unsealed tail always has capacity BLOCK and cannot be included.
+            if (count > 1) {
+                const joined = new Uint8Array(length);
+                for (let i = 0, at = 0; i < count; i++) {
+                    const part = blocks.shift()!;
+                    joined.set(part, at);
+                    at += part.length;
+                }
+                this.size -= length;
+                return joined;
+            }
+        }
         if (this.blocks.length === 1) this.seal();
         const bytes = this.blocks.shift()!;
         this.size -= bytes.length;
@@ -64,29 +84,44 @@ class ReceiveQueue {
 }
 
 export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"container"="container") {
-    const q = new ReceiveQueue();
+    let q: ReceiveQueue | undefined, pack = false;
     const side = upstream ? backend : "client";
     const stop = new AbortController();
     const {signal} = stop;
     let receivedBytes = 0;
     // One pump reads each channel. Deliver a waiting read directly instead of
     // enqueueing, scheduling another continuation, then shifting every frame.
-    let pending:PromiseWithResolvers<Uint8Array|null>|undefined;
+    let deliver: ((data: Uint8Array|null) => void) | undefined;
+    let rejectRead: ((error: Error) => void) | undefined;
+    let ended: Error | undefined;
+    // One executor per socket. Avoid a PromiseWithResolvers wrapper per message.
+    function wait(resolve: (data: Uint8Array|null) => void, reject: (error: Error) => void) {
+        deliver = resolve;
+        rejectRead = reject;
+    }
+    function receive(bytes: Uint8Array, first = false) {
+        if (deliver) {
+            deliver(bytes);
+            deliver = rejectRead = undefined;
+            return true;
+        }
+        return (q ??= new ReceiveQueue()).enqueue(bytes, first);
+    }
     const finish = (code: number, reason?:Error, retryAfter?:number) => {
-        if (signal.aborted) return;
-        reason??=new PeerClosed();
-        stop.abort(reason);
-        if (pending) {
-            if (reason instanceof PeerClosed) pending.resolve(null);
-            else pending.reject(reason);
-            pending=undefined;
+        if (ended) return;
+        ended = reason ?? new PeerClosed();
+        stop.abort(ended);
+        if (deliver) {
+            if (ended instanceof PeerClosed) deliver(null);
+            else rejectRead!(ended);
+            deliver = rejectRead = undefined;
         }
         if (ws.readyState===3) return;
         try { ws.close(code, retryAfter ? "Retry in "+retryAfter+"s" : code === 1000 ? "closed" : "Unavailable"); } catch { }
     };
     const close = (code:1000|1011=1000) => finish(code);
     const ensureOpen = () => {
-        signal.throwIfAborted();
+        if (ended) throw ended;
         if (ws.readyState !== 1) {
             if (upstream && !receivedBytes) throw new SocketFault("relay_closed_early", side);
             throw new PeerClosed();
@@ -123,55 +158,47 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
     }
     ws.binaryType = "arraybuffer";
     ws.addEventListener("close", event => {
+        if (ended) return;
         if (upstream && !receivedBytes) return finish(1011, new SocketFault("relay_closed_early", side, event.code));
-        if (![1000,1001,1005].includes(event.code)) return finish(1011, new SocketFault("websocket_error", side, event.code));
+        if (event.code!==1000 && event.code!==1001 && event.code!==1005) return finish(1011, new SocketFault("websocket_error", side, event.code));
         close();
     });
     ws.addEventListener("error", () => finish(1011, new SocketFault("websocket_error", side)));
     ws.addEventListener("message", e => {
-        if (signal.aborted) return;
-        if (!(e.data instanceof ArrayBuffer)) return finish(1003, new ProtocolError("binary_required"));
-        if (!e.data.byteLength) return;
-        if (e.data.byteLength>RECEIVE_BYTES) return finish(1009,new SocketFault("receive_limit",side));
-        const bytes=new Uint8Array(e.data);
-        receivedBytes += bytes.byteLength;
-        if (pending) {
-            pending.resolve(bytes);
-            pending=undefined;
-        } else if (!q.enqueue(bytes)) return finish(1009,new SocketFault("receive_limit",side));
+        if (ended) return;
+        const data=e.data;
+        if (!(data instanceof ArrayBuffer)) return finish(1003, new ProtocolError("binary_required"));
+        if (!data.byteLength) return;
+        if (data.byteLength>RECEIVE_BYTES) return finish(1009,new SocketFault("receive_limit",side));
+        receivedBytes += data.byteLength;
+        if (!receive(new Uint8Array(data))) return finish(1009,new SocketFault("receive_limit",side));
     });
     ws.accept();
     return {
         close, fail: finish, signal,
+        packQueuedTcp() { pack = true; },
         get receivedBytes() { return receivedBytes; },
         prepend(b: Uint8Array) {
-            if (pending && b.byteLength) {
-                if (b.byteLength>RECEIVE_BYTES) throw new SocketFault("receive_limit",side);
-                pending.resolve(b);
-                pending=undefined;
-                return;
-            }
-            if (!q.enqueue(b, true)) throw new SocketFault("receive_limit", side);
+            if (!b.byteLength) return;
+            if (b.byteLength>RECEIVE_BYTES || !receive(b,true)) throw new SocketFault("receive_limit", side);
         },
         read():Promise<Uint8Array|null> {
-            if (signal.aborted) {
+            if (ended) {
                 // Preserve complete upstream frames queued before a transport
                 // loss. Surface the fault on the following read. Never flush
                 // client data after disconnect, overflow or a protocol error.
-                const fault=signal.reason;
-                if (!(fault instanceof PeerClosed) &&
-                    !(upstream && !q.empty && fault instanceof SocketFault && fault.message==="websocket_error")) return Promise.reject(fault);
-                if (!upstream || q.empty) return Promise.resolve(null);
+                if (!(ended instanceof PeerClosed) &&
+                    !(upstream && q && !q.empty && ended instanceof SocketFault && ended.message==="websocket_error")) return Promise.reject(ended);
+                if (!upstream || !q || q.empty) return Promise.resolve(null);
             }
-            if (!q.empty) return Promise.resolve(q.shift());
-            if (pending) return Promise.reject(Error("Concurrent channel read"));
-            pending=Promise.withResolvers<Uint8Array|null>();
-            return pending.promise;
+            if (q && !q.empty) return Promise.resolve(q.shift(pack));
+            if (deliver) return Promise.reject(Error("Concurrent channel read"));
+            return new Promise<Uint8Array|null>(wait);
         },
         write(b: Uint8Array) {
             ensureOpen();
             if (ws.bufferedAmount + b.byteLength > SEND_HIGH) return drain(b);
             send(b);
         }
-    } satisfies ByteChannel & {signal:AbortSignal; readonly receivedBytes:number; fail: typeof finish; prepend(b:Uint8Array):void};
+    } satisfies ByteChannel & {signal:AbortSignal; readonly receivedBytes:number; fail: typeof finish; prepend(b:Uint8Array):void; packQueuedTcp():void};
 }

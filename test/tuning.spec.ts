@@ -1,6 +1,6 @@
 import { it,expect,vi,afterEach } from "vite-plus/test";
 import { planDial,addresses } from "../src/network/dns";
-import { relayName } from "../src/network/tuning";
+import { relayName, readerPercent } from "../src/network/tuning";
 import { connectTcp,webChannel } from "../src/network/gateway";
 import type { ByteChannel } from "../src/network/relay";
 import { Ledger } from "../src/network/ledger";
@@ -92,4 +92,11 @@ it("uses just the reservation statement for a new admission",async()=>{
     expect(prepare).toHaveBeenCalledTimes(2);
     expect(prepare.mock.calls[1][0]).toMatch(/^INSERT INTO vpn_close/);
     expect(run).toHaveBeenCalledTimes(2);
+});
+
+it("keeps non-fleet TCP reader rollout independent of the TCP dial policy",()=>{
+    expect(readerPercent({})).toBe(5);
+    expect(readerPercent({ADAPTIVE_TCP_ENABLED:"true",TCP_READER_PERCENT:"0"})).toBe(0);
+    for(const value of ["1","25","100"])expect(readerPercent({TCP_READER_PERCENT:value})).toBe(Number(value));
+    for(const value of ["","1.1","101","-1","bad"])expect(readerPercent({TCP_READER_PERCENT:value})).toBe(0);
 });

@@ -8,10 +8,15 @@ export interface VlessRequest {
 }
 export class ProtocolError extends Error {}
 const utf8 = new TextDecoder("utf-8", { fatal: true });
+const octets = Array.from({length:256},(_,i)=>i.toString(16).padStart(2,"0"));
 export function formatUuid(bytes: Uint8Array): string {
   if (bytes.length !== 16) throw new ProtocolError("Invalid UUID length");
-  const hex = [...bytes].map((v) => v.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+  let id="";
+  for(let i=0;i<16;i++){
+    if(i===4||i===6||i===8||i===10)id+="-";
+    id+=octets[bytes[i]];
+  }
+  return id;
 }
 export function parseVlessRequest(data: Uint8Array): VlessRequest {
   if (data.length < 24) throw new ProtocolError("Incomplete VLESS header");
@@ -36,7 +41,7 @@ export function parseTarget(data:Uint8Array,offset:number) {
   let address = "";
   if (kind === 1) {
     if (offset + 4 > data.length) throw new ProtocolError("Incomplete IPv4 address");
-    address = [...data.subarray(offset,offset+4)].join("."); offset += 4;
+    address = data[offset]+"."+data[offset+1]+"."+data[offset+2]+"."+data[offset+3]; offset += 4;
   } else if (kind === 2) {
     if (offset >= data.length) throw new ProtocolError("Incomplete domain length");
     const length = data[offset++];

@@ -2,16 +2,15 @@ import {classifyHost,paymentHost,type Profile} from "../fleet/profiles";
 import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../fleet/direct";
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
-import {choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable} from "../fleet/routing";
+import {choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable,inRollout} from "../fleet/routing";
 import {sampleDiagnostic} from "./diagnostics";
-import {inRollout} from "../fleet/routing";
 import {tcpReader} from "./tcp-reader";
 import {configured,type Policy} from "../fleet/model";
 import { connect } from "cloudflare:sockets";
 import { classifyVless, type RouteDecision } from "../vless/hybrid";
 import { ipTarget, xudpChannel, xudpHeader, XUDP_HEADER_LIMIT } from "../vless/xudp";
 import { ProtocolError } from "../vless/protocol";
-import { preferTcp, relayName, type NetworkOptions } from "./tuning";
+import { preferTcp, relayName, readerPercent, type NetworkOptions } from "./tuning";
 import { dnsChannel, dohEndpoint } from "./worker-dns";
 import { routeFor, type Transport } from "./traffic";
 import { addresses, NegativeAnswer, planDial, type DialPlan } from "./dns";
@@ -58,23 +57,32 @@ export function earlyData(protocol:string):Uint8Array {
     try {
         const raw = atob(protocol.replace(/-/g,"+").replace(/_/g,"/"));
         if (raw.charCodeAt(0) !== 0) throw new Error();
-        return Uint8Array.from(raw, c=>c.charCodeAt(0));
+        const bytes = new Uint8Array(raw.length);
+        for (let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
+        return bytes;
     } catch { throw new ProtocolError("Invalid early data"); }
 }
 
 export async function header(client: ByteChannel): Promise<RouteDecision & {xudp?:boolean}> {
-    let first:Uint8Array = new Uint8Array(0);
+    let first:Uint8Array|undefined, scratch:Uint8Array|undefined;
     for (let i = 0; i < XUDP_HEADER_LIMIT; i++) {
         const bytes = await client.read();
         if (!bytes) {
-            if (!first.length) throw new PeerClosed();
+            if (!first?.length) throw new PeerClosed();
             if (first[18]===3) throw new ProtocolError("Disable mux for hybrid transport");
             throw new ProtocolError("Incomplete header");
         }
-        if (!first.length) first=bytes;
+        if (!first?.length) first=bytes;
         else {
-            const joined = new Uint8Array(first.length + bytes.length);
-            joined.set(first); joined.set(bytes,first.length); first = joined;
+            // A fragmented header needs one small buffer, even byte by byte.
+            // Only the completing frame can contain a larger initial payload.
+            const size=first.length+bytes.length;
+            if (!scratch || size>scratch.length) {
+                scratch=new Uint8Array(Math.max(XUDP_HEADER_LIMIT,size));
+                scratch.set(first);
+            }
+            scratch.set(bytes,first.length);
+            first=scratch.subarray(0,size);
         }
         if (first[0] !== 0) throw new ProtocolError("Unsupported VLESS version");
         if (first.length < 19) continue;
@@ -104,7 +112,8 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
     signal.throwIfAborted();
     if (!ips.length) throw Error("TCP connect failed");
     const result = Promise.withResolvers<ByteChannel>();
-    const attempts = ips.slice(0,3).map(()=>new AbortController());
+    const limit = Math.min(ips.length,3);
+    const attempts: AbortController[] = [];
     let done = false, started = 0, failed = 0, restricted = false;
     let stagger: ReturnType<typeof setTimeout> | null = null;
     let lastChance: ReturnType<typeof setTimeout> | null = null;
@@ -120,11 +129,13 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
         result.reject(signal.reason);
     }
     async function start() {
-        if (done || started>=attempts.length) return;
+        if (done || started>=limit) return;
         const index=started++;
+        const attempt=new AbortController();
+        attempts.push(attempt);
         try {
             const began = Date.now();
-            const channel=await dial(ips[index],port,attempts[index].signal);
+            const channel=await dial(ips[index],port,attempt.signal);
             if (done) { await channel.close(); return; }
             finish(index);
             result.resolve(channel);
@@ -136,7 +147,7 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
             if (started===1 && ips.length>1) {
                 clearTimeout(stagger);
                 void start();
-            } else if (failed===2 && restricted && attempts.length===3) {
+            } else if (failed===2 && restricted && limit===3) {
                 // A third public DNS answer can avoid a full relay session.
                 // Only after both primary dials failed, before sending any bytes.
                 lastChance=setTimeout(()=>{
@@ -157,7 +168,7 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
     return result.promise;
 }
 
-async function tcp(hostname: string, port: number, signal: AbortSignal, adaptive=false): Promise<ByteChannel> {
+async function tcp(hostname: string, port: number, signal: AbortSignal, adaptive=false): Promise<ByteChannel & {readerMode?:string}> {
     const socket = connect(hostname.includes(":") ? "["+hostname+"]:"+port : { hostname, port });
     void socket.closed.catch(() => { });
     const close = () => { void socket.close().catch(() => { }); };
@@ -172,7 +183,7 @@ async function tcp(hostname: string, port: number, signal: AbortSignal, adaptive
     finally { clearTimeout(timer); signal.removeEventListener("abort",cancel); }
     const writer = socket.writable.getWriter();
     const reader = tcpReader(socket.readable,adaptive);
-    return {read:reader.read,write(b){return writer.write(b)},close(){reader.release();close()}};
+    return {readerMode:reader.mode,read:reader.read,write(b){return writer.write(b)},close(){reader.release();close()}};
 }
 
 export function relayFrame(key: string, ip: string, port: number, command: 1 | 2 | 3) {
@@ -200,6 +211,7 @@ async function privateUpgrade(stub:DurableObjectStub<PnRelay>,signal:AbortSignal
 
 export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string,primary?:boolean) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>,node?:DirectSession) {
     const client = webChannel(ws);
+    const fleet = configured(tuning);
     const {signal} = client;
     const began=Date.now();
     const timeout = setTimeout(()=>client.fail(1008,new ProtocolError("header_timeout")),10000);
@@ -226,7 +238,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         // connection is never migrated and application bytes are never replayed.
         let profile:Profile|undefined;
         async function openRelay(targetIp:string,cmd:1|2|3,kind:Transport){
-            const table=configured(tuning)?await routingTable(db):null;
+            const table=fleet?await routingTable(db):null;
             signal.throwIfAborted();
             const primary=profile==="payment";
             const containerKey=relayName(v.uuid,primary?undefined:tuning.RELAY_INSTANCE_COUNT);
@@ -271,9 +283,9 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 // On a cold policy cache overlap the read with DNS. An unavailable
                 // fleet must not take direct TCP or Worker DNS offline. openRelay
                 // always obtains a valid policy before choosing an upstream.
-                const [ips,table]=await Promise.all([resolve(v.address,v.port),
-                    configured(tuning)?routingTable(db).catch(()=>undefined):undefined]);
-                if(!table&&configured(tuning)&&v.port!==53&&paymentHost(v.address))throw Error("No eligible relay");
+                const [ips,table]=fleet?await Promise.all([resolve(v.address,v.port),
+                    routingTable(db).catch(()=>undefined)]):[await resolve(v.address,v.port),undefined] as const;
+                if(!table&&fleet&&v.port!==53&&paymentHost(v.address))throw Error("No eligible relay");
                 if(table&&v.port!==53){
                     profile=profileFor(table,v.uuid,v.address,v.port);
                     if(!profile&&canonicalIp(v.address))profile=learnedRoute(db,table,v.uuid,ips[0]);
@@ -314,9 +326,14 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 stage = "tcp-connect";
                 try {
                     const plan = planDial(v.address,v.port,ips,tuning);
-                    const adaptive=!!table&&inRollout("reader",v.uuid,table.policy.tcpRollout);
-                    const channel = await connectTcp(plan?.ips ?? ips,v.port,signal,
-                        (host,port,abort)=>tcp(host,port,abort,adaptive),plan);
+                    const percent=fleet?(table?.policy.tcpRollout??0):readerPercent(tuning);
+                    const adaptive=inRollout("reader",v.uuid,percent);
+                    // The native dial already observes abort and has a hard
+                    // timeout. A single IP needs no extra race or controllers.
+                    const channel = ips.length===1
+                        ? await tcp(ips[0],v.port,signal,adaptive)
+                        : await connectTcp(plan?.ips ?? ips,v.port,signal,
+                            (host,port,abort)=>tcp(host,port,abort,adaptive),plan);
                     direct = true;
                     routeTraffic("tcp");
                     return channel;
@@ -364,16 +381,21 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             const opened = Date.now();
             const slow=opened-setupStart>=1000;
             const timing=slow?sampleDiagnostic("slow:"+colo+":"+backend+":"+transport):
-                configured(tuning)&&Math.random()<0.01?0:undefined;
+                (fleet||direct)&&Math.random()<0.01?0:undefined;
             if (timing!==undefined) {
                 console.info(slow?"[VPN Timing] slow_setup":"[VPN Timing] sample",{
-                    colo, backend, transport, suppressed:timing, admissionMs:admitted-setupStart, dnsMs:resolved-admitted,
+                    colo, backend, transport, reader:"readerMode" in channel?channel.readerMode:undefined,
+                    suppressed:timing, admissionMs:admitted-setupStart, dnsMs:resolved-admitted,
                     connectMs:opened-resolved, totalMs:opened-setupStart
                 });
             }
             stage = "response";
             if (direct) await client.write(new Uint8Array([0,0]));
             client.prepend(v.payload);
+            if (v.command==="tcp" && !profile && v.port!==53) {
+                client.packQueuedTcp();
+                relayChannel?.packQueuedTcp();
+            }
             started = true;
             stage = "relay";
             await relayTcp(source,upstream,lease,ledger,{signal,gameIdle:profile==="game"});

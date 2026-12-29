@@ -73,16 +73,8 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
   // Serialize accounting and renewals only. A slow device must not block
   // microphone traffic in the opposite direction. Each pump still waits for
   // its own write and never replays a partially sent chunk.
-  const reserve=(bytes:number,side:keyof LeaseUsage)=>{
-    if(closed)return;
-    const now=clock();
-    // A synchronous check and increment cannot interleave with the other
-    // pump. Never use this path during a queued or in-flight renewal.
-    if(!queued && lease.expiresAt-now>5 && usage.uploadedBytes+usage.downloadedBytes+bytes<=lease.byteBudget){
-      if(options.gameIdle)lastActivity=now;
-      usage[side]+=bytes;
-      return;
-    }
+  // Only the renewal path captures a packet's size in a queued closure.
+  function reserveLocked(bytes:number,side:keyof LeaseUsage){
     return locked(async()=>{
       if(closed)return;
       if(lease.expiresAt<=clock())throw new Error("lease expired");
@@ -94,8 +86,9 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
       if(options.gameIdle)lastActivity=clock();
       usage[side]+=bytes;
     });
-  };
+  }
   const pump=async(source:ByteChannel,target:ByteChannel,side:keyof LeaseUsage)=>{
+    const upload=side==="uploadedBytes";
     try{
       while(!closed){
         const chunk=await source.read();
@@ -103,9 +96,17 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
         // TCP reads are streams and can exceed the per-write bound.
         for(let i=0;!closed && i<chunk.byteLength;i+=MAX_CHUNK){
           const part=chunk.byteLength<=MAX_CHUNK?chunk:chunk.subarray(i,i+MAX_CHUNK);
-          const reservation=reserve(part.byteLength,side);
-          if(reservation)await reservation;
-          if(closed)break;
+          const bytes=part.byteLength,now=clock();
+          // Both directions share one budget. A synchronous increment cannot
+          // interleave with the other pump. Never overtake a pending renewal.
+          if(!queued && lease.expiresAt-now>5 && usage.uploadedBytes+usage.downloadedBytes+bytes<=lease.byteBudget){
+            if(options.gameIdle)lastActivity=now;
+            if(upload)usage.uploadedBytes+=bytes;
+            else usage.downloadedBytes+=bytes;
+          }else{
+            await reserveLocked(bytes,side);
+            if(closed)break;
+          }
           const write=target.write(part);
           if(write)await write;
         }

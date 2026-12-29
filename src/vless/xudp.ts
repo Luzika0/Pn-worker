@@ -17,8 +17,12 @@ function metaLength(b:Uint8Array, i=0) {
   return n;
 }
 
+function checkSession(bytes:Uint8Array, offset:number, first:boolean) {
+  if (uint16(bytes,offset)!==0 || bytes[offset+2] !== (first?1:2) || bytes[offset+3]!==1) throw unsupported();
+}
+
 function target(meta:Uint8Array, first:boolean) {
-  if (uint16(meta)!==0 || meta[2] !== (first?1:2) || meta[3]!==1) throw unsupported();
+  checkSession(meta,0,first);
   if (!first && meta.length===4) return null; // Original UDP target
   if (meta[4]!==2) throw unsupported();
   const parsed = parseTarget(meta,5);
@@ -98,7 +102,7 @@ export function xudpChannel(client:ByteChannel, initial:{address:string;port:num
       // target. Validate its session, flags and exact datagram boundary before
       // forwarding the view. Leave every following frame for its own check.
       if(!first&&pending.length>=8&&metaLength(pending)===4){
-        target(pending.subarray(2,6),false);
+        checkSession(pending,2,false);
         const end=8+datagramLength(pending,6);
         if(end<=pending.length){
           const frame=end===pending.length?pending:pending.subarray(0,end);

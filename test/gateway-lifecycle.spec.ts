@@ -203,3 +203,15 @@ it("settles a mid-stream client 1006 once and attributes the loss to the client"
     expect(JSON.stringify(warn.mock.calls)).not.toContain("8.8.8.8");
   }finally{warn.mockRestore();peer.close()}
 });
+
+it("handles a byte-at-a-time header followed by a large payload without losing the tail",async()=>{
+  const name=new TextEncoder().encode("a".repeat(63)+".example.org");
+  const prefix=packet(1,[2,name.length,...name]).slice(0,-3);
+  const bytes=Uint8Array.from({length:65537},(_,i)=>i%229);
+  const final=new Uint8Array(bytes.length+1);
+  final[0]=prefix[prefix.length-1];final.set(bytes,1);
+  const result=await read(...Array.from(prefix.slice(0,-1),b=>Uint8Array.of(b)),final);
+  expect(result.request.address).toBe(new TextDecoder().decode(name));
+  expect(result.request.payload.length).toBe(bytes.length);
+  expect(result.request.payload.every((b,i)=>b===bytes[i])).toBe(true);
+});

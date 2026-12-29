@@ -27,6 +27,7 @@ it("keeps the normal reader for excluded accounts and unsupported streams",async
     const read=vi.fn(async()=>({done:false,value:Uint8Array.of(1)}));
     const stream={getReader(options?:unknown){if(options)throw TypeError();return {read}}} as unknown as ReadableStream<Uint8Array>;
     const reader=tcpReader(stream,enabled);
+    expect(reader.mode).toBe(enabled?"fallback":"standard");
     expect(await reader.read()).toEqual(Uint8Array.of(1));
     expect(read).toHaveBeenCalledWith();
     reader.release()
@@ -41,4 +42,49 @@ it("never refunds a missing, excessive, premature or wrong-lease receipt",async(
     await expect(superviseDirect({send(){}} as unknown as WebSocket,channel,lease,service,"8.8.8.8",443)).rejects.toThrow();
     expect(service.release).not.toHaveBeenCalled();expect(service.renew).not.toHaveBeenCalled()
   }
+});
+
+it("reuses full returned views, caps bulk reads at 64 KiB and shrinks after a burst",async()=>{
+  const sizes:number[]=[];
+  let previous:Uint8Array|undefined;
+  const stream={getReader(){
+    return {async read(view:Uint8Array){
+      if(previous && previous.length===view.length)expect(view).toBe(previous);
+      sizes.push(view.length);
+      const returned=sizes.length<=16?view:view.subarray(17,18);
+      previous=returned;
+      return {done:false,value:returned};
+    }};
+  }} as unknown as ReadableStream<Uint8Array>;
+  const reader=tcpReader(stream,true);
+  try {
+    expect(reader.mode).toBe("adaptive");
+    for(let i=0;i<41;i++){
+      const bytes=await reader.read();
+      if(i>=16)expect(bytes?.length).toBe(1);
+    }
+    expect(sizes).toEqual([8,16,32,64,32,16,8].flatMap((k,i)=>Array([4,4,4,12,8,8,1][i]).fill(k*1024)));
+  }finally{reader.release()}
+});
+
+it("respects the isolate buffer limit across concurrency, fallback and a late read",async()=>{
+  const pending=Promise.withResolvers<{done:boolean;value:Uint8Array}>();
+  let standard=0;
+  const stream={getReader(options?:unknown){
+    if(!options)standard++;
+    return {read:()=>pending.promise};
+  }} as unknown as ReadableStream<Uint8Array>;
+  const readers=Array.from({length:2048},()=>tcpReader(stream,true));
+  try{
+    expect(standard).toBe(0);
+    const next=readers[0].read();
+    const fallback=tcpReader(stream,true);
+    expect(standard).toBe(1);
+    fallback.release();
+    readers[0].release();readers[0].release();
+    pending.resolve({done:false,value:Uint8Array.of(1)});
+    expect(await next).toBeNull();
+    readers.push(tcpReader(stream,true),tcpReader(stream,true));
+    expect(standard).toBe(2);
+  }finally{readers.forEach(reader=>reader.release())}
 });

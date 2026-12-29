@@ -1,19 +1,21 @@
-// Standalone, local-only comparison. The peer never connects to a public host.
+// Local workerd TCP -> relay -> WebSocket check. No external destinations or D1.
+// The peer waits for a one-byte echo before sending a bulk transfer with a short tail.
 import {createServer} from "node:net";
 import {once} from "node:events";
 import assert from "node:assert/strict";
 import {build} from "esbuild";
 import {Miniflare,convertV4MiniflareOptions} from "miniflare";
 const blocks=Array.from({length:128},(_,i)=>Buffer.alloc(65536,i));
+const size=blocks.length*65536;
 const server=createServer(peer=>{
   let index=0;
   peer.on("error",()=>peer.destroy());
-  // The tiny request/response must complete before any bulk data is sent.
   peer.write(Buffer.of(123));
-  peer.once("data",()=>{
+  peer.once("data",bytes=>{
+    if(bytes.length!==1||bytes[0]!==123)return peer.destroy();
     function flush(){
       while(index<blocks.length)if(!peer.write(blocks[index++]))return peer.once("drain",flush);
-      peer.end()
+      peer.end(Buffer.of(197,198,199))
     }
     flush()
   })
@@ -22,23 +24,49 @@ server.listen(0,"127.0.0.1");await once(server,"listening");
 const source=`
 import {connect} from "cloudflare:sockets";
 import {tcpReader} from "./src/network/tcp-reader";
+import {webChannel} from "./src/network/channel";
+import {relayTcp} from "./src/network/relay";
 export default {async fetch(req){
   const sock=connect({hostname:"127.0.0.1",port:${server.address().port}});
   await sock.opened;
   const reader=tcpReader(sock.readable,req.url.endsWith("/adaptive"));
-  let frames=0,size=0,largest=0;
-  try{
-    const first=await reader.read();
-    if(first?.length!==1||first[0]!==123)throw Error("short read");
-    await sock.writable.getWriter().write(Uint8Array.of(1));
-    for(;;){
-      const bytes=await reader.read();
-      if(!bytes)break;
-      for(let j=0;j<bytes.length;j++)if(bytes[j]!==((size+j)>>>16))throw Error("corrupt");
-      size+=bytes.length;frames++;largest=Math.max(largest,bytes.length)
+  const writer=sock.writable.getWriter();
+  const tcp={read:reader.read,write:b=>writer.write(b),close(){
+    reader.release();void sock.close().catch(()=>{})
+  }};
+  const [peer,server]=Object.values(new WebSocketPair());
+  const client=webChannel(server);
+  let first=true,frames=0,size=0,largest=0,settled=0;
+  const done=Promise.withResolvers();
+  peer.binaryType="arraybuffer";
+  peer.addEventListener("message",event=>{
+    const bytes=new Uint8Array(event.data);
+    if(first){
+      first=false;
+      if(bytes.length!==1||bytes[0]!==123){done.reject(Error("short read"));peer.close();return}
+      peer.send(bytes);
+      return;
     }
-    return Response.json({frames,size,largest});
-  }finally{reader.release();void sock.close().catch(()=>{})}
+    for(let j=0;j<bytes.length;j++){
+      const i=size+j;
+      if(bytes[j]!== (i<${size} ? i>>>16 : 197+i-${size})){
+        done.reject(Error("corrupt at "+i));peer.close();return
+      }
+    }
+    size+=bytes.length;frames++;largest=Math.max(largest,bytes.length)
+  });
+  peer.addEventListener("close",()=>done.resolve());
+  peer.accept();
+  const lease={id:"local",sessionId:"loop",generation:1,expiresAt:100,byteBudget:${size+5}};
+  const service={
+    async renew(){throw Error("unexpected renewal")},
+    async release(_,u){
+      if(u.uploadedBytes!==1||u.downloadedBytes!==${size+4})throw Error("wrong byte totals");
+      settled++;
+    }
+  };
+  await Promise.all([relayTcp(client,tcp,lease,service,{now:()=>1,signal:client.signal}),done.promise]);
+  return Response.json({frames,size,largest,settled,reader:reader.mode});
 }}`;
 let mf;
 try{
@@ -51,8 +79,11 @@ try{
     const response=await mf.dispatchFetch("http://localhost/"+mode,{signal:AbortSignal.timeout(10000)});
     assert.equal(response.status,200);
     const result=await response.json();
-    assert.equal(result.size,blocks.length*65536);
-    if(mode==="adaptive")assert.ok(result.largest<=32768);
+    assert.equal(result.size,size+3);
+    assert.equal(result.settled,1);
+    assert.equal(result.reader,mode==="adaptive"?"adaptive":"standard");
+    assert.ok(result.frames>0);
+    if(mode==="adaptive")assert.ok(result.largest<=65536);
     console.log(mode,result)
   }
 }finally{server.close();await mf?.dispose()}

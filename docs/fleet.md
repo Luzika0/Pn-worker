@@ -195,11 +195,19 @@ Use the same optional build flags and secret file as your existing deployment. R
 
 ### Keep the current VPN profile
 
-Open **Infrastructure → Routing settings → TCP performance & direct profiles**. Adaptive Worker TCP starts at 5% of accounts on configured fleets. Set it to 0 for default reads. The sample is stable per account and independent of the relay rollout. The reader adjusts between 8 and 32 KiB as data arrives. It returns short reads immediately. Each isolate limits reserved adaptive buffers to 16 MiB. Unsupported streams and overflow use the ordinary reader.
+Open **Infrastructure → Routing settings → TCP performance & direct profiles**. Adaptive Worker TCP defaults to 5% of accounts. Existing percentages are preserved. Set it to 0 to return to standard reads on new connections. The sample is stable per account and independent of both relay routing and direct VPS profiles. If a configured fleet cannot load its policy, its TCP reader falls back to standard reads.
+
+Without a fleet, the same 5% default applies. To change it, add `TCP_READER_PERCENT: bindings.text("25")` to the Worker env in your managed configuration and redeploy. Use an integer from 0 through 100. An invalid value disables the adaptive reader. `ADAPTIVE_TCP_ENABLED` controls handshake timing separately.
+
+Each selected download starts with an 8 KiB buffer. Four consecutive large reads double the capacity up to 64 KiB. Eight small reads halve it. The reader immediately returns whatever is available, including a single byte. An isolate reserves at most 16 MiB for these buffers. Each connection reuses its own views after the previous write completes. Unsupported streams and overflow use the ordinary reader.
+
+For ordinary TCP the gateway also combines small messages already queued behind a write, up to 16 KiB. This happens with either reader and adds no flush timer. UDP, XUDP, DNS on port 53, and matched game and payment profiles skip this additional packing. To revert changes shared by both readers, roll back to the previous Worker version.
 
 With the migration, an unbatched final release settles usage and clears the last IP with one submitted SQL statement. The database still runs the accounting triggers. Account batching and lease deadlines are unchanged. Repeated gateway errors with the same signature are sampled per isolate over ten seconds. The next matching log includes a suppressed count. Use platform outcomes and connection tests to judge reliability.
 
-Run `node scripts/check-tcp-reader.mjs` on Node 24 after installing project dependencies. This loopback test checks a one-byte reply and every byte of an 8 MiB download in workerd. Compare read counts separately from deployed CPU. Keep traffic volumes comparable and check CPU per GiB, P99, connection setup, connection failures and call stability before increasing the percentage.
+Run `node scripts/check-tcp-reader.mjs` on Node 24 after installing dependencies. It measures bulk WebSocket messages received in workerd. A TCP peer waits for a one-byte echo, sends 8 MiB followed by a three-byte tail, and closes. Both readers must deliver every byte in order and settle both directions exactly once.
+
+For a live comparison, check the `reader` field in sampled `[VPN Timing]` logs for Worker TCP. It identifies `standard`, `adaptive`, or `fallback` when the selected stream or memory budget required the default reader. Compare similar traffic by location and Worker version. Check CPU per GiB, CPU P99, connection failures, setup latency, quota totals and calls before widening the rollout. WebSocket message counts measure forwarding work. CPU savings require a production measurement.
 
 ### Offer an optional second profile
 

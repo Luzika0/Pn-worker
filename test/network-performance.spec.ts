@@ -162,3 +162,16 @@ it("checks an empty D1 schema and sweeps expired history in batches without touc
   expect((await db.prepare("SELECT uuid,ip,used FROM vpn_meter ORDER BY uuid").all()).results)
     .toEqual([{uuid:"live",ip:"192.0.2.2",used:100},{uuid:"old",ip:"",used:1010}]);
 });
+
+it("opens the third address only after both previous dials failed and one was restricted",async()=>{
+  const winner=channel();
+  const attempts:string[]=[];
+  const answer=await connectTcp([...ips,"9.9.9.9"],443,new AbortController().signal,async host=>{
+    attempts.push(host);
+    if(host===ips[0])throw Error("proxy request failed");
+    if(host===ips[1])throw Error("connection refused");
+    return winner;
+  });
+  expect(answer).toBe(winner);
+  expect(attempts).toEqual([...ips,"9.9.9.9"]);
+});

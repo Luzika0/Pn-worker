@@ -103,6 +103,8 @@ For a Cloudflare location warning, compare the same version and time range in **
 
 Run `node scripts/bench-relay.mjs` from the project root with Node 24 to compare relay CPU on the same machine across versions. It checks byte totals and settlement on synthetic streams and measures XUDP Keep parsing separately. It excludes actual sockets, D1 and Worker runtime overhead. In production, compare CPU per request, CPU P99 and relayed bytes for equivalent traffic. Routine direct TCP fallback messages are sampled at 1%. Accounting still covers all metered traffic.
 
+Run `node scripts/check-tcp-reader.mjs` to count WebSocket messages for a local TCP download with both readers and verify delivery through the relay. See [adaptive TCP settings and rollback](docs/fleet.md#keep-the-current-vpn-profile) for fleet and standalone Workers. Increasing the WebSocket upgrade timeout changes how long a connection attempt can take. It leaves forwarding work per message unchanged.
+
 After deploying with the production D1 binding, `GATEWAY_MODE=managed` and your existing secrets, check `/ready` and run these in Git Bash from the device allowed by the account. Use a dedicated active test UUID. The test consumes metered traffic.
 
 ```bash
