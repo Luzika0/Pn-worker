@@ -90,12 +90,18 @@ export async function superviseDirect(ws:WebSocket,client:ByteChannel,initial:Le
   const decoder=new TextDecoder();
   ws.send(JSON.stringify({kind:"tcp",ip,port,lease:grant(),fallback:true}));
   for(;;){
-    const timer=setTimeout(()=>{void client.close(1011)},Math.max(0,lease.expiresAt*1000-Date.now()+2000));
+    // Match the agent's six-second report window. Only a final receipt on
+    // the authenticated control socket can settle after expiry. Never extend the
+    // data grant or allow a late renewal or fallback.
+    let timedOut=false;
+    const timer=setTimeout(()=>{timedOut=true;void client.close(1011)},Math.max(0,lease.expiresAt*1000-Date.now()+6000));
     let b;
     try{b=await client.read()}finally{clearTimeout(timer)}
     // On missing or ambiguous receipts keep the reservation charged. Never
     // refund unreported bytes or replay a renewal that may have committed.
-    if(!b||b.length>256)throw Error("session closed");
+    if(timedOut)throw Error("receipt_timeout");
+    if(!b)throw Error("missing_receipt");
+    if(b.length>256)throw Error("invalid renewal");
     const r=JSON.parse(decoder.decode(b));
     // One handback before data or renewal. Never accept a replacement
     // address, port or grant from the agent. Keep the original reservation.

@@ -101,3 +101,27 @@ it("allows a first-dial handback only before usage with an unexpired original gr
   expect(service.release).not.toHaveBeenCalled();
   expect(service.renew).not.toHaveBeenCalled()
 });
+
+it("accepts a delayed final receipt without allowing any new traffic after expiry",async()=>{
+  vi.useFakeTimers();
+  try{
+    vi.setSystemTime(100000);
+    const lease:Lease={id:"receipt",byteBudget:8192,generation:1,sessionId:"s",expiresAt:101};
+    const service={release:vi.fn(),renew:vi.fn()};
+    const response=Promise.withResolvers<Uint8Array|null>();
+    const channel={read:()=>response.promise,write(){},close(){response.resolve(null)}};
+    const ws={send:vi.fn()} as unknown as WebSocket;
+    const session=superviseDirect(ws,channel,lease,service,"8.8.8.8",443);
+    const encode=(kind:string)=>new TextEncoder().encode(JSON.stringify({kind,id:lease.id,up:20,down:30}));
+    await vi.advanceTimersByTimeAsync(4800);
+    response.resolve(encode("end"));await session;
+    expect(service.release).toHaveBeenCalledExactlyOnceWith(lease,{uploadedBytes:20,downloadedBytes:30});
+    await expect(superviseDirect(ws,{...channel,read:async()=>encode("renew")},lease,service,"8.8.8.8",443)).rejects.toThrow("invalid renewal");
+    const waiting=Promise.withResolvers<null>();
+    const late=superviseDirect(ws,{...channel,read:()=>waiting.promise,close(){waiting.resolve(null)}},lease,service,"8.8.8.8",443);
+    const timeout=expect(late).rejects.toThrow("receipt_timeout");
+    await vi.advanceTimersByTimeAsync(2201);await timeout;
+    expect(service.renew).not.toHaveBeenCalled();
+    expect(service.release).toHaveBeenCalledOnce();
+  }finally{vi.useRealTimers()}
+});

@@ -4,7 +4,7 @@ import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../f
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
 import {acquirePending,pendingScope,releasePending,checkRetry,recordTimeout,recovered,retryToken,waitForRetry} from "./tcp-retry";
-import {rememberEmptyTcp,severeBurst,retryBurst,hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable,inRollout} from "../fleet/routing";
+import {rememberEmptyTcp,severeBurst,retryBurst,hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,udp443Preference,RelayUnavailable,inRollout} from "../fleet/routing";
 import {sampleDiagnostic} from "./diagnostics";
 import {tcpReader} from "./tcp-reader";
 import {configured,type Policy} from "../fleet/model";
@@ -33,7 +33,7 @@ const safeReasons = new Set([
     ...policy, "Extensions unsupported", "Incomplete header", "Disable mux for hybrid transport", "Unsupported VLESS version",
     "Unsupported VLESS command", "Invalid domain encoding", "Invalid domain length", "Invalid early data",
     "No eligible relay", "DNS unavailable", "Relay unavailable", "Relay listener unavailable",
-    "invalid renewal", "Invalid port", "Unsupported address type", "header_timeout",
+    "invalid renewal", "receipt_timeout", "missing_receipt", "Invalid port", "Unsupported address type", "header_timeout",
     "Invalid XUDP datagram", "Incomplete XUDP frame", "XUDP target limit",
     "binary_required", "receive_limit", "write_backpressure", "websocket_error", "relay_closed_early",
 ]);
@@ -253,7 +253,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             signal.throwIfAborted();
             const primary=profile==="payment";
             const containerKey=relayName(v.uuid,primary?undefined:tuning.RELAY_INSTANCE_COUNT);
-            const preference=cmd===1&&table?tcpPreference(table,v.uuid,colo,containerKey,profile):undefined;
+            const preference=cmd===1&&table?tcpPreference(table,v.uuid,colo,containerKey,profile):
+                cmd===2&&kind==="udp-443"&&table?udp443Preference(table,v.uuid,colo,containerKey,profile):undefined;
             const {target,value}=table&&table.policy.mode!=="off"
               ?await choose(table,v.uuid,colo,signal,(node,attempt)=>node
                 ?signedOpen(tuning,node,"relay",attempt)

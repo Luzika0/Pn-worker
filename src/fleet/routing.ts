@@ -161,26 +161,41 @@ export async function signedOpen(env:FleetEnv,n:RelayNode,kind:"relay"|"health",
   return {res,key:(await mac(key,"service")).slice(0,32),httpMs}
 }
 // Upgrade health alone misses an upstream which accepts the WebSocket
-// but repeatedly drops it before returning any TCP payload. Limit that
+// but repeatedly drops it before returning payload. Limit that
 // feedback to this account, policy revision and colo. Never replay traffic.
 const losses=new Map<number,{name:string;until:number;repeated:boolean}>();
 export function tcpPreference(s:Snapshot,caller:string,colo:string,containerKey:string,profile?:Profile){
+  return relayPreference(s,caller,colo,containerKey,profile,false)
+}
+export function udp443Preference(s:Snapshot,caller:string,colo:string,containerKey:string,profile?:Profile){
+  if(profile||s.nodes.length<2)return;
+  return relayPreference(s,caller,colo,containerKey,profile,true)
+}
+function relayPreference(s:Snapshot,caller:string,colo:string,containerKey:string,profile:Profile|undefined,udp:boolean){
   const p=s.policy;
   if(p.mode==="off"||profile==="payment"||profile==="game"&&p.gameTarget!=="auto"||
     p.mode!=="vps-only"&&hash("canary:"+caller)*100>=p.canary)return;
-  const key=hash("loss:"+s.revision+":"+colo+":"+caller);
+  const key=hash((udp?"udp443:":"loss:")+s.revision+":"+colo+":"+caller);
   const backend=(target:Target)=>target?.id??containerKey;
   return {
     order(order:Target[],now=time()){
       const last=losses.get(key);
       if(order.length>1&&last?.repeated&&last.until>now&&last.name===backend(order[0])){
+        if(udp){
+          // Never turn a UDP failure into an extra Container attempt or
+          // route around a pinned choice. Only swap two eligible VPSs.
+          if(!order[0]||!order[1])return order;
+          const suppressed=sampleDiagnostic("udp443-switch:"+last.name+":"+colo);
+          if(suppressed!==undefined)console.info("[VPN Relay] UDP 443 alternate",{colo,suppressed});
+          return [order[1],order[0],...order.slice(2)]
+        }
         return [...order.slice(1),order[0]];
       }
       return order;
     },
     observe(target:Target,code:number|undefined,receivedBytes:number,elapsedMs:number,now=time()){
       // The internal VLESS service sends a two-byte acknowledgement.
-      if(code!==1006||receivedBytes>2||elapsedMs>5000)return;
+      if(code!==1006||receivedBytes>2||elapsedMs>(udp?1000:5000)||(udp&&!target))return;
       const name=backend(target),last=losses.get(key);
       const repeated=!!last&&last.name===name&&last.until>now;
       if(losses.size>=2048&&!last)losses.delete(losses.keys().next().value!);

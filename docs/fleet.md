@@ -258,6 +258,10 @@ Use Workers Logs to compare the following observations.
 - `[Fleet] HTTPS probe` measures the signed monitoring request, including its HTTP round trip. It runs independently of the customer path.
 - `[VPN Handoff] ready` samples signed VPS WebSocket setup and the separate D1 ticket write. It includes slow setups more often. `[VPN Handoff] fallback` records unsuccessful upgrades before any application bytes are sent. These timings exclude the subsequent destination dial. Automatic routing uses local smoothed upgrade times once all eligible nodes have at least three samples from this edge location, with the latest less than two minutes old. Otherwise the usual routing estimates apply. A new enrollment starts with fresh measurements.
 
+Two abnormal VPS closes (1006) within 15 seconds, each within one second of opening and before any UDP reply on port 443, favor the other eligible VPS for the next ordinary UDP 443 connections for up to 15 seconds. This decision applies per account, Worker isolate, location and policy revision. It preserves the Container order and excludes game and payment profiles. Traffic is never replayed. Look for `[VPN Relay] UDP 443 alternate`.
+
+The direct control socket waits up to six seconds after a lease expires for the agent’s final receipt. During that grace period the data grant remains expired. Late renewals and handbacks are rejected. A missing receipt leaves the reservation charged and produces `missing_receipt` or `receipt_timeout`.
+
 ### Adaptive Worker reads
 
 Open **Infrastructure → Routing settings → TCP performance & hybrid profiles**. Adaptive Worker TCP defaults to 5% of accounts. Existing percentages are preserved. Set it to 0 to return to standard reads on new connections. The sample is stable per account and independent of both relay routing and direct VPS profiles. If a configured fleet cannot load its policy, its TCP reader falls back to standard reads.

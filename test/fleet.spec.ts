@@ -936,3 +936,31 @@ it("compares only fresh, authenticated setup timings from the same location and 
   nodes[0].generation++;
   expect(localLatency(nodes,"PNH",now)).toBe(nodes);
 });
+
+import {udp443Preference} from "../src/fleet/routing";
+it("changes only the next ordinary UDP 443 relay after repeated immediate abnormal closes",async()=>{
+  const s=table(),account="udp-fixture",colo="SIN",shard="private";
+  const pref=udp443Preference(s,account,colo,shard)!;
+  const ranked=rank(s,account,colo,now,new Map(),shard);
+  const [first,other]=ranked;
+  expect(first).toBeTruthy();expect(other).toBeTruthy();
+  pref.observe(first,1006,2,70,now);
+  pref.observe(first,1006,3,90,now);
+  pref.observe(first,1006,0,1001,now);
+  pref.observe(first,1000,0,50,now);
+  expect(pref.order(ranked,now)).toEqual(ranked);
+  pref.observe(first,1006,0,150,now);
+  expect(pref.order(ranked,now)).toEqual([other,first,null]);
+  expect(pref.order([first,null],now)).toEqual([first,null]);
+  expect(pref.order([null,first,other],now)).toEqual([null,first,other]);
+  expect(tcpPreference(s,account,colo,shard)!.order(ranked,now)).toEqual(ranked);
+  expect(udp443Preference(s,"another",colo,shard)!.order(ranked,now)).toEqual(ranked);
+  expect(udp443Preference(s,account,colo,shard,"payment")).toBeUndefined();
+  expect(udp443Preference(s,account,colo,shard,"game")).toBeUndefined();
+  const open=vi.fn(async()=>"ok");
+  expect((await choose(s,account,colo,new AbortController().signal,open,new Map(),shard,undefined,pref)).target).toBe(other);
+  expect(open).toHaveBeenCalledOnce();
+  expect(pref.order(ranked,now+15)).toEqual(ranked);
+  expect(pref.order([first,other],now)).toEqual([other,first]);
+  expect(udp443Preference({...s,revision:s.revision+1},account,colo,shard)!.order(ranked,now)).toEqual(ranked);
+});
