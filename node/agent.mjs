@@ -23,7 +23,14 @@ export function verifier({id,key},clock=epoch){
     return mac(key,"proof:"+header)
   }
 }
-const fail=(socket,status=403)=>socket.end("HTTP/1.1 "+status+" Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+// Upgraded HTTP sockets can be half open. After flushing the final bytes,
+// free the session even if the other peer never returns a FIN.
+function finishSocket(socket,reply){
+  if(socket.destroyed)return;
+  socket.setTimeout(5000,()=>socket.destroy());
+  socket.end(reply,()=>socket.destroy())
+}
+const fail=(socket,status=403)=>finishSocket(socket,"HTTP/1.1 "+status+" Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
 export function proxy(config,state,upstream={hostname:"vpn",port:8080}){
   const verify=verifier(config);
   const direct=directIngress(config,state);
@@ -35,6 +42,13 @@ export function proxy(config,state,upstream={hostname:"vpn",port:8080}){
   server.on("upgrade",(req,socket,head)=>{
     socket.on("error",()=>socket.destroy());
     if(req.url==="/direct")return direct(req,socket,head);
+    if(req.url==="/hybrid"){
+      const ip=req.headers["x-pn-peer"];
+      if(typeof ip!=="string"||ip.length>45)return fail(socket);
+      const proof=verify("hybrid:"+ip,req.headers["x-pn-auth"]);
+      if(!proof)return fail(socket);
+      return direct(req,socket,head,proof)
+    }
     const key=req.headers["sec-websocket-key"];
     const proof=req.method==="GET"&&req.url==="/relay"&&verify("relay",req.headers["x-pn-auth"]);
     if(!proof||req.headers.upgrade?.toLowerCase()!=="websocket"||req.headers["sec-websocket-version"]!=="13"||
@@ -58,11 +72,11 @@ export function proxy(config,state,upstream={hostname:"vpn",port:8080}){
       stream.setTimeout(0);
       socket.setTimeout(0);
       stream.on("error",()=>socket.destroy());
-      stream.on("close",()=>socket.end());
+      stream.on("close",()=>finishSocket(socket));
       socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "+accept+"\r\nX-PN-Proof: "+proof+"\r\n\r\n");
       if(first.length)socket.write(first);
       // Native stream backpressure in each direction. No whole-message buffers.
-      socket.pipe(stream).pipe(socket)
+      socket.pipe(stream).pipe(socket,{end:false})
     });
     rust.end()
   });
@@ -96,7 +110,7 @@ function cpu(){
   return {idle,total}
 }
 export async function report(config,state,sample,post=fetch){
-  const body=JSON.stringify(sample),stamp=Date.now().toString();
+  const body=JSON.stringify({...sample,installedLimit:config.limit}),stamp=Date.now().toString();
   const response=await post(config.origin+"/api/portal/nodes/"+config.id+"/heartbeat",{
     method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),body,
     headers:{"Content-Type":"application/json","X-PN-Time":stamp,"X-PN-Auth":mac(config.key,"beat:"+config.id+":"+stamp+":"+body)}

@@ -37,6 +37,7 @@ point() {
   mv -Tf "$base/$2.new" "$base/$2"
 }
 old=$(readlink -f current || true)
+sync_limit=0
 case ${1:-} in
   --rollback)
     [[ -f previous/node.env && -f current/node.env ]] || exit 1
@@ -48,7 +49,12 @@ case ${1:-} in
   --update)
     [[ -f current/node.env ]] || exit 1
     release=$2
-    if grep -qx "RELEASE=$release" current/node.env; then exit 0; fi ;;
+    if [[ "${3:-}" == --sync-limit && $# == 3 ]]; then
+      sync_limit=1
+    elif [[ $# != 2 ]]; then
+      echo "Usage: --update RELEASE [--sync-limit]" >&2
+      exit 1
+    elif grep -qx "RELEASE=$release" current/node.env; then exit 0; fi ;;
   *)
     origin=${1:-}; id=${2:-}; release=${3:-}
     [[ "$origin" =~ ^https://[A-Za-z0-9.-]+$ && "$id" =~ ^[a-f0-9]{24}$ ]] || exit 1
@@ -81,11 +87,30 @@ else
     "$origin/api/portal/nodes/$id/join" > "$work/config.json"
   unset token
 fi
-python3 - "$work" "$release" <<'PY'
+python3 - "$work" "$release" "$sync_limit" <<'PY'
 from pathlib import Path
 import sys,json,re
 p=Path(sys.argv[1])
 c=json.loads((p/'config.json').read_text())
+if sys.argv[3]=='1':
+    # Manual host opt-in only. Require a fresh, signed, drained update
+    # for this exact node and version. Never log secrets or rotate the ID.
+    import urllib.request,time,hmac,hashlib
+    class LocalOrigin(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args): return None
+    stamp=str(int(time.time()*1000))
+    def mac(text):
+        return hmac.new(c['key'].encode(),text.encode(),hashlib.sha256).hexdigest()
+    request=urllib.request.Request(c['origin']+'/api/portal/nodes/'+c['id']+'/release',
+        headers={'X-PN-Time':stamp,'X-PN-Auth':mac('update:'+c['id']+':'+stamp)})
+    with urllib.request.build_opener(LocalOrigin()).open(request,timeout=12) as r:
+        response=json.load(r)
+    limit=response.get('limit')
+    if (response.get('release')!=sys.argv[2] or type(limit)!=int or not 32<=limit<=10000 or
+        not hmac.compare_digest(mac('capacity:'+stamp+':'+sys.argv[2]+':'+str(limit)),response.get('capacityProof',''))):
+        raise SystemExit('Select Update, wait for zero sessions and a fresh heartbeat, then retry.')
+    print('Approved installed capacity:',c['limit'],'->',limit)
+    c['limit']=limit
 c['version']=sys.argv[2]
 if not re.fullmatch('[0-9a-f]{24}',c['id']) or not re.fullmatch('[0-9a-f]{64}',c['key']): raise ValueError()
 if not re.fullmatch('[a-z0-9.-]+',c['host']) or not re.fullmatch(r'https://[a-z0-9.-]+',c['origin']): raise ValueError()

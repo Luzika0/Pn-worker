@@ -110,11 +110,11 @@ export async function directSession(client,config,peer,open=(url,options)=>new W
       decision=JSON.parse(raw)
     }
     clearTimeout(timer);
-    if(payload===undefined||decision?.kind==="gateway"){
+    const useGateway=async()=>{
       if(payload?.length)await send(ctl,payload);
       await Promise.race([bridge(read,ctl),bridge(commands,client)]);
-      return
-    }
+    };
+    if(payload===undefined||decision?.kind==="gateway")return await useGateway();
     check(decision?.kind==="tcp"&&decision.port===head.readUInt16BE(19));
     function grant(g){
       check(Number.isSafeInteger(g.byteBudget)&&g.byteBudget>0&&g.byteBudget<=16777216&&
@@ -142,9 +142,18 @@ export async function directSession(client,config,peer,open=(url,options)=>new W
       tcp=dialTcp(decision.ip,decision.port);
       const cancel=()=>tcp.destroy();
       signal.addEventListener("abort",cancel,{once:true});
-      const timeout=setTimeout(cancel,Math.min(8000,(first.expiresAt-now())*1000));
+      const timeout=setTimeout(cancel,Math.min(decision.fallback===true?3000:8000,(first.expiresAt-now())*1000));
       try{
         await Promise.race([once(tcp,"connect"),once(tcp,"close").then(()=>{throw Error("closed")})]);
+      }catch(error){
+        // A single handback is allowed only before acknowledging the client
+        // or sending a single payload byte. The original grant stays in force.
+        tcp.destroy();
+        if(decision.fallback!==true||signal.aborted||control.signal.aborted||first.expiresAt<=now()+5)throw error;
+        started=true;
+        const reply=await report("fallback",first,{uploadedBytes:0,downloadedBytes:0});
+        check(reply.kind==="gateway");
+        return await useGateway()
       }finally{clearTimeout(timeout);signal.removeEventListener("abort",cancel)}
       signal.throwIfAborted();control.signal.throwIfAborted();check(first.expiresAt>now());
       await send(client,Buffer.from([0,0]));
@@ -172,12 +181,18 @@ export async function directSession(client,config,peer,open=(url,options)=>new W
 
 export function directIngress(config,state){
   const server=new WebSocketServer({noServer:true,maxPayload:1048576,perMessageDeflate:false,clientTracking:false});
-  return (req,socket,head)=>{
+  const proofs=new WeakMap();
+  server.on("headers",(headers,req)=>{
+    const proof=proofs.get(req);
+    if(proof)headers.push("X-PN-Proof: "+proof)
+  });
+  return (req,socket,head,proof)=>{
     const peer=canonicalIp(String(req.headers["x-pn-peer"]??""));
     if(!peer||!state.direct||!state.ready||state.until<=now()||state.sessions>=state.max||
        req.method!=="GET"||req.headers.origin&&req.headers.origin!=="https://"+config.host||req.headers["sec-websocket-protocol"]){
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");return
     }
+    if(proof)proofs.set(req,proof);
     server.handleUpgrade(req,socket,head,client=>{
       state.sessions++;
       client.once("close",()=>{state.sessions--});

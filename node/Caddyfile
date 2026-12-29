@@ -11,7 +11,7 @@
       header_up X-PN-Peer {http.request.remote.host}
     }
   }
-  @relay path /relay /health
+  @relay path /relay /health /hybrid
   handle @relay {
     reverse_proxy agent:9080
   }

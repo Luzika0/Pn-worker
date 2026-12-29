@@ -28,6 +28,7 @@ test("heartbeat signs the exact body, expires admission and ignores docker netwo
   assert.deepEqual(counters,{rx:10,tx:20});
   assert.throws(()=>netCounters("lo: 0 0 0 0 0 0 0 0 0"));
   await report(config,state,counters,async(url,init)=>{
+    assert.equal(JSON.parse(init.body).installedLimit,100);
     assert.equal(init.headers["X-PN-Auth"],mac(config.key,"beat:"+config.id+":"+init.headers["X-PN-Time"]+":"+init.body));
     return Response.json({max:200,accept:true})
   });
@@ -149,4 +150,76 @@ for(const cmd of [1,2,3])test("gateway forwarding preserves the first bytes with
   await once(client,"open");client.send(all);
   assert.deepEqual((await once(client,"message"))[0],response);
   client.close();await done.promise
+});
+
+test("a rejected upstream cannot permanently occupy the last relay slot",{timeout:4000},async t=>{
+  const state={ready:true,until:now()+30,sessions:0,max:1};
+  const reject=http.createServer((_,res)=>res.writeHead(503).end());
+  reject.listen(0,"127.0.0.1");await once(reject,"listening");
+  const api=proxy(config,state,{hostname:"127.0.0.1",port:reject.address().port});
+  api.listen(0,"127.0.0.1");await once(api,"listening");
+  const peer=net.connect({host:"127.0.0.1",port:api.address().port,allowHalfOpen:true});
+  t.after(()=>{peer.destroy();api.close();reject.close()});
+  peer.write(["GET /relay HTTP/1.1","Host: localhost","Connection: Upgrade","Upgrade: websocket",
+    "Sec-WebSocket-Version: 13","Sec-WebSocket-Key: "+randomBytes(16).toString("base64"),
+    "X-PN-Auth: "+auth("relay"),"",""].join("\r\n"));
+  assert.match((await once(peer,"data"))[0].toString(),/^HTTP\/1.1 502/);
+  await once(peer,"end");
+  for(let i=0;state.sessions&&i<25;i++)await new Promise(r=>setTimeout(r,10));
+  assert.equal(state.sessions,0);
+  assert.equal(peer.writable,true)
+});
+
+test("a refused node TCP dial hands the first payload back to the gateway once",{timeout:5000},async t=>{
+  const ingress=new WebSocketServer({host:"127.0.0.1",port:0});
+  const ctl=new WebSocketServer({host:"127.0.0.1",port:0});
+  await Promise.all([once(ingress,"listening"),once(ctl,"listening")]);
+  t.after(()=>{for(const s of [ingress,ctl]){for(const ws of s.clients)ws.terminate();s.close()}});
+  const done=Promise.withResolvers(),host=Buffer.from("example.org");
+  const head=Buffer.concat([Buffer.alloc(18),Buffer.from([1,1,187,2,host.length]),host]);
+  const first=Buffer.from("hello"),sent=[];
+  ctl.on("connection",ws=>{
+    ws.send("b".repeat(48));let index=0;
+    ws.on("message",b=>{
+      if(++index===1)return;
+      if(index===2){
+        assert.deepEqual(b,head);
+        return ws.send(JSON.stringify({kind:"tcp",port:443,ip:"8.8.8.8",fallback:true,
+          lease:{id:"one",generation:1,expiresAt:now()+28,byteBudget:4194304}}))
+      }
+      if(index===3){
+        assert.deepEqual(JSON.parse(b),{kind:"fallback",id:"one",up:0,down:0});
+        return ws.send('{"kind":"gateway"}')
+      }
+      sent.push(b);ws.send(Buffer.of(0,0,1))
+    })
+  });
+  ingress.on("connection",c=>directSession(c,config,"203.0.113.10",
+    (_,opts)=>new WebSocket("ws://127.0.0.1:"+ctl.address().port,opts),
+    ()=>{const sock=new net.Socket();setImmediate(()=>sock.destroy());return sock})
+    .then(done.resolve,done.reject));
+  const c=new WebSocket("ws://127.0.0.1:"+ingress.address().port);
+  await once(c,"open");c.send(Buffer.concat([head,first]));
+  assert.deepEqual((await once(c,"message"))[0],Buffer.of(0,0,1));
+  c.close();await done.promise;
+  assert.deepEqual(sent,[first])
+});
+
+test("hybrid upgrade requires a fresh signature bound to the true peer",{timeout:4000},async t=>{
+  const state={ready:true,until:now()+60,max:4,sessions:0,direct:true};
+  const srv=proxy(config,state);
+  srv.listen(0,"127.0.0.1");await once(srv,"listening");
+  t.after(()=>srv.close());
+  const ip="203.0.113.10",token=auth("hybrid:"+ip);
+  const open=(peer,auth)=>new WebSocket("ws://127.0.0.1:"+srv.address().port+"/hybrid",{
+    headers:{"X-PN-Peer":peer,"X-PN-Auth":auth}});
+  for(const [peer,h] of [[ip,"invalid"],[ip,auth("relay")],["203.0.113.20",token]])
+    await assert.rejects(once(open(peer,h),"open"),/403/);
+  const ws=open(ip,token);
+  const proof=once(ws,"upgrade");
+  await once(ws,"open");
+  assert.equal((await proof)[0].headers["x-pn-proof"],mac(config.key,"proof:"+token));
+  ws.close();await once(ws,"close");
+  await assert.rejects(once(open(ip,token),"open"),/403/);
+  assert.equal(state.sessions,0)
 });
