@@ -2,11 +2,13 @@ import {billingPeriod} from "../network/traffic";
 import {canonicalIp,isAllowedDestination} from "../security/destination";
 import {HttpError} from "../portal/accounts";
 import {sha256,sameSecret,randomHex} from "../portal/crypto";
-import {GB,check,configured,defaults,dnsReady,hostname,integer,mac,nodeKey,release,snapshot,settings,
+import {GB,check,configured,defaults,directCapable,dnsReady,hostname,integer,mac,nodeKey,release,snapshot,settings,
   time,unavailable,cycleUsage,exhausted,type Body,type FleetEnv,type RelayNode,type Snapshot} from "./model";
 import {invalidate,signedOpen} from "./routing";
 
-const row=(db:D1Database,id:string)=>db.prepare("SELECT * FROM pn_nodes WHERE id=? AND state!='revoked'").bind(id).first<RelayNode>();
+const row=(db:D1Database,id:string)=>db.prepare(`SELECT *,
+  (SELECT installed FROM pn_node_limits WHERE node=pn_nodes.id AND generation=pn_nodes.generation) AS installed_limit
+  FROM pn_nodes WHERE id=? AND state!='revoked'`).bind(id).first<RelayNode>();
 const json=(raw:string)=>{
   let obj;
   try{obj=JSON.parse(raw)}catch{throw new HttpError(400,"Invalid message")}
@@ -81,11 +83,13 @@ export async function nodeEndpoint(db:D1Database,env:FleetEnv,id:string,action:s
   if(action==="release"){
     check(await sameSecret(auth,await mac(key,"update:"+id+":"+stamp)),"Invalid proof",403);
     if(n.state==="drain"&&n.target===release&&!n.sessions&&n.beat_ms/1000>time()-60&&n.changed<time()-75)
-      return {release,proof:await mac(key,"release:"+stamp+":"+release)};
+      return {release,proof:await mac(key,"release:"+stamp+":"+release),limit:n.max_sessions,
+        capacityProof:await mac(key,"capacity:"+stamp+":"+release+":"+n.max_sessions)};
     return {release:null}
   }
   check(await sameSecret(auth,await mac(key,"beat:"+id+":"+stamp+":"+raw)),"Invalid proof",403);
   const b=json(raw);
+  const installed=b.installedLimit===undefined?null:integer(b.installedLimit,32,10000);
   const tx=integer(b.tx,0,Number.MAX_SAFE_INTEGER),rx=integer(b.rx,0,Number.MAX_SAFE_INTEGER);
   check(typeof b.ready==="boolean"&&typeof b.version==="string"&&/^[a-f0-9]{40}$/.test(b.version));
   const now=time(),cycle=billingPeriod(now,n.billing_day).start;
@@ -101,12 +105,22 @@ export async function nodeEndpoint(db:D1Database,env:FleetEnv,id:string,action:s
     .bind(integer(b.cpu,0,100),integer(b.ram,0,100),integer(b.sessions,0,10000),Number(b.ready),b.version,cycle,tx,rx,Number(stamp),id,n.generation)
     .first<RelayNode>();
   check(updated,"Stale report",409);
+  // A dashboard edit never raises the local process limit. Bind reports
+  // to the current enrollment and ignore superseded heartbeat writes.
+  if(installed!==null&&installed!==n.installed_limit){
+    await db.prepare(`INSERT INTO pn_node_limits(node,generation,installed)
+      SELECT id,generation,?1 FROM pn_nodes WHERE id=?2 AND generation=?3 AND beat_ms=?4
+      ON CONFLICT(node) DO UPDATE SET generation=excluded.generation,installed=excluded.installed`)
+      .bind(installed,id,n.generation,Number(stamp)).run();
+    invalidate(db)
+  }
+  updated.installed_limit=installed??n.installed_limit;
   const rawPolicy=await db.prepare("SELECT settings FROM pn_policy WHERE id=1").first<string>("settings");
   const policy=rawPolicy?settings(JSON.parse(rawPolicy)):defaults;
   // Explicitly activated servers must be prepared before the first canary.
   // The Worker only signs customer upgrades when routing is enabled.
   return {accept:!unavailable(updated,policy,now),max:updated.max_sessions,
-    ...(policy.mode!=="off"&&policy.directRollout>0&&updated.version===release?{direct:true}:{})}
+    ...(policy.mode!=="off"&&policy.directRollout>0&&directCapable(updated.version)?{direct:true}:{})}
 }
 export async function probe(db:D1Database,n:RelayNode,env:FleetEnv){
   const start=Date.now();

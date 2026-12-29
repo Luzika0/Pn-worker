@@ -354,7 +354,7 @@ function setup(task,link){
         }));
       get.hidden=true;
     },"soft");
-    panel.append(element("summary",t("Optional direct VPS profile","ជម្រើសភ្ជាប់ផ្ទាល់ទៅ VPS")),
+    panel.append(element("summary",t("Optional hybrid VPS profile","ជម្រើសភ្ជាប់ Hybrid VPS")),
       element("p",t("Import as a second profile. It uses the same data and IP limits. If the server goes offline, switch back to your regular link.",
         "នាំចូលជាជម្រើសទីពីរ។ កម្រិតទិន្នន័យ និង IP នៅដដែល។ ប្រសិនបើម៉ាស៊ីនមេផ្ដាច់ សូមប្រើតំណធម្មតាវិញ។")),get,out);
     panel.ontoggle=()=>{if(!panel.open){get.hidden=false;out.replaceChildren()}};

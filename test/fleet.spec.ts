@@ -512,10 +512,10 @@ it("binds aliases to the node and generation, checks proof, meters direct traffi
   const result=await issueDirect(db,config,uuid,"SIN");
   expect(result.link).not.toContain(uuid);expect(result.image).toMatch(/^data:image/);
   const url=new URL(result.link),alias=url.username;
-  expect(url.hostname).toBe(fields.host);expect(url.searchParams.get("path")).toBe("/direct");
+  expect(url.searchParams.get("host")).toBe(new URL(origin).hostname);expect(url.searchParams.get("path")).toBe("/hybrid/"+id);
   expect((await issueDirect(db,config,uuid,"SIN")).link).toBe(result.link);
   const card=await issueDirect(db,config,uuid,"SIN","Blue Sky · Dara");
-  expect(decodeURIComponent(card.link.split("#")[1])).toBe("Blue Sky · Dara · Direct");
+  expect(decodeURIComponent(card.link.split("#")[1])).toBe("Blue Sky · Dara · Hybrid");
   expect(card.server).toBe(fields.region);
   const ip="8.8.4.4",stamp=String(Date.now());
   const auth=await mac(key,["direct",id,stamp,ip].join(":"));
@@ -573,4 +573,79 @@ it("issues a second profile only for the signed-in member and rejects a blocked 
   expect(await db.prepare("SELECT uuid FROM pn_direct_profiles WHERE alias=?").bind(new URL(profile.link).username).first("uuid")).toBe(own);
   await db.prepare("UPDATE portal_managed SET blocked=1 WHERE uuid=?").bind(own).run();
   expect((await post(cookie)).status).toBe(409);
+});
+
+import {hybridAccount,hybridUpgrade} from "../src/fleet/hybrid";
+
+it("hands an authenticated hybrid socket through without copying application frames",async()=>{
+  const {id,key,beat}=await activate();
+  await manage(db,config,{...defaults,mode:"vps",action:"policy",revision:0,directRollout:100});
+  await beat(10,Date.now()+3000);invalidate(db);
+  const peer="8.8.4.4";
+  const [client,remote]=Object.values(new WebSocketPair());
+  const result=await hybridUpgrade(db,config,id,peer,true,async (input,init)=>{
+    expect(input).toBe("https://"+fields.host+"/hybrid");
+    const headers=new Headers(init!.headers),token=headers.get("X-PN-Auth")!;
+    const [at,nonce,signature]=token.split(".");
+    expect(signature).toBe(await mac(key,["hybrid",peer,id,at,nonce].join(":")));
+    expect(headers.get("X-PN-Peer")).toBe(peer);
+    expect(headers.has("cookie")).toBe(false);
+    expect(init!.redirect).toBe("manual");
+    return new Response(null,{status:101,headers:{"X-PN-Proof":await mac(key,"proof:"+token)},webSocket:client});
+  });
+  if(!(result instanceof Response))throw Error("missing native upgrade");
+  expect(result.status).toBe(101);
+  expect(result.headers.has("X-PN-Proof")).toBe(false);
+  const socket=result.webSocket!;
+  socket.accept();remote.accept();
+  const data=new Promise<unknown>(resolve=>remote.addEventListener("message",e=>resolve(e.data),{once:true}));
+  socket.send("native");
+  expect(await data).toBe("native");
+  remote.close(1000);socket.close(1000)
+});
+
+it("uses Worker admission on an unavailable hybrid route and rejects foreign or rotated aliases",async()=>{
+  const {id,beat}=await activate();
+  const fail=vi.fn(async()=>new Response("unable",{status:503}));
+  expect(await hybridUpgrade(db,config,id,"8.8.4.4",true,fail)).toBeNull();
+  expect(fail).not.toHaveBeenCalled();
+  await manage(db,config,{...defaults,mode:"vps",action:"policy",revision:0,directRollout:100});
+  await beat(10,Date.now()+3000);invalidate(db);
+  const alias=new URL((await issueDirect(db,config,uuid,"SIN")).link).username;
+  const route=await hybridUpgrade(db,config,id,"8.8.4.4",true,fail);
+  if(!route||route instanceof Response)throw Error("expected backup");
+  expect(await hybridAccount(db,alias,route)).toBe(uuid);
+  await expect(hybridAccount(db,uuid,route)).rejects.toThrow("blocked");
+  const [ws,other]=Object.values(new WebSocketPair());other.accept();
+  expect(await hybridUpgrade(db,config,id,"8.8.4.4",true,async()=>new Response(null,{
+    status:101,webSocket:ws,headers:{"X-PN-Proof":"bad"}
+  }))).toEqual(route);
+  other.close(1000);
+  await db.prepare("UPDATE pn_nodes SET state='drain' WHERE id=?").bind(id).run();
+  invalidate(db);
+  expect(await hybridUpgrade(db,config,id,"8.8.4.4",true,fail)).toEqual(route);
+  expect(fail).toHaveBeenCalledTimes(1);
+  expect(await hybridAccount(db,alias,route)).toBe(uuid);
+  await db.prepare("UPDATE pn_nodes SET generation=generation+1 WHERE id=?").bind(id).run();
+  await expect(hybridAccount(db,alias,route)).rejects.toThrow("blocked")
+});
+
+it("applies the signed installed limit even when the dashboard advertises more",async()=>{
+  const {id,key}=await activate();
+  const path="/api/portal/nodes/"+id;
+  const at=Date.now()+6000;
+  const raw=JSON.stringify({version:release,ready:true,sessions:90,installedLimit:100,cpu:1,ram:20,tx:33,rx:30});
+  const req=new Request(origin+path+"/heartbeat",{headers:{"X-PN-Time":String(at),
+    "X-PN-Auth":await mac(key,"beat:"+id+":"+at+":"+raw)}});
+  expect(await nodeEndpoint(db,config,id,"heartbeat",req,raw)).toMatchObject({accept:false});
+  const state=await snapshot(db);
+  expect(state.nodes[0]).toMatchObject({installed_limit:100,max_sessions:500});
+  expect(unavailable(state.nodes[0],state.policy,time())).toBe("busy");
+  const stamp=Date.now().toString();
+  const query=new Request(origin+path+"/release",{headers:{"X-PN-Time":stamp,
+    "X-PN-Auth":await mac(key,"update:"+id+":"+stamp)}});
+  expect(await nodeEndpoint(db,config,id,"release",query,"")).toEqual({release:null});
+  await db.prepare("UPDATE pn_nodes SET target=?,state='drain',changed=unixepoch()-90,sessions=0 WHERE id=?").bind(release,id).run();
+  expect(await nodeEndpoint(db,config,id,"release",query,"")).toMatchObject({release,limit:500,
+    capacityProof:await mac(key,"capacity:"+stamp+":"+release+":500")})
 });

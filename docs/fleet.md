@@ -69,7 +69,7 @@ No vendor account, VPS order or paid autoscaling is needed to use this code. Kee
 
 1. Use a dedicated Ubuntu 24.04 host with synchronized time, Docker Compose v2 or the Ubuntu Docker packages, `curl`, `tar` and Python 3. Reserve enough disk and memory to compile the pinned Rust dependency. Only the Caddy listener needs public TCP 80 and 443. Keep SSH restricted. Never expose 8080 or 9080. Choose a provider that permits your traffic.
 2. Create a DNS-only record such as `sg1.example.org` for the VPS. Confirm it resolves to the host. Alternatively enable automatic DNS at enrollment. That creates one new record from the observed public address. A server behind a NAT or using a different outbound IP may need manual DNS. Existing records are never overwritten. Remove stale DNS manually after retirement.
-3. Open **Servers → Add VPS**. Enter your own price in USD, outbound GB, port speed in Mbps, UTC counter reset day, location and relative weight. Server capacity protects the node. The public-IP limit for each VPN account is unchanged. Increasing the configured capacity beyond the installed maximum requires a drained reinstall.
+3. Open **Servers → Add VPS**. Enter your own price in USD, outbound GB, port speed in Mbps, UTC counter reset day, location and relative weight. Server capacity protects the node. The public-IP limit for each VPN account is unchanged. Increasing capacity beyond the installed maximum requires a drained host update with explicit capacity sync.
 4. Copy the install command into the VPS terminal. Paste the separate one-use code when prompted. It expires in 15 minutes and is invalidated at registration. The first build can take several minutes after registration. Never send the code in chat, command arguments or screenshots. If it expires, choose **New code**. One host can run one managed relay.
 5. Refresh, choose **Probe**, then **Activate**. Allow one more heartbeat, normally about 20 seconds. A healthy server can receive a signed connection only from the Worker. Original routing sends no customer traffic to the pool. Check DNS, port 443, the clock, Docker logs and the Caddy certificate if probing fails.
 6. Confirm provider usage and select a policy. For low initial exposure choose **VPS first**, a 5% rollout, then test on staging. Increase to 25%, 50% and 100% only after successful calls, acceptable setup times and correct accounting. Set 100% on isolated staging when testing a single account, because an account can fall outside the 5% sample. Add a second independent VPS for failover before relying on a strict cutoff.
@@ -185,6 +185,7 @@ For an existing fleet, run the following once from your configured deployment ch
 ```bash
 export PN_FLEET=1
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-direct.sql
+npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-node-capacity.sql
 npx wrangler d1 execute pn-worker-portal --remote --file=upgrade-reseller-cards.sql
 npm run typecheck
 npm run build
@@ -213,11 +214,46 @@ For a live comparison, check the `reader` field in sampled `[VPN Timing]` logs f
 
 1. Keep **Offer direct VPS profiles** at 0 while upgrading. Choose a dedicated, operator-controlled DNS-only VPS. Use **Drain**, wait for zero sessions, then follow the pinned **Update** procedure above. The new one-shot transport service installs the locked WebSocket dependency from npm on the VPS. Confirm the signed probe and heartbeat, then activate the server. Older agents continue providing ordinary relay service.
 2. Enable fleet routing and set the direct percentage to 5. Wait for the next heartbeat and dashboard refresh. A healthy updated server is required. Automatic selection considers regional proximity, measured latency, available capacity, transfer headroom, weights and recent failures. Selection happens when a profile is requested. No paid servers are ordered.
-3. An eligible user can open **Optional direct VPS profile** in the customer portal or on their reseller card and import the QR or link as a second profile. Keep the existing profile for recovery. A direct profile points to one VPS hostname. If unavailable, use the regular profile or request a new direct profile while another eligible node is available.
+3. An eligible user can open **Optional hybrid VPS profile** in the customer portal or on their reseller card and import the QR or link as a second profile. Keep the existing profile for recovery. Updated nodes issue a hybrid profile using the configured Worker host. Older direct profiles still point to one VPS. Keep the regular profile for recovery.
 4. Test a download to a domain, small requests, calls, games, payment routing, quota exhaustion and switching networks. Compare settled VPS bytes and Worker CPU. The direct socket still requires Worker authorization for every connection, which can add setup latency and D1 reads. The potential savings are greatest on sustained downloads. Disable the direct percentage if small requests or calls regress.
 
-The agent accepts standard binary VLESS WebSocket frames on `/direct`. Caddy overwrites the peer IP from the TCP connection. Keep the host DNS-only and do not expose port 9080. The agent needs authenticated WebSocket access to the portal node control endpoint. Browser challenges on that endpoint prevent admission. The Worker checks a signed upgrade and a fresh challenge before accepting a node-specific alias. The normal UUID stays with the Worker. Each node is trusted to report the client IP and metered byte counts honestly. Only use nodes you operate.
+The agent accepts standard binary VLESS WebSocket frames on `/direct` and signed Worker upgrades on `/hybrid`. Caddy overwrites the peer IP from the TCP connection. Keep the host DNS-only and do not expose port 9080. The agent needs authenticated WebSocket access to the portal node control endpoint. Browser challenges on that endpoint prevent admission. The Worker checks a signed upgrade and a fresh challenge before accepting a node-specific alias. The normal UUID stays with the Worker. Each node is trusted to report the client IP and metered byte counts honestly. Only use nodes you operate.
 
 The Worker checks the shared account, expiry, live IP limits, byte budget, destination policy and DNS before granting a pinned TCP destination. Ordinary hostname TCP payloads can stay on the VPS. Literal addresses, UDP, XUDP, DNS, recognized games and recognized payment hosts retain the managed routing path. Encrypted traffic with no hostname cannot always be classified. The agent stops on control loss or lease exhaustion. An unreported final lease keeps the reserved bytes charged and its slot ages out at the lease deadline. A broken connection is never replayed.
 
 Returning the direct percentage to 0 disables new direct sessions after policy propagation. Existing streams can finish. Drain before maintenance. Rotating a node changes its generation and requires a fresh direct profile. Leave additive tables in place for rollback.
+
+## Hybrid WebSocket forwarding
+
+The regular `/ws` address stays available. The extra profile uses a node-specific alias and
+`/hybrid/<node-id>` on the Worker domain. The path contains no customer credentials.
+Only the pinned agent release supports this route. The Worker signs the connection
+and verifies the node's response before returning the unaccepted WebSocket. The
+runtime can then forward frames without a JavaScript handler on the public connection.
+The node still checks with the Worker on a separate, authenticated control socket.
+The Worker admits the account, checks DNS and destination policy, grants a bounded
+lease, and settles usage. Eligible TCP payload goes through the node. The control
+socket carries the original gateway traffic for calls, DNS, games, payments and IP
+destinations. Direct offload requires a hostname in the client's request.
+
+If a node is draining, unavailable or rejects the initial upgrade, the Worker
+can serve the same alias itself. A refused dial before the first byte can also
+return to the Worker on the same lease. There is no mid-stream replay. Revocation,
+rotation, disabled rollout and a denied account still block access. Active streams
+can disconnect during a failure. The regular profile is the recovery option.
+
+On existing fleets, apply `upgrade-node-capacity.sql` before deploying this Worker.
+Updated agents report signed installed capacity. Routing uses the smaller of that
+limit and the configured capacity. Legacy reports leave the installed value unknown.
+For a host that needs a new limit, set the desired capacity, select **Update** and
+wait for zero sessions and at least 75 seconds of drain. On that host only, use
+the pinned release's installer with `--update RELEASE --sync-limit`. The installer
+checks the signed release and capacity, preserves existing credentials and keeps
+the previous release for rollback. A normal update does not raise local limits.
+Probe and reactivate only after the heartbeat shows the intended release and limit.
+
+Run `node scripts/check-hybrid.mjs` on Node 24 for a local transfer, a failed
+upgrade and a refused node dial. It uses a loopback peer and local D1, checks
+every payload byte and verifies the meter, lease settlement and path totals. The
+reported control bytes exclude network framing and the public WebSocket. Measure
+production CPU and setup latency separately before increasing the opt-in percentage.

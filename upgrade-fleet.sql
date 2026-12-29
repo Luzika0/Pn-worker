@@ -28,3 +28,9 @@ CREATE TABLE IF NOT EXISTS pn_requests (
  id TEXT PRIMARY KEY, created INTEGER NOT NULL, cost INTEGER NOT NULL, status TEXT NOT NULL,
  node TEXT UNIQUE, result TEXT
 );
+-- Install before deploying the capacity-aware Worker. Safe to run twice.
+CREATE TABLE IF NOT EXISTS pn_node_limits (
+ node TEXT PRIMARY KEY REFERENCES pn_nodes(id) ON DELETE CASCADE,
+ generation INTEGER NOT NULL,
+ installed INTEGER NOT NULL CHECK(installed BETWEEN 32 AND 10000)
+);

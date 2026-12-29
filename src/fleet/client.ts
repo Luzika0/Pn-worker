@@ -198,7 +198,7 @@ function editor(node,policy=false){
     advanced("TCP performance & direct profiles");
     field("tcpRollout","Adaptive Worker TCP (%)",0,100);
     field("directRollout","Offer direct VPS profiles (%)",0,100);
-    section.append(el("small","Adaptive reads use 8–32 KiB without waiting for a full buffer. Start at 5%. Set 0 to restore regular reads."),el("small","Direct profiles require the direct upgrade and updated nodes. Keep 0 until ready. Eligible customers choose a separate profile. Reducing this percentage stops excluded profiles on reconnect."));
+    section.append(el("small","Adaptive reads use 8–64 KiB without waiting for a full buffer. Start at 5%. Set 0 to restore regular reads."),el("small","Hybrid profiles require the database upgrade and updated nodes. Keep 0 until ready. Eligible customers choose a separate profile. Reducing this percentage stops excluded profiles on reconnect."));
     advanced("Server load limits");
     for(const [k,l] of [["cpu","CPU"],["ram","Memory"],["sessions","Session capacity"],["bandwidth","Network speed"]])field(k,l+" (%)",10,100);
     advanced("Automatic provisioning");
@@ -227,7 +227,7 @@ function editor(node,policy=false){
     field("billing_day","Reset day (UTC)",1,31).disabled=!!node?.joined;
     field("weight","Routing weight",1,100);
     field("max_sessions","Server session capacity",32,10000);
-    form.append(el("p","Higher weight sends more new sessions here. A server capacity increase above its installed limit needs a new installation. This setting does not change customer IP limits.","hint"))
+    form.append(el("p","Higher weight sends more new sessions here. To raise the installed limit, drain the server and sync capacity on the host. This setting does not change customer IP limits.","hint"))
   }
   const submit=el("button",policy?"Save routing":node?"Save server":"Get install command","primary");
   submit.type="submit";form.append(submit);
@@ -257,15 +257,18 @@ function server(n){
   head.append(title,el("small",n.region+" · "+n.host));
   const list=el("dl");
   for(const [k,v] of [["CPU",n.cpu==null?"—":n.cpu+"%"],["RAM",n.ram==null?"—":n.ram+"%"],
-    ["Probe",n.rtt==null?"—":n.rtt+" ms"],["Live sessions",n.sessions],["Mbps",display(n.speed)+" / "+n.mbps],["Monthly",usd(n.cost)]]){
+    ["Probe",n.rtt==null?"—":n.rtt+" ms"],["Live sessions",n.sessions+" / "+Math.min(n.max_sessions,n.installed_limit??n.max_sessions)],["Mbps",display(n.speed)+" / "+n.mbps],["Monthly",usd(n.cost)]]){
     const cell=el("div");cell.append(el("dt",k),el("dd",String(v)));list.append(cell)
   }
   const usage=el("div",null,"usage");
   usage.append(el("b",gb(n.used)+" of "+gb(n.allowance)),bar(n.used,n.allowance),
     el("small","Resets "+date(n.reset)+" · "+gb(n.settled)+" VPN payload this billing period"));
   box.append(head,list,usage);
+  if(n.installed_limit&&n.installed_limit<n.max_sessions)
+    box.append(el("p","Installed limit "+n.installed_limit+". The dashboard allows "+n.max_sessions+". Drain and sync capacity on the host to raise the limit.","warn"));
   const more=el("details",null,"rule"),buttons=el("div",null,"controls");
   more.append(el("summary","Manage server"),
+    el("p","Installed limit "+(n.installed_limit??"unknown")+" · Configured "+n.max_sessions,"hint"),
     el("p",(n.version?"Version "+n.version.slice(0,8)+" · ":"")+(n.beat_ms?"Last report "+date(n.beat_ms/1000):"Waiting for installation"),"hint"));
   const message={drain:"Stop new connections. Live sessions will finish normally.",rotate:"Invalidate the old key and issue a new one-time registration code. Run the installer again.",activate:"Make this server eligible under the current routing settings.",update:"Drain this server and request release "+data.release.slice(0,8)+". The host must allow automatic updates. Probe and activate after the version changes.",revoke:"Permanently remove this server from routing. Stop it on the host and cancel billing with the provider separately."};
   function action(label,key,cls){
@@ -277,7 +280,7 @@ function server(n){
     quick.append(action("Probe","probe"));
     if(n.state==="active")quick.append(action("Drain","drain"));
     else quick.append(action("Activate","activate","primary"));
-    if(n.version!==data.release)buttons.append(action("Update","update"))
+    if(n.version!==data.release||n.installed_limit&&n.installed_limit<n.max_sessions)buttons.append(action("Update","update"))
   }
   if(n.state!=="active"&&!n.sessions)(n.joined?buttons:quick).append(action("New code","rotate"));
   quick.append(btn("Edit",()=>editor(n)));

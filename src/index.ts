@@ -1,4 +1,5 @@
 import {monitor} from "./fleet/monitor";
+import {hybridUpgrade,type HybridFallback} from "./fleet/hybrid";
 import {authorizeDirect} from "./fleet/direct";
 import {configured as fleetEnabled} from "./fleet/model";
 import {paymentRoute} from "./fleet/payment";
@@ -76,17 +77,27 @@ export default {
       }
     }
     if(path==="/ready")return json({ready:false,reason:"Shared admission and trusted Container relay are not configured"},503);
-    if(path==="/vless"||path==="/ws"){
+    const hybrid=path.match(/^\/hybrid\/([a-f0-9]{24})$/);
+    if(hybrid||path==="/vless"||path==="/ws"){
       if(request.headers.get("upgrade")?.toLowerCase()!=="websocket")return json({error:"websocket_required"},426);
       if(configured&&request.method==="GET"&&vpnHosts(env.PORTAL_ORIGIN!,env.VPN_CUSTOM_DOMAINS).some(host=>origin==="https://"+host)){
         const ip=canonicalIp(request.headers.get("CF-Connecting-IP")??"");
         if(!ip)return json({error:"missing_ip"},403);
+        let fallback:HybridFallback|undefined;
+        if(hybrid){
+          if(request.headers.has("Origin"))return json({error:"Unavailable"},403);
+          const route=await hybridUpgrade(env.PORTAL_DB!,env,hybrid[1],ip,
+            !request.headers.has("Sec-WebSocket-Protocol")).catch(()=>null);
+          if(!route)return json({error:"Unavailable"},403);
+          if(route instanceof Response)return route;
+          fallback=route;
+        }
         const [client,server]=Object.values(new WebSocketPair());
         const shard=env.ACCOUNT_BATCHING==="true"?async(uuid:string)=>{
           const ns=(ctx!.exports as unknown as {AccountShard:DurableObjectNamespace<import("./network/shard").AccountShard>}).AccountShard;
           return ns.getByName(await sha256(uuid));
         }:undefined;
-        ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay,request.headers.get("Sec-WebSocket-Protocol"),env,String(request.cf?.colo??""),shard).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
+        ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay,request.headers.get("Sec-WebSocket-Protocol"),env,String(request.cf?.colo??""),shard,undefined,fallback).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
         return new Response(null,{status:101,webSocket:client});
       }
       const colo=String(request.cf?.colo??"");

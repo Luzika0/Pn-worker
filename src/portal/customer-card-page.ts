@@ -136,7 +136,7 @@ function render(){
  $("directTip").hidden=$("direct").hidden;
  put("directTip",t("Keep your regular profile as a backup. Both profiles share your data and IP limits.",
    "រក្សាតំណធម្មតាទុកបម្រុង។ តំណទាំងពីរប្រើទិន្នន័យ និងកម្រិត IP រួមគ្នា។"));
- put("direct",t("Optional direct VPS profile","ជម្រើសភ្ជាប់ផ្ទាល់ទៅ VPS"));
+ put("direct",t("Optional hybrid VPS profile","ជម្រើសភ្ជាប់ Hybrid VPS"));
  put("connect",d.profile?t("Hide VPN details","លាក់ព័ត៌មាន VPN"):t("Show QR code & VPN link","បង្ហាញកូដ QR និងតំណ VPN"));
  if(!d.profile)return;
  $("connect").setAttribute("aria-expanded","true");$("connection").hidden=false;

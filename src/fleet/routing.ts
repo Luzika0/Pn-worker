@@ -2,7 +2,7 @@ import {classifyHost,type Profile} from "./profiles";
 import {sampleDiagnostic} from "../network/diagnostics";
 import {billingPeriod} from "../network/traffic";
 import {sameSecret} from "../portal/crypto";
-import {mac,nodeKey,sign,unavailable,cycleUsage,exhausted,time,snapshot,hostname,type Snapshot,type RelayNode,type FleetEnv} from "./model";
+import {sessionCap,mac,nodeKey,sign,unavailable,cycleUsage,exhausted,time,snapshot,hostname,type Snapshot,type RelayNode,type FleetEnv} from "./model";
 
 type Health={until:number;latency:number;failures:number;probing?:boolean};
 export class RelayUnavailable extends Error {
@@ -68,7 +68,7 @@ export function rank(s:Snapshot,caller:string,colo:string,now=time(),history:Rea
   for(const n of s.nodes){
     const stats=history.get(n.id);
     if((stats?.until??0)>now||unavailable(n,p,now))continue;
-    const load=Math.max((n.cpu??100)/100,(n.ram??100)/100,n.sessions/n.max_sessions,n.speed/n.mbps);
+    const load=Math.max((n.cpu??100)/100,(n.ram??100)/100,n.sessions/sessionCap(n),n.speed/n.mbps);
     const latency=stats?.latency||n.rtt||150;
     const warm=Math.min(1,Math.max(.15,(now-n.activated)/120));
     const distance=n.region===colo?1.8:/^(PNH|SIN|HKG|BKK|SGN|KUL)$/.test(colo)&&/^(PNH|SIN|HKG|BKK|SGN|KUL)$/.test(n.region)?1.2:1;

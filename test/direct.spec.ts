@@ -88,3 +88,16 @@ it("respects the isolate buffer limit across concurrency, fallback and a late re
     expect(standard).toBe(2);
   }finally{readers.forEach(reader=>reader.release())}
 });
+
+it("allows a first-dial handback only before usage with an unexpired original grant",async()=>{
+  const lease:Lease={id:"one",byteBudget:4194304,generation:1,sessionId:"s",expiresAt:Math.floor(Date.now()/1000)+25};
+  const service={release:vi.fn(),renew:vi.fn()};
+  const handback=(up:number,l=lease)=>superviseDirect({send(){}} as unknown as WebSocket,
+    {async read(){return new TextEncoder().encode(JSON.stringify({kind:"fallback",id:"one",up,down:0}))},write(){},close(){}},
+    l,service,"8.8.8.8",443);
+  expect(await handback(0)).toBe("fallback");
+  await expect(handback(1)).rejects.toThrow();
+  await expect(handback(0,{...lease,expiresAt:lease.expiresAt-23})).rejects.toThrow();
+  expect(service.release).not.toHaveBeenCalled();
+  expect(service.renew).not.toHaveBeenCalled()
+});

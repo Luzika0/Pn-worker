@@ -4,10 +4,14 @@ import {randomHex,hex} from "../portal/crypto";
 import {HttpError} from "../portal/accounts";
 import {isAllowedDestination} from "../security/destination";
 
-export const release="dae7381b5de74421187945af41920a74475c33d7";
+export const release="57a96ffd5f5004b621b2e3a6cc74d124115becb7";
+export function directCapable(version:string|null){
+  return version===release||version==="dae7381b5de74421187945af41920a74475c33d7"
+}
 export const GB=1e9;
 export interface FleetEnv {
   FLEET_KEY?:string;
+  VPN_CUSTOM_DOMAINS?:string;
   FLEET_DNS_ZONE?:string;
   FLEET_DNS_TOKEN?:string;
   FLEET_DNS_SUFFIX?:string;
@@ -17,7 +21,7 @@ export interface FleetEnv {
 }
 export interface RelayNode {
   id:string;name:string;host:string;region:string;state:"pending"|"standby"|"active"|"drain"|"revoked";
-  generation:number;joined:number|null;max_sessions:number;cost:number;allowance:number;billing_day:number;
+  generation:number;joined:number|null;max_sessions:number;installed_limit?:number|null;cost:number;allowance:number;billing_day:number;
   mbps:number;weight:number;revision:number;ready:number;beat_ms:number;checked:number;rtt:number|null;
   cpu:number|null;ram:number|null;sessions:number;cycle:number;used:number;speed:number;version:string|null;
   created:number;changed:number;auto_dns:number;external:number;target:string|null;activated:number;
@@ -85,13 +89,16 @@ export function exhausted(s:Snapshot,now:number){
   return !s.observed||now-s.observed>660||s.start!==billingPeriod(now,p.day).start||
     s.bytes+p.marginGB*GB>=p.containerGB*GB*p.drain/100
 }
+export function sessionCap(n:RelayNode){
+  return Math.min(n.max_sessions,n.installed_limit??n.max_sessions)
+}
 export function unavailable(n:RelayNode,p:Policy,now:number):string{
   if(n.state!=="active")return n.state;
   if(!n.ready||now-n.beat_ms/1000>60)return "offline";
   if(n.beat_ms<n.activated*1000)return "starting";
   if(n.rtt==null||now-n.checked>660)return "probe failed";
   if(cycleUsage(n,now)>=n.allowance*p.drain/100)return "transfer limit";
-  if((n.cpu??100)>=p.cpu||(n.ram??100)>=p.ram||n.sessions*100>=n.max_sessions*p.sessions||
+  if((n.cpu??100)>=p.cpu||(n.ram??100)>=p.ram||n.sessions*100>=sessionCap(n)*p.sessions||
     n.speed*100>=n.mbps*p.bandwidth)return "busy";
   return ""
 }
@@ -104,7 +111,9 @@ export async function snapshot(db:D1Database):Promise<Snapshot>{
     db.prepare("SELECT settings,revision,updated,observed,start,bytes FROM pn_policy WHERE id=1"),
     db.prepare(`SELECT id,name,host,region,state,generation,joined,max_sessions,cost,allowance,billing_day,
       mbps,weight,revision,ready,beat_ms,checked,rtt,cpu,ram,sessions,cycle,used,speed,version,
-      created,changed,auto_dns,external,target,activated FROM pn_nodes WHERE state!='revoked' ORDER BY created DESC`)
+      created,changed,auto_dns,external,target,activated,
+      (SELECT installed FROM pn_node_limits WHERE node=pn_nodes.id AND generation=pn_nodes.generation) AS installed_limit
+      FROM pn_nodes WHERE state!='revoked' ORDER BY created DESC`)
   ]);
   return snapshotPolicy(p.results[0] as Parameters<typeof snapshotPolicy>[0],n.results as unknown as RelayNode[])
 }

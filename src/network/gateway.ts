@@ -1,4 +1,5 @@
 import {classifyHost,paymentHost,type Profile} from "../fleet/profiles";
+import {hybridAccount,type HybridFallback} from "../fleet/hybrid";
 import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../fleet/direct";
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
@@ -209,7 +210,7 @@ async function privateUpgrade(stub:DurableObjectStub<PnRelay>,signal:AbortSignal
     return {res,key}
 }
 
-export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string,primary?:boolean) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>,node?:DirectSession) {
+export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string,primary?:boolean) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>,node?:DirectSession,hybrid?:HybridFallback) {
     const client = webChannel(ws);
     const fleet = configured(tuning);
     const {signal} = client;
@@ -227,6 +228,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         stage = "admission";
         const setupStart = Date.now();
         if(node)v.uuid=await directAccount(db,v.uuid,node);
+        else if(hybrid)v.uuid=await hybridAccount(db,v.uuid,hybrid);
         const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),await shard?.(v.uuid));
         const lease = await ledger.admit(signal);
         function routeTraffic(kind:Transport){
@@ -277,7 +279,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         try {
             // Releasing a slot must not wait for DNS, a cold container or TCP
             // timeout. Abort transports and close late arrivals before use.
-            const open = async ():Promise<ByteChannel|{pinned:string}> => {
+            const open = async ():Promise<ByteChannel|{pinned:string;adaptive:boolean}> => {
                 signal.throwIfAborted();
                 stage = "destination";
                 // On a cold policy cache overlap the read with DNS. An unavailable
@@ -316,7 +318,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     // regular gateway. A pinned node never resolves the name.
                     if(table&&table.policy.mode!=="off"&&inRollout("direct",v.uuid,table.policy.directRollout)&&
                       !profile&&!paymentHost(v.address)&&!classifyHost(table.policy,v.address)&&!canonicalIp(v.address)&&v.port!==53&&
-                      !v.payload.byteLength)return {pinned:ips[0]};
+                      !v.payload.byteLength)return {pinned:ips[0],adaptive:inRollout("reader",v.uuid,table.policy.tcpRollout)};
                     ws.send('{"kind":"gateway"}');
                 }
                 if(profile){
@@ -371,8 +373,17 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 stage="direct";backend=node.node;
                 if(tuning.EGRESS_MONITOR_ENABLED!=="false")ledger.transport=`vps:${node.node}:tcp`;
                 started=true;
-                await superviseDirect(ws,client,lease,ledger,channel.pinned,v.port);
-                return;
+                const decision=await superviseDirect(ws,client,lease,ledger,channel.pinned,v.port);
+                if(decision!=="fallback")return;
+                started=false;
+                signal.throwIfAborted();
+                stage="tcp-connect";backend="worker";direct=true;
+                ledger.transport=undefined;
+                routeTraffic("tcp");
+                // The node has not sent the VLESS success header or any
+                // payload yet. The new dial uses the same validated address.
+                ws.send('{"kind":"gateway"}');
+                channel=await tcp(channel.pinned,v.port,signal,channel.adaptive);
             }
             if(!("read" in channel))throw Error("Relay unavailable");
             upstream=channel;

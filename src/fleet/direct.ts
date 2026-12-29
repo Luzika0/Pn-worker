@@ -1,8 +1,9 @@
 import qr from "qrcode-generator";
+import {settings as serverSettings,vpnHosts} from "../portal/accounts";
 import {canonicalIp} from "../security/destination";
 import {vlessLink,UUID} from "../portal/plans";
 import {sameSecret,randomHex} from "../portal/crypto";
-import {check,configured,hostname,mac,nodeKey,release,time,unavailable,type FleetEnv,type Snapshot} from "./model";
+import {check,configured,hostname,mac,nodeKey,release,directCapable,time,unavailable,type FleetEnv,type Snapshot} from "./model";
 import {inRollout,rank,routingTable} from "./routing";
 import type {Lease} from "../security/admission";
 import type {Ledger} from "../network/ledger";
@@ -16,7 +17,7 @@ export function selectDirect(s:Snapshot,uuid:string,colo:string){
   // Use the same latency, capacity, transfer, health and stable affinity as
   // ordinary traffic, excluding older agents before the shortlist is taken.
   const announced=s.updated?(s.updated+1)*1000:0;
-  return rank({...s,nodes:s.nodes.filter(n=>n.version===release&&n.beat_ms>=announced)},uuid,colo,time())
+  return rank({...s,nodes:s.nodes.filter(n=>directCapable(n.version)&&n.beat_ms>=announced)},uuid,colo,time())
     .find(n=>n!==null)
 }
 export async function directOffer(db:D1Database,env:FleetEnv,uuid:string){
@@ -41,8 +42,11 @@ export async function issueDirect(db:D1Database,env:FleetEnv,uuid:string,colo:st
     alias=CASE WHEN generation=excluded.generation THEN alias ELSE excluded.alias END,created=excluded.created
     RETURNING alias`).bind(...args,crypto.randomUUID()).first<string>("alias");
   check(alias,"Profile unavailable",503);
-  const link=vlessLink(alias,host,host).split("#")[0].replace("path=%2Fws","path=%2Fdirect")+
-    "#"+encodeURIComponent(cardLabel?cardLabel+" · Direct":"PN-CAM · Direct · "+n.name);
+  const hybrid=n.version===release&&!!env.PORTAL_ORIGIN;
+  const dest=hybrid?await serverSettings(db,vpnHosts(env.PORTAL_ORIGIN!,env.VPN_CUSTOM_DOMAINS)):{host,address:host};
+  const path=hybrid?"/hybrid/"+n.id:"/direct",label=hybrid?"Hybrid":"Direct";
+  const link=vlessLink(alias,dest.host,dest.address).split("#")[0].replace("path=%2Fws","path="+encodeURIComponent(path))+
+    "#"+encodeURIComponent(cardLabel?cardLabel+" · "+label:"PN-CAM · "+label+" · "+n.name);
   const code=qr(0,"M");code.addData(link);code.make();
   return {link,image:code.createDataURL(4,16),server:cardLabel?n.region:n.name,region:n.region};
 }
@@ -55,7 +59,7 @@ export async function authorizeDirect(req:Request,db:D1Database,env:FleetEnv,id:
   if(!configured(env)||req.method!=="GET"||req.headers.get("Upgrade")?.toLowerCase()!=="websocket"||
     req.headers.has("Origin")||!ip||!/^[0-9]{13}$/.test(stamp)||Math.abs(+stamp-Date.now())>30000||!/^[a-f0-9]{64}$/.test(auth))return null;
   const s=await routingTable(db),n=s.nodes.find(n=>n.id===id);
-  if(!enabled(s)||!n||n.version!==release||unavailable(n,s.policy,time()))return null;
+  if(!enabled(s)||!n||!directCapable(n.version)||unavailable(n,s.policy,time()))return null;
   const key=await nodeKey(env,n);
   if(!await sameSecret(auth,await mac(key,["direct",id,stamp,ip].join(":"))))return null;
   return {node:id,generation:n.generation,auth,key,ip,rollout:s.policy.directRollout}
@@ -79,7 +83,7 @@ export async function superviseDirect(ws:WebSocket,client:ByteChannel,initial:Le
   let lease=initial;
   const grant=()=>({id:lease.id,generation:lease.generation,expiresAt:lease.expiresAt,byteBudget:lease.byteBudget});
   const decoder=new TextDecoder();
-  ws.send(JSON.stringify({kind:"tcp",ip,port,lease:grant()}));
+  ws.send(JSON.stringify({kind:"tcp",ip,port,lease:grant(),fallback:true}));
   for(;;){
     const timer=setTimeout(()=>{void client.close(1011)},Math.max(0,lease.expiresAt*1000-Date.now()+2000));
     let b;
@@ -88,6 +92,10 @@ export async function superviseDirect(ws:WebSocket,client:ByteChannel,initial:Le
     // refund unreported bytes or replay a renewal that may have committed.
     if(!b||b.length>256)throw Error("session closed");
     const r=JSON.parse(decoder.decode(b));
+    // One handback before data or renewal. Never accept a replacement
+    // address, port or grant from the agent. Keep the original reservation.
+    if(r?.kind==="fallback"&&lease===initial&&r.id===initial.id&&r.up===0&&r.down===0&&
+       lease.expiresAt>time()+5)return "fallback" as const;
     if(!r||r.id!==lease.id||!Number.isSafeInteger(r.up)||!Number.isSafeInteger(r.down)||r.up<0||r.down<0||
       r.up+r.down>lease.byteBudget||!["renew","end"].includes(r.kind))throw Error("invalid renewal");
     const usage={uploadedBytes:r.up,downloadedBytes:r.down};
