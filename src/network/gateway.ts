@@ -284,7 +284,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         try {
             // Releasing a slot must not wait for DNS, a cold container or TCP
             // timeout. Abort transports and close late arrivals before use.
-            const open = async ():Promise<ByteChannel|{pinned:string;adaptive:boolean}> => {
+            const open = async ():Promise<ByteChannel|{pinned:string;ips:string[];adaptive:boolean}> => {
                 signal.throwIfAborted();
                 stage = "destination";
                 // On a cold policy cache overlap the read with DNS. An unavailable
@@ -325,7 +325,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     if(table&&(automatic?await autoAllowed(table.policy,v.uuid):
                       table.revision===node.revision||await hybridEligible(table.policy,v.uuid))&&
                       !profile&&!paymentHost(v.address)&&!classifyHost(table.policy,v.address)&&(automatic||!canonicalIp(v.address))&&v.port!==53&&
-                      !v.payload.byteLength)return {pinned:ips[0],adaptive:inRollout("reader",v.uuid,table.policy.tcpRollout)};
+                      !v.payload.byteLength)return {pinned:ips[0],ips,adaptive:inRollout("reader",v.uuid,table.policy.tcpRollout)};
                     ws.send('{"kind":"gateway"}');
                 }
                 if(profile){
@@ -387,12 +387,16 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 stage="tcp-connect";backend="worker";direct=true;
                 ledger.transport=undefined;
                 routeTraffic("tcp");
-                // The node has not sent the VLESS success header or any
-                // payload yet. The new dial uses the same validated address.
+                // No response or payload yet. For ordinary profiles also
+                // try the other Worker-validated answers from the same DNS
+                // lookup. Aliases retain their single-address handback.
                 ws.send('{"kind":"gateway"}');
-                const {pinned,adaptive}=channel;
+                const {pinned,ips,adaptive}=channel;
                 try{
-                    channel=await tcp(pinned,v.port,signal,adaptive);
+                    channel=automatic&&ips.length>1
+                      ?await connectTcp([...ips.slice(1),pinned],v.port,signal,
+                        (host,port,abort)=>tcp(host,port,abort,adaptive))
+                      :await tcp(pinned,v.port,signal,adaptive);
                 }catch(error){
                     signal.throwIfAborted();
                     if(!isWorkerEgressBlocked(error))throw error;

@@ -40,8 +40,8 @@ ingress.on("connection",(ws,r)=>{
     ctl.on("message",data=>{controlBytes+=data.length});
     return ctl
   },(ip,port)=>{
-    assert.equal(ip,mode==="restricted"?"8.8.4.4":"8.8.8.8");assert.equal(port,443);
-    if(mode==="refused"||mode==="restricted"){
+    assert.equal(ip,mode==="restricted"||mode==="alternate"?"8.8.4.4":"8.8.8.8");assert.equal(port,443);
+    if(mode==="refused"||mode==="restricted"||mode==="alternate"){
       const s=new Socket();setImmediate(()=>s.destroy());return s
     }
     return connect(upstream.address().port,loop)
@@ -56,7 +56,8 @@ const id="${id}", env={FLEET_KEY:"${fleet}",PORTAL_ORIGIN:"https://fixture.inval
 const dial=globalThis.fetch.bind(globalThis);
 globalThis.fetch=async url=>{
   if(!String(url).startsWith("https://cloudflare-dns.com/"))throw Error("nonlocal request");
-  return Response.json({Status:0,Answer:[{TTL:30,type:1,data:"8.8.8.8"}]})
+  const answers=String(url).includes("multi.example.org")?["8.8.4.4","8.8.8.8"]:["8.8.8.8"];
+  return Response.json({Status:0,Answer:answers.map(data=>({TTL:30,type:1,data}))})
 };
 export default {async fetch(req,{DB},ctx){
   const mode=new URL(req.url).pathname.slice(1);
@@ -117,12 +118,12 @@ try{
    VALUES(?,'local','node.example.org','SIN','active',512,1,9999999999,1,200,10,1,1,1,unixepoch()*1000,unixepoch(),25,10,20,?)`).bind(id,release).run();
  if(!auto)await db.prepare("INSERT INTO pn_direct_profiles VALUES(?,?,1,?,1)").bind(original,id,alias).run();
  let expected=0;
- for(mode of ["healthy",...(auto?["literal","restricted"]:[]),"refused","offline"]){
+ for(mode of ["healthy",...(auto?["literal","restricted","alternate"]:[]),"refused","offline"]){
   controlBytes=0;done=Promise.withResolvers();
   const ws=new WebSocket(base+"/"+mode),parts=[];
   const closed=once(ws,"close",{signal:AbortSignal.timeout(12000)});
   ws.on("message",b=>parts.push(b));await once(ws,"open");
-  const host=Buffer.from("bulk.example.org");
+  const host=Buffer.from(mode==="alternate"?"multi.example.org":"bulk.example.org");
   const target=mode==="restricted"?Buffer.of(1,8,8,4,4):mode==="literal"?Buffer.of(1,8,8,8,8):Buffer.concat([Buffer.of(2,host.length),host]);
   ws.send(Buffer.concat([Buffer.of(0),Buffer.from((auto?original:alias).replaceAll("-",""),"hex"),Buffer.of(0,1,1,187),target,Buffer.of(99)]));
   await Promise.all(mode==="offline"?[closed]:[closed,done.promise]);
@@ -140,7 +141,7 @@ try{
   console.log({mode,download:payload.length,controlBytes,accounted:expected})
  }
  assert.equal((await db.prepare("SELECT sum(downloaded) AS total FROM vpn_traffic_hourly WHERE route LIKE 'vps:%:tcp'").first("total")),(auto?2:1)*bulk.length);
- assert.equal((await db.prepare("SELECT sum(downloaded) AS total FROM vpn_traffic_hourly WHERE route='tcp'").first("total")),2*bulk.length);
+ assert.equal((await db.prepare("SELECT sum(downloaded) AS total FROM vpn_traffic_hourly WHERE route='tcp'").first("total")),(auto?3:2)*bulk.length);
 }finally{
  for(const ws of ingress.clients)ws.terminate();
  ingress.close();upstream.close();await mf?.dispose()
