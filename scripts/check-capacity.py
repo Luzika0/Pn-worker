@@ -44,14 +44,14 @@ class Local:
 urllib.request.build_opener=lambda *args: Local()
 """
 
-def run(steps, args, expected, message):
+def run(steps, args, expected, message, join=None):
     with TemporaryDirectory() as work:
         root = Path(work)
         old = root / "releases" / "old"
         (old/"src/node").mkdir(parents=True)
         (old/"src/node/compose.yaml").touch()
         (old/"vless").write_text("fixture-service")
-        (old/"node.env").write_text("RELEASE="+version+"\nLIMIT=512\n")
+        (old/"node.env").write_text("RELEASE="+version+"\nLIMIT=512\nNODE="+config["id"]+"\nDOMAIN="+config["host"]+"\n")
         (old/"node.json").write_text(json.dumps(config))
         (root/"current").symlink_to(old)
         (root/"steps").write_text(steps)
@@ -61,19 +61,37 @@ def run(steps, args, expected, message):
             stub.write_text('#!/bin/sh\necho "$0 $*" >>calls\n'+
                             ('exit 0\n' if tool in ['docker','chown'] else 'exit 99\n'))
             stub.chmod(0o700)
+        code="f"*64
+        if join is not None:
+            (root/"reply").write_text(json.dumps(join))
+            (root/"curl").write_text("""#!/usr/bin/env python3
+import json,sys
+assert sys.argv[-1]=="https://portal.invalid/api/portal/nodes/"+"d"*24+"/join"
+assert json.load(sys.stdin)=={"token":"f"*64}
+assert "f"*64 not in str(sys.argv)
+print(open("reply").read())
+""")
         script=installer.replace('base=/opt/pn-relay','base="$PWD"').replace(
             '[[ $EUID == 0 ]]','true').replace('[[ -d /run/systemd/system ]]','false')
         result=subprocess.run(['bash','-c',script,'test',*args],cwd=root,text=True,
             env={**os.environ,"PATH":work+":"+os.environ["PATH"],"PYTHONPATH":work},
-            capture_output=True, timeout=10)
+            input=code+"\n",capture_output=True, timeout=10)
         out=result.stdout+result.stderr
         assert (result.returncode==0)==expected and message in out, out
-        assert secret not in out and "<private>" not in out and "Traceback" not in out
+        assert secret not in out and code not in out and "<private>" not in out and "Traceback" not in out
         assert (root/"steps").read_text()==""
         assert json.loads((old/"node.json").read_text())==config
         calls=(root/"calls").read_text() if (root/"calls").exists() else ""
         assert "build vpn" not in calls and "pull agent" not in calls
-        if expected and "--sync-limit" in args:
+        if expected and "--replace-revoked" in args:
+            assert "up -d --no-build" in calls
+            assert (root/"previous").resolve()==old
+            assert (root/("retired-"+config["id"])).resolve()==old
+            assert (old/"vless").read_text()=="fixture-service"
+            new=json.loads((root/"current/node.json").read_text())
+            assert new["id"]=="d"*24 and new["limit"]==5000 and "service" not in new
+            assert (root/"current/vless").read_text().replace("-","")=="a"*32
+        elif expected and "--sync-limit" in args:
             assert "up -d --no-build" in calls
             assert (root/"previous").resolve()==old
             assert json.loads((root/"current/node.json").read_text())=={**config,"limit":2000}
@@ -96,3 +114,13 @@ run("ok,changed",sync,False,"limit changed")
 run("ok,ok",sync,True,"Installed.")
 run("ok,ok",["--update",version,"--sync-limit"],True,"Installed.")
 print("11 capacity installer checks passed")
+
+replace=["--replace-revoked",config["id"],"d"*24,config["origin"]]
+reply={**config,"id":"d"*24,"limit":5000,"service":"a"*32}
+run("",[config["origin"],"d"*24,version],False,"different relay")
+run("",[replace[0],"e"*24,*replace[2:]],False,"Old node ID mismatch")
+run("",[*replace[:3],"https://other.invalid"],False,"Existing enrollment")
+for field,value in [("host","other.invalid"),("id","a"*24),("origin","https://other.invalid")]:
+    run("",replace,False,"Enrollment response does not match",{**reply,field:value})
+run("",replace,True,"Installed.",reply)
+print("7 relay re-enrollment checks passed")

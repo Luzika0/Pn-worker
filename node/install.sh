@@ -101,6 +101,8 @@ PY
 old=$(readlink -f current || true)
 sync_limit=0
 expected_limit=
+replace_id=
+old_host=
 case ${1:-} in
   --check-limit)
     [[ $# == 1 && -f current/node.json ]] || exit 1
@@ -129,10 +131,34 @@ case ${1:-} in
       exit 1
     elif grep -qx "RELEASE=$release" current/node.env; then exit 0; fi ;;
   *)
-    origin=${1:-}; id=${2:-}; release=${3:-}
-    [[ "$origin" =~ ^https://[A-Za-z0-9.-]+$ && "$id" =~ ^[a-f0-9]{24}$ ]] || exit 1
-    if [[ -f current/node.env ]] && ! grep -qx "NODE=$id" current/node.env; then
-      echo "This host already belongs to a different relay." >&2; exit 1
+    if [[ ${1:-} == --replace-revoked ]]; then
+      # Explicit operator action after the OLD registration was revoked.
+      # A code for a different node must never replace an arbitrary host.
+      [[ $# == 4 && -f current/node.env && -f current/node.json ]] || {
+        echo "Usage on an existing relay: --replace-revoked OLD_ID NEW_ID PORTAL" >&2; exit 1; }
+      replace_id=$2; id=$3; origin=$4
+      [[ "$replace_id" =~ ^[a-f0-9]{24}$ && "$id" =~ ^[a-f0-9]{24}$ &&
+         "$replace_id" != "$id" && "$origin" =~ ^https://[a-z0-9.-]+$ ]] || exit 1
+      release=$(sed -n 's/^RELEASE=//p' current/node.env)
+      old_host=$(sed -n 's/^DOMAIN=//p' current/node.env)
+      if ! grep -Fqx "NODE=$replace_id" current/node.env; then
+        echo "Old node ID mismatch. Check the VPS before retrying." >&2; exit 1
+      fi
+      python3 - "$replace_id" "$origin" "$old_host" "$release" <<'PYOLD'
+import json,sys,re
+from pathlib import Path
+c=json.loads(Path('current/node.json').read_text())
+if ([c.get(k) for k in ('id','origin','host','version')]!=sys.argv[1:] or
+    not re.fullmatch('[a-z0-9.-]+',sys.argv[3]) or not re.fullmatch('[0-9a-f]{40}',sys.argv[4])):
+    raise SystemExit('Existing enrollment does not match the requested relay. No changes made.')
+print('Replacing a revoked registration on',c['host'],'with the same software version.')
+PYOLD
+    else
+      origin=${1:-}; id=${2:-}; release=${3:-}
+      [[ "$origin" =~ ^https://[A-Za-z0-9.-]+$ && "$id" =~ ^[a-f0-9]{24}$ ]] || exit 1
+      if [[ -f current/node.env ]] && ! grep -qx "NODE=$id" current/node.env; then
+        echo "This host already belongs to a different relay." >&2; exit 1
+      fi
     fi
     read -rsp "One-time registration code: " token || [[ -n "${token:-}" ]]
     echo
@@ -151,9 +177,9 @@ if ! command -v docker >/dev/null; then
 fi
 docker compose version >/dev/null
 reuse=0
-if ((sync_limit)) && grep -qx "RELEASE=$release" current/node.env &&
+if [[ "$sync_limit" == 1 || -n "$replace_id" ]] && grep -qx "RELEASE=$release" current/node.env &&
    [[ -f current/src/node/compose.yaml ]] && docker image inspect "pncam-rust:$release" >/dev/null 2>&1; then
-  # Same-version capacity change. Keep the current source and Rust image
+  # Same-version capacity change or re-enrollment. Keep the current source and Rust image
   # and stage separate config files so the previous release stays intact.
   cp -a current/src "$work/src"
   reuse=1
@@ -174,11 +200,13 @@ else
     "$origin/api/portal/nodes/$id/join" > "$work/config.json"
   unset token
 fi
-python3 - "$work" "$release" "$approved" <<'PY'
+python3 - "$work" "$release" "$approved" "$old_host" "${id:-}" "${origin:-}" <<'PY'
 from pathlib import Path
 import sys,json,re
 p=Path(sys.argv[1])
 c=json.loads((p/'config.json').read_text())
+if sys.argv[4] and ([c.get(k) for k in ('host','id','origin')]!=sys.argv[4:] or 'service' not in c):
+    raise SystemExit('Enrollment response does not match this hostname, new ID and portal. Services unchanged.')
 if sys.argv[3]:
     limit=int(sys.argv[3])
     if not 32<=limit<=10000: raise SystemExit("Invalid capacity.")
@@ -220,6 +248,10 @@ if ! activate "$work"; then
   exit 1
 fi
 if [[ -f "$old/node.env" ]]; then point "$old" previous; fi
+if [[ -n "$replace_id" ]]; then
+  # Keep a separate reference even after a later upgrade rotates previous.
+  point "$old" "retired-$replace_id"
+fi
 point "$work" current
 work=
 if [[ -d /run/systemd/system ]]; then

@@ -74,6 +74,25 @@ No vendor account, VPS order or paid autoscaling is needed to use this code. Kee
 5. Refresh, choose **Probe**, then **Activate**. Allow one more heartbeat, normally about 20 seconds. A healthy server can receive a signed connection only from the Worker. Original routing sends no customer traffic to the pool. Check DNS, port 443, the clock, Docker logs and the Caddy certificate if probing fails.
 6. Confirm provider usage and select a policy. For low initial exposure choose **VPS first**, a 5% rollout, then test on staging. Increase to 25%, 50% and 100% only after successful calls, acceptable setup times and correct accounting. Set 100% on isolated staging when testing a single account, because an account can fall outside the 5% sample. Add a second independent VPS for failover before relying on a strict cutoff.
 
+### Reinstall after revoking a relay
+
+When the old registration has already been revoked, a new record has a different
+node ID. A regular install refuses to replace it. Check that the old relay has
+been revoked and that the new pending record has the same hostname and portal.
+The replacement command requires both node IDs, the original portal URL and a
+fresh one-time code. Run this version of the installer on the original host.
+
+```bash
+sudo bash node/install.sh --replace-revoked OLD_ID NEW_ID https://portal.example.org
+```
+
+Enter the new code only at the hidden prompt. The installer checks the local
+identity before contacting the portal and verifies the new registration's ID,
+hostname and portal before changing services. It keeps the previous files under
+`/opt/pn-relay/retired-OLD_ID` and reuses the installed version. The old credentials
+remain revoked. Verify a fresh heartbeat and HTTPS probe, then activate the new
+record. Do not revoke a healthy relay just to change its capacity.
+
 ## How routing works
 
 The public endpoint and client UUID stay unchanged. Authentication, account status, public-IP checks, usage reservations, destination validation and XUDP address handling remain in the Worker. Supported Worker DNS keeps its normal path. Unmatched TCP still attempts a direct Worker connection first. The table applies to normal TCP fallback, UDP and XUDP. See the game and checkout preferences below for exceptions.
