@@ -132,7 +132,7 @@ export function snapshotPolicy(row:{settings:string;revision:number;updated?:num
 }
 // Only the short-lived routing cache needs these hints. Never put a client
 // address or an account identifier in a dashboard snapshot or diagnostic.
-export type RetryObserver=(s:Snapshot,rows:{ip:string;uuid:string}[])=>void;
+export type RetryObserver=(s:Snapshot,rows:{ip:string;uuid:string;severe:number}[])=>void;
 export async function snapshot(db:D1Database,observe?:RetryObserver):Promise<Snapshot>{
   const [p,n,r]=await db.batch([
     db.prepare("SELECT settings,revision,updated,observed,start,bytes FROM pn_policy WHERE id=1"),
@@ -142,12 +142,14 @@ export async function snapshot(db:D1Database,observe?:RetryObserver):Promise<Sna
       (SELECT installed FROM pn_node_limits WHERE node=pn_nodes.id AND generation=pn_nodes.generation) AS installed_limit
       FROM pn_nodes WHERE state!='revoked' ORDER BY created DESC`),
     // Leases are issued for at most 30s. The covering vpn_active index
-    // bounds the lookup to the first 16 recent, fully refunded leases.
-    ...(observe?[db.prepare(`SELECT ip,uuid FROM vpn_meter m WHERE ip<>'' AND EXISTS(
+    // bounds each lookup to at most 96 recent, fully refunded leases.
+    ...(observe?[db.prepare(`SELECT ip,uuid,EXISTS(
+      SELECT 1 FROM vpn_leases l WHERE l.uuid=m.uuid AND l.spent=0 AND l.deadline>unixepoch()+5
+      LIMIT 1 OFFSET 95) AS severe FROM vpn_meter m WHERE ip<>'' AND EXISTS(
       SELECT 1 FROM vpn_leases l WHERE l.uuid=m.uuid AND l.spent=0 AND l.deadline>unixepoch()+5
       LIMIT 1 OFFSET 15) LIMIT 256`)]:[])
   ]);
   const s=snapshotPolicy(p.results[0] as Parameters<typeof snapshotPolicy>[0],n.results as unknown as RelayNode[]);
-  if(observe&&r)observe(s,r.results as {ip:string;uuid:string}[]);
+  if(observe&&r)observe(s,r.results as {ip:string;uuid:string;severe:number}[]);
   return s
 }

@@ -20,6 +20,9 @@ const health=new Map<string,Health>();
 // A shared NAT may influence the initial route, never admission. Only the
 // exact authenticated account can engage destination-specific backoff.
 const bursts=new WeakMap<Snapshot,Set<number>>();
+export function severeBurst(s:Snapshot,ip:string,uuid:string){
+  return bursts.get(s)?.has(hash("severe:"+uuid+":"+ip))??false
+}
 export function retryBurst(s:Snapshot,ip:string,uuid?:string){
   return bursts.get(s)?.has(hash(uuid?"account:"+uuid+":"+ip:"peer:"+ip))??false
 }
@@ -31,7 +34,8 @@ export async function routingTable(db:D1Database){
   const value=await snapshot(db,(table,rows)=>{
     if(!rows.length)return;
     const keys=new Set<number>();
-    for(const {ip,uuid} of rows){
+    for(const {ip,uuid,severe} of rows){
+      if(severe)keys.add(hash("severe:"+uuid+":"+ip));
       keys.add(hash("peer:"+ip));keys.add(hash("account:"+uuid+":"+ip))
     }
     bursts.set(table,keys)

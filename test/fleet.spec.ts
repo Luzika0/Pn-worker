@@ -29,7 +29,7 @@ const run=async(text:string)=>{await db.batch(text.replace(/^--.*$/gm,"").trim()
 beforeAll(async()=>{await run(schema);await run(upgrade);await run(upgrade);await run(directUpgrade);await run(directUpgrade)});
 beforeEach(async()=>{
   invalidate(db);
-  for(const name of ["pn_tcp_retries","pn_tcp_handoffs","pn_requests","pn_events","pn_nodes","pn_capacity","pn_policy","vpn_traffic_hourly","vpn_leases","vpn_meter","vpn_manual"])
+  for(const name of ["pn_tcp_pending","pn_tcp_retries","pn_tcp_handoffs","pn_requests","pn_events","pn_nodes","pn_capacity","pn_policy","vpn_traffic_hourly","vpn_leases","vpn_meter","vpn_manual"])
     await db.prepare("DELETE FROM "+name).run();
   await db.prepare("INSERT INTO vpn_manual(uuid,name,created_at,connection_limit,ip_limit,validity_days,quota_bytes) VALUES(?,'Demo',1,1,1,0,0)").bind(uuid).run()
 });
@@ -819,8 +819,8 @@ it("hides extra profiles during automatic routing, keeps old aliases and honors 
   expect(send).not.toHaveBeenCalled()
 });
 
-import {retryBurst,routingTable} from "../src/fleet/routing";
-import {retryToken,checkRetry,recordTimeout,recovered,waitForRetry} from "../src/network/tcp-retry";
+import {severeBurst,retryBurst,routingTable} from "../src/fleet/routing";
+import {acquirePending,releasePending,pendingScope,retryToken,checkRetry,recordTimeout,recovered,waitForRetry} from "../src/network/tcp-retry";
 
 it("routes a reconnect burst locally without exposing client hints or changing the target",async()=>{
   const {id,beat}=await activate();
@@ -837,6 +837,13 @@ it("routes a reconnect burst locally without exposing client hints or changing t
   invalidate(db);
   const s=await routingTable(db);
   expect(retryBurst(s,ip)).toBe(true);
+  expect(severeBurst(s,ip,uuid)).toBe(false);
+  await db.batch(Array.from({length:80},(_,i)=>lease(i+17)));
+  await db.prepare("UPDATE vpn_leases SET spent=0,ip='' WHERE spent IS NULL AND id!='lease0'").run();
+  invalidate(db);
+  const high=await routingTable(db);
+  expect(severeBurst(high,ip,uuid)).toBe(true);
+  expect(severeBurst(high,ip,crypto.randomUUID())).toBe(false);
   expect(retryBurst(s,ip,uuid)).toBe(true);
   expect(retryBurst(s,ip,crypto.randomUUID())).toBe(false);
   expect(retryBurst(s,"8.8.8.8")).toBe(false);
@@ -877,4 +884,22 @@ it("backs off only a repeatedly timed-out target and permits one recovery dial",
   const controller=new AbortController(),wait=waitForRetry(10,controller.signal);
   controller.abort();
   await wait
+});
+
+it("bounds only pending handshakes during extreme bursts and frees expired permits",async()=>{
+  const ip="8.8.4.4";
+  const scope=await pendingScope(config.FLEET_KEY,uuid,ip,1234);
+  const web=await pendingScope(config.FLEET_KEY,uuid,ip,443);
+  expect(web).not.toBe(scope);
+  expect(web).toBe(await pendingScope(config.FLEET_KEY,uuid,ip,80));
+  expect(scope).not.toBe(await pendingScope(config.FLEET_KEY,crypto.randomUUID(),ip,1234));
+  const attempts=await Promise.all(Array.from({length:24},(_,i)=>acquirePending(db,scope,String(i),1234)));
+  expect(attempts.filter(Boolean)).toHaveLength(16);
+  expect(await acquirePending(db,web,"web",443)).toBe(true);
+  const at=String(attempts.indexOf(true));
+  await releasePending(db,scope,at);
+  expect(await acquirePending(db,scope,"again",1234)).toBe(true);
+  expect(await acquirePending(db,scope,"outside",1234)).toBe(false);
+  await db.prepare("UPDATE pn_tcp_pending SET expires=unixepoch()-1 WHERE scope=?").bind(scope).run();
+  expect(await acquirePending(db,scope,"outside",1234)).toBe(true)
 });

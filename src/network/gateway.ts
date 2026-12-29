@@ -3,8 +3,8 @@ import {consumeTicket,isTicket,autoAllowed,hybridAccount,type HybridFallback} fr
 import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../fleet/direct";
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
-import {checkRetry,recordTimeout,recovered,retryToken,waitForRetry} from "./tcp-retry";
-import {retryBurst,hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable,inRollout} from "../fleet/routing";
+import {acquirePending,pendingScope,releasePending,checkRetry,recordTimeout,recovered,retryToken,waitForRetry} from "./tcp-retry";
+import {severeBurst,retryBurst,hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable,inRollout} from "../fleet/routing";
 import {sampleDiagnostic} from "./diagnostics";
 import {tcpReader} from "./tcp-reader";
 import {configured,type Policy} from "../fleet/model";
@@ -335,7 +335,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     return openRelay(ips[0],1,"tcp-fallback");
                 }
                 stage = "tcp-connect";
-                let token:string|undefined,known=false;
+                let token:string|undefined,permit:string|undefined,known=false;
                 if(burst&&tuning.FLEET_KEY&&v.port!==53&&!paymentHost(v.address)&&!classifyHost(table!.policy,v.address)){
                     token=await retryToken(tuning.FLEET_KEY,v.uuid,ip,v.address,v.port,ips);
                     const state=await checkRetry(db,token).catch(()=>null);
@@ -349,8 +349,29 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                         client.fail(1013,undefined,Math.max(1,state.wait-5));
                         throw signal.reason;
                     }
+                    if(severeBurst(table!,ip,v.uuid)){
+                        const scope=await pendingScope(tuning.FLEET_KEY,v.uuid,ip,v.port);
+                        const take=()=>acquirePending(db,scope,lease.id,v.port).catch(()=>null);
+                        let allowed=await take();
+                        if(allowed===false){
+                            // Give fast handshakes a chance to free a slot.
+                            await waitForRetry(1,signal);
+                            signal.throwIfAborted();
+                            allowed=await take();
+                        }
+                        if(allowed===false){
+                            const suppressed=sampleDiagnostic("tcp-capacity:"+colo);
+                            if(suppressed!==undefined)console.warn("[VPN Retry] pending TCP limit",{colo,suppressed});
+                            await waitForRetry(5,signal);
+                            signal.throwIfAborted();
+                            client.fail(1013,undefined,3);
+                            throw signal.reason;
+                        }
+                        if(allowed)permit=scope;
+                    }
                 }
                 try {
+                    signal.throwIfAborted();
                     const plan = planDial(v.address,v.port,ips,tuning);
                     const percent=fleet?(table?.policy.tcpRollout??0):readerPercent(tuning);
                     const adaptive=inRollout("reader",v.uuid,percent);
@@ -375,6 +396,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     const suppressed=sampleDiagnostic("restricted:"+colo);
                     if(suppressed!==undefined)console.info("[VPN Gateway] tcp-fallback","egress_restricted",colo,{suppressed});
                     return openRelay(ips[0],1,"tcp-fallback");
+                }finally{
+                    if(permit)void releasePending(db,permit,lease.id).catch(()=>{});
                 }
             };
             const pending = open();

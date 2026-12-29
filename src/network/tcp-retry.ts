@@ -42,3 +42,18 @@ export async function waitForRetry(seconds:number,signal:AbortSignal){
     signal.addEventListener("abort",done,{once:true})
   })
 }
+
+// Established streams never occupy a permit. The ceiling is for handshakes,
+// with a separate lane for ordinary web connections under extreme pressure.
+export function pendingScope(key:string,uuid:string,ip:string,port:number){
+  return mac(key,JSON.stringify(["pending-v1",uuid,ip,port===80||port===443?"web":"other"]))
+}
+export async function acquirePending(db:D1Database,scope:string,lease:string,port:number){
+  const limit=port===80||port===443?32:16;
+  return !!await db.prepare(`INSERT INTO pn_tcp_pending(scope,lease,expires)
+    SELECT ?1,?2,unixepoch()+12 WHERE (SELECT count(*) FROM pn_tcp_pending
+    WHERE scope=?1 AND expires>unixepoch())<?3 RETURNING 1 AS ok`).bind(scope,lease,limit).first()
+}
+export async function releasePending(db:D1Database,scope:string,lease:string){
+  await db.prepare("DELETE FROM pn_tcp_pending WHERE scope=? AND lease=?").bind(scope,lease).run()
+}
