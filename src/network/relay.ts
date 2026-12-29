@@ -12,7 +12,9 @@ export interface ByteChannel {
 type LeaseService=Pick<WorkerAdmissionClient,"renew"|"release">;
 const MAX_CHUNK=256*1024;
 
+export type RelayEnd="client_closed"|"upstream_closed"|"lease_deadline"|"relay_fault"|"renewal_failed";
 export interface RelayOptions {
+  ended?:RelayEnd;
   now?:()=>number;
   deadlineMs?:number;
   signal?:AbortSignal;
@@ -30,9 +32,10 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
   let lease=initial,usage:LeaseUsage={uploadedBytes:0,downloadedBytes:0},closed=false;
   const clock=options.now??(()=>Math.floor(Date.now()/1000)),timeout=options.deadlineMs??65000;
   let chain=Promise.resolve(),queued=0,timer:ReturnType<typeof setTimeout>|undefined;
-  const abort=async(failed=false)=>{
+  const abort=async(failed=false,end?:RelayEnd)=>{
     if(closed)return;
     closed=true;
+    if(end)options.ended=end;
     await Promise.allSettled([
       Promise.resolve().then(()=>client.close(failed?1011:1000)),
       Promise.resolve().then(()=>upstream.close())
@@ -42,7 +45,7 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
   function arm(){
     clearTimeout(timer??null);clearTimeout(refresh??null);
     const left=lease.expiresAt-clock();
-    timer=setTimeout(()=>{void abort()},Math.max(0,Math.min(timeout,left*1000)));
+    timer=setTimeout(()=>{void abort(false,"lease_deadline")},Math.max(0,Math.min(timeout,left*1000)));
     // A quiet lobby may have no packet in the final five seconds. Request
     // another normal lease, retaining the hard stop if D1 stalls or denies.
     if(!options.gameIdle||left<=5)return;
@@ -67,7 +70,7 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
   function locked(action:()=>Promise<void>):Promise<void>{
     queued++;
     const next=chain.then(action);
-    chain=next.then(()=>{queued--;},()=>{queued--;void abort(true);});
+    chain=next.then(()=>{queued--;},()=>{queued--;void abort(true,"renewal_failed");});
     return next;
   }
   // Serialize accounting and renewals only. A slow device must not block
@@ -116,12 +119,12 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
       // Closing either peer also closes the other channel. Its pending read/write
       // can reject with this runtime TypeError after an otherwise normal disconnect.
       if(error instanceof PeerClosed)return;
-      if(!closed)await abort(true);
+      if(!closed)await abort(true,"relay_fault");
       else if(isClosedSocket(error))return;
       throw error;
-    }finally{await abort();}
+    }finally{await abort(false,upload?"client_closed":"upstream_closed");}
   };
-  const disconnect=()=>{void abort();};
+  const disconnect=()=>{void abort(false,"client_closed");};
   options.signal?.addEventListener("abort",disconnect,{once:true});
   arm();
   try{

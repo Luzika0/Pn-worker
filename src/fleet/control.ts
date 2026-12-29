@@ -125,15 +125,16 @@ export async function nodeEndpoint(db:D1Database,env:FleetEnv,id:string,action:s
 }
 export async function probe(db:D1Database,n:RelayNode,env:FleetEnv){
   const start=Date.now();
-  let rtt:number|null=null;
+  let rtt:number|null=null,httpMs:number|undefined;
   try{
-    await signedOpen(env,n,"health",AbortSignal.timeout(3500));
+    ({httpMs}=await signedOpen(env,n,"health",AbortSignal.timeout(3500)));
     rtt=Math.max(1,Date.now()-start)
   }catch{ /* No network exception details or headers in operator logs. */ }
   const ok=await db.prepare("UPDATE pn_nodes SET rtt=?,checked=unixepoch() WHERE id=? AND generation=? AND state NOT IN ('pending','revoked') RETURNING id")
     .bind(rtt,n.id,n.generation).first();
   invalidate(db);
-  return {ok:!!ok&&rtt!=null,rtt}
+  console.info("[Fleet] HTTPS probe",{node:n.id.slice(0,8),region:n.region,rtt,httpMs,elapsedMs:Date.now()-start});
+  return {ok:!!ok&&rtt!=null,rtt,httpMs}
 }
 export function providerReady(env:FleetEnv){
   return !!(env.FLEET_PROVISION_KEY&&env.FLEET_PROVISION_KEY.length>=32&&env.FLEET_PROVISION_URL?.startsWith("https://")&&dnsReady(env))

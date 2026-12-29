@@ -378,6 +378,37 @@ ${supportStyles}
 #brandForm .line,#brandNote{grid-column:1/-1}
 #brandNote{font-weight:700;color:#00675e}#brandNote[data-error=true]{color:#982e10}
 @media(max-width:600px){#brandForm{grid-template-columns:minmax(0,1fr);padding:0 14px 16px}#brandForm button{flex:1 1 130px}}
+.presenceBar,.presenceMeta,.presenceFilters,.connection{display:flex;align-items:center}
+.presenceBar,.presenceMeta{flex-wrap:wrap;gap:8px;justify-content:space-between}
+.presenceBar{padding:8px 0 4px}
+.presenceFilters{border-radius:14px;background:#f0f6f6;padding:4px;gap:2px}
+.presenceFilters button{display:flex;align-items:center;justify-content:center;gap:6px;background:none;border:none;min-height:42px;font-size:14px;padding:6px 14px;color:#39565c;border-radius:10px}
+.presenceFilters button[aria-pressed=true]{background:#0b4649;color:white}
+.presenceFilters b{font-size:13px;font-variant-numeric:tabular-nums;opacity:.9}
+.presenceMeta small{margin:0;font-size:13px}
+#presenceTime[data-stale=true]{color:#993c0c;font-weight:750}
+#presenceRefresh{display:flex;align-items:center;gap:6px;font-size:13px;padding:6px 10px;min-height:42px}
+.connection{gap:6px;font-size:13px;line-height:1.6;font-weight:800;color:#52666d}
+.connection:before{content:"";width:8px;height:8px;border-radius:50%;background:#84989e}
+.connection[data-state=online]{color:#006a53}
+.connection[data-state=online]:before{background:#08956d;box-shadow:0 0 0 3px #e0f6ed}
+#customerPager:empty{margin:12px 0 0}
+#customers+.pager+small{border-top:1px solid #e4eeee;padding-top:12px}
+#presenceHelp{font-size:13px;margin:2px 0 6px}
+#customers .accountAccess{display:flex;flex-flow:column;align-items:flex-start;gap:5px}
+#customers .accessOk{font-size:13px;color:#52666d}
+@media(max-width:760px){
+ .presenceFilters,.presenceMeta{width:100%}
+ .presenceFilters button{flex:1;padding:5px 3px}
+ #customers .accountAccess{align-items:flex-end}
+ .presenceBar{gap:4px}
+}
+@media(max-width:370px){
+ .presenceFilters button{flex-direction:column;gap:0;font-size:13px}
+ .presenceMeta{gap:3px}
+ #presenceTime{font-size:12px}
+ #customers .accountAccess{max-width:96px}
+}
 ${paymentWaitStyle}</style></head><body data-admin="${Number(admin)}"><nav><div><a class="brand" href="${home}">${brandIcon}PN-CAM</a><a href="${home}">← ${admin?"Admin":"My account"}</a></div></nav>
 <main><div class="line"><h1>${admin?"Resellers":"Reseller dashboard"}</h1><div${admin?"":' class="support-actions"'}>${admin?"":supportLink}<button id="refresh">Refresh</button></div></div>
 <p id="note" role="status">Loading your dashboard…</p>
@@ -445,7 +476,15 @@ ${admin?"":`<details id="cardSettings" class="card">
 <small id="brandNote" role="status"></small>
 </form></details>`}
 <section class="card"><div class="line" id="customersHeading"><h2 id="customerCount">Customers</h2><input type="search" id="search" placeholder="Search by name" aria-label="Find customer"><button class="primary" id="new">+ Add customer</button></div>
-<small>Expired or deleted accounts return their slots when any open connections finish. Paused accounts keep theirs.</small>
+<div class="presenceBar">
+<div class="presenceFilters" role="group" aria-label="Filter by VPN connection">
+<button type="button" data-connection="">All <b id="allTotal"></b></button>
+<button type="button" data-connection="online">Online <b id="onlineTotal"></b></button>
+<button type="button" data-connection="offline">Offline <b id="offlineTotal"></b></button>
+</div>
+<div class="presenceMeta"><small id="presenceTime"></small>
+<button type="button" id="presenceRefresh" aria-label="Refresh connection status"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-1.4 5M20 5v6h-6"/></svg>Refresh</button></div></div>
+<small id="presenceHelp">Online means a VPN connection is open. Status refreshes every 30 seconds.</small>
 <div id="tools" class="filterGrid">
 <button id="customerMore" class="filterButton" aria-controls="customerFilter customerIPs customerSort" aria-expanded="false">Filters</button>
 <label>Show customers<select id="customerFilter"><option value="">All customers</option><option value="online">Online</option><option value="offline">Offline</option><option value="active">Active</option><option value="today">Expires in 24 hours</option><option value="soon">Expires in 7 days</option><option value="unlimited">No expiry</option><option value="expired">Expired</option><option value="paused">Paused</option><option value="billing">Billing lock or reduced IPs</option><option value="nearly">80–99% quota used</option><option value="quota">Quota reached</option></select></label>
@@ -456,7 +495,8 @@ ${admin?"":`<details id="cardSettings" class="card">
 <form id="bulkForm" hidden><label>Extend by days<input type="number" required min="1" max="365" step="1" id="extendDays" value="30"></label>
 <button class="primary" id="renewSelected">Renew selected</button><button id="clearSelected" type="button">Clear selection</button>
 <small>This extends customer access only. It does not pay your IP bill. Active accounts extend from expiry and expired accounts restart today.</small></form>
-<div id="customers"></div><div class="line pager" id="customerPager"></div></section>
+<div id="customers"></div><div class="line pager" id="customerPager"></div>
+<small>Expired or deleted accounts return their slots when open connections finish. Paused accounts keep theirs.</small></section>
 <details class="card" id="activity" hidden><summary>Customer activity</summary><small>Latest 50 changes · current names</small><div id="activityRows"></div></details>
 </div>
 <div data-view="buy" id="view-buy" hidden>

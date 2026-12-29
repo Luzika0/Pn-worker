@@ -1,7 +1,8 @@
 import {sameSecret, randomHex, sha256} from "../portal/crypto";
 import {canonicalIp} from "../security/destination";
 import {trustedTcp,type RelayNode,hybridEnabled,type Policy,configured, hostname, mac, nodeKey, release, time, unavailable, type FleetEnv} from "./model";
-import {hybridEligible, rank, retryBurst, routingTable} from "./routing";
+import {sampleDiagnostic} from "../network/diagnostics";
+import {hybridEligible, rank, retryBurst, skipEmptyTcp, routingTable} from "./routing";
 
 export type HybridFallback = {node:string; generation:number; policy:Policy};
 
@@ -58,20 +59,47 @@ async function openSigned(env:FleetEnv,n:RelayNode,ip:string,limit:number,send:t
 // callback. Reserve a private prefix for a random, single-use correlation ID.
 // This is never an address for admission, destination routing or a socket.
 export const isTicket=(peer:string)=>peer.startsWith("fd71:");
+// Scheduled HTTPS probes can originate far from a customer's edge. Only
+// compare local setup times after all candidates have fresh signed samples.
+type Timing={ms:number;count:number;until:number};
+const timings=new Map<string,Timing>();
+const sampleKey=(colo:string,n:RelayNode)=>colo+":"+n.id+":"+n.generation;
+export function noteUpgrade(colo:string,n:RelayNode,ms:number,now:number){
+  const key=sampleKey(colo,n),prior=timings.get(key);
+  const prev=prior&&prior.until>now?prior:null;
+  if(!prior&&timings.size>=256)timings.delete(timings.keys().next().value!);
+  timings.set(key,{ms:prev?Math.round(prev.ms*.75+ms*.25):ms,count:(prev?.count??0)+1,until:now+120});
+}
+export function localLatency(nodes:RelayNode[],colo:string,now:number){
+  if(nodes.length<2)return nodes;
+  const samples=nodes.map(n=>timings.get(sampleKey(colo,n)));
+  if(!samples.every(t=>t&&t.count>=3&&t.until>now))return nodes;
+  return nodes.map((n,i)=>({...n,rtt:Math.max(1,samples[i]!.ms)}))
+}
 const cooldown=new Map<string,number>();
 export async function automaticUpgrade(db:D1Database,env:FleetEnv,ip:string,colo:string,
   send:typeof fetch=(input,init)=>fetch(input,init),sample=Math.random()){
   if(!configured(env)||isTicket(ip))return null;
+  if(skipEmptyTcp(ip)){
+    const suppressed=sampleDiagnostic("quick-retry");
+    if(suppressed!==undefined)console.info("[VPN Retry] local setup",{suppressed});
+    return null
+  }
   const s=await routingTable(db),p=s.policy;
   if(!p.vpsTcpPercent||p.mode==="off"||sample*100>=p.vpsTcpPercent||retryBurst(s,ip))return null;
   const now=time();
   const nodes=s.nodes.filter(n=>trustedTcp(p,n)&&n.beat_ms>=((s.updated??0)+1)*1000&&
     (cooldown.get(n.id)??0)<=now);
-  const n=rank({...s,nodes},ip,colo,now).find(n=>n!==null);
+  const available=nodes.filter(n=>!unavailable(n,p,now));
+  const n=rank({...s,nodes:localLatency(available,colo,now)},ip,colo,now).find(n=>n!==null);
   if(!n)return null;
   const ticket=canonicalIp("fd71:"+randomHex(14).match(/.{4}/g)!.join(":"))!;
+  const start=Date.now();
   const response=await openSigned(env,n,ticket,Math.min(1000,p.timeout),send);
+  const opened=Date.now(),upgradeMs=Math.max(1,opened-start);
   if(!response){
+    const suppressed=sampleDiagnostic("hybrid-fallback:"+n.id);
+    if(suppressed!==undefined)console.info("[VPN Handoff] fallback",{colo,region:n.region,node:n.id.slice(0,8),upgradeMs,suppressed});
     if(cooldown.size>=256)cooldown.clear();
     cooldown.set(n.id,time()+5);
     return null
@@ -84,7 +112,13 @@ export async function automaticUpgrade(db:D1Database,env:FleetEnv,ip:string,colo
       WHERE n.id=? AND n.generation=? AND n.version=? AND p.revision=? AND n.state='active'
         AND n.ready=1 AND n.beat_ms>=(unixepoch()-60)*1000 RETURNING 1 AS ok`)
       .bind(ticket,ip,n.id,n.generation,release,s.revision).first();
-    if(ok)return response
+    if(ok){
+      noteUpgrade(colo,n,upgradeMs,now);
+      const ticketMs=Date.now()-opened;
+      if(Math.random()<.01||upgradeMs+ticketMs>=750&&sampleDiagnostic("hybrid-slow:"+n.id)!==undefined)
+        console.info("[VPN Handoff] ready",{colo,region:n.region,node:n.id.slice(0,8),upgradeMs,ticketMs,probeMs:nodes.find(x=>x.id===n.id)?.rtt});
+      return response
+    }
   }catch{
     console.warn("[Fleet] TCP handoff unavailable")
   }

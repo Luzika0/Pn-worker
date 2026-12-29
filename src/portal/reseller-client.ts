@@ -29,8 +29,8 @@ async function run(action){
    else {notice(e.message);$("note").scrollIntoView({block:"nearest"})}
  }finally{busy=false}
 }
-async function api(url,method="GET",body){
- const res=await fetch(url,{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store",redirect:"error"});
+async function api(url,method="GET",body,signal){
+ const res=await fetch(url,{method,signal,headers:{"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store",redirect:"error"});
  if(res.status===401){location.replace(admin?"/admin":"/portal");throw Error("Please sign in.")}
  if(res.headers.get("cf-mitigated")==="challenge")throw Error("Cloudflare challenged this request. Open PN-CAM in your browser and check your payment history before retrying.");
  const x=await res.json().catch(()=>{throw Error("Unable to read the server response. Check recent orders before retrying.")});
@@ -241,6 +241,7 @@ const tasks=Array.from(document.querySelectorAll("[data-tab]"));
 function showTask(name,scroll=false){
  const target=tasks.find(t=>t.dataset.tab===name&&!t.hidden)||tasks[0];
  selectedTask=target.dataset.tab;
+ if(selectedTask==="customers")void syncPresence();
  for(const tab of tasks){
    const active=tab===target;
    tab.setAttribute("aria-pressed",String(active));
@@ -580,6 +581,68 @@ function billing(){
     pair(usd(c.quantity*c.unit_cents),"Until "+localDay(c.ends_at)));$("charges").append(line)
  }
 }
+// Only poll the visible customer list. Never reload orders, selection or
+// billing while a reseller is editing or reviewing a payment.
+let presenceAt=0,presenceBusy=false,stale=false;
+const filters=Array.from(document.querySelectorAll("[data-connection]"));
+function presenceSummary(){
+ const total=data.customers.length,online=data.customers.filter(c=>c.live>0).length;
+ $("allTotal").textContent=total;$("onlineTotal").textContent=online;$("offlineTotal").textContent=total-online;
+ const filter=$("customerFilter").value;
+ for(const button of filters)button.setAttribute("aria-pressed",String(filter===button.dataset.connection));
+ const time=new Date(presenceAt).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+ $("presenceTime").textContent=(stale?"Last known · ":"Updated ")+time;
+ $("presenceTime").dataset.stale=String(stale);
+ $("presenceHelp").textContent=stale?"Status may be out of date. Refresh to try again.":
+   "Online means a VPN connection is open. Status refreshes every 30 seconds."
+}
+function connection(el,c){
+ el.dataset.state=c.live?"online":"offline";
+ el.textContent=c.live?"Online":"Offline"
+}
+const ipUsage=c=>c.live+" / "+(c.funded??c.ip_limit)+" IPs in use";
+const expiryDisplay=new Intl.DateTimeFormat("en-GB",{day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"});
+async function syncPresence(manual=false){
+ if(presenceBusy||!data||busy||document.hidden||selectedTask!=="customers"||$("panel").hidden||
+   document.querySelector("dialog[open]")||(!manual&&(!data.customers.length||Date.now()-presenceAt<29000)))return;
+ const current=data,path=endpoint(),button=$("presenceRefresh");
+ presenceBusy=button.disabled=true;
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
+ try{
+  const update=await api(path+"/presence","GET",undefined,controller.signal);
+  if(data!==current||path!==endpoint()||$("panel").hidden)return;
+  const counts=new Map(update.customers.map(c=>[c.handle,c.live]));
+  if(counts.size!==current.customers.length||current.customers.some(c=>!Number.isSafeInteger(counts.get(c.handle))||counts.get(c.handle)<0)){
+    stale=true;presenceSummary();$("presenceHelp").textContent="Customer list changed. Refresh the dashboard to reload customers.";return
+  }
+  const changed=current.customers.some(c=>c.live!==counts.get(c.handle));
+  for(const c of current.customers)c.live=counts.get(c.handle);
+  stale=false;presenceAt=Date.now();presenceSummary();
+  if(!changed)return;
+  // Keep keyboard focus and checkboxes in place unless the visible list changes.
+  if(["online","offline"].includes($("customerFilter").value)||$("customerSort").value==="live")customers();
+  else for(const c of current.customers){
+    const fields=visibleStatus.get(c.handle);
+    if(fields){connection(fields.badge,c);fields.count.textContent=ipUsage(c)}
+  }
+  insights()
+ }catch{
+  if(data===current&&path===endpoint()){stale=true;presenceSummary()}
+ }finally{clearTimeout(timeout);presenceBusy=button.disabled=false;schedulePresence()}
+}
+const visibleStatus=new Map();
+for(const button of filters)button.onclick=()=>{
+ $("customerFilter").value=button.dataset.connection;page=0;selection.clear();customers()
+};
+$("presenceRefresh").onclick=()=>syncPresence(true);
+// Reset the countdown after each snapshot so one slow response cannot
+// turn every subsequent refresh into a skipped interval.
+let presenceTimer;
+function schedulePresence(){
+ clearTimeout(presenceTimer);
+ presenceTimer=setTimeout(()=>{schedulePresence();void syncPresence()},30000)
+}
+document.addEventListener("visibilitychange",()=>syncPresence());
 const selection=new Map();
 const renewable=c=>!!data.enabled&&!c.blocked&&!!c.expires_at;
 function bulkState(){
@@ -587,6 +650,7 @@ function bulkState(){
  $("renewSelected").textContent="Extend access ("+selection.size+")"
 }
 function customers(){
+ visibleStatus.clear();presenceSummary();
  const matches=matchesSearch($("search").value),filter=$("customerFilter").value,ips=$("customerIPs").value;
  const restricted=!!($("search").value.trim()||filter||ips),at=now();
  const list=data.customers.filter(c=>{
@@ -629,9 +693,14 @@ function customers(){
    else selection.set(c.handle,c);
    bulkState()
   };
-  label.append(pick,pair(c.name,stamp(c.expires_at)+(c.funded<c.ip_limit&&state!=="Expired"?" · "+c.ip_limit+" assigned":"")));
-  row("customers",label,pair(c.live+" / "+(c.funded??c.ip_limit)+" IPs",(c.used/1e9).toFixed(2)+" / "+(c.quota_bytes?c.quota_bytes/1e9:"∞")+" GB"),
-   tag(state,state!=="Active"),btn("Card & QR",()=>showLink(c.handle)),btn("Edit",()=>edit(c)))
+  const expiry=c.expires_at?(c.expires_at<=now()?"Expired ":"Expires ")+expiryDisplay.format(c.expires_at*1000):"No expiry";
+  label.append(pick,pair(c.name,expiry+(c.funded<c.ip_limit&&state!=="Expired"?" · "+c.ip_limit+" assigned":"")));
+  const usage=pair(ipUsage(c),(c.used/1e9).toFixed(2)+" / "+(c.quota_bytes?c.quota_bytes/1e9:"∞")+" GB");
+  const access=node("div",undefined,"accountAccess"),badge=node("span",undefined,"connection");
+  connection(badge,c);
+  access.append(badge,state==="Active"?node("span","Plan active","accessOk"):node("span",state,"tag warn"));
+  visibleStatus.set(c.handle,{badge,count:usage.firstElementChild});
+  row("customers",label,usage,access,btn("Card & QR",()=>showLink(c.handle)),btn("Edit",()=>edit(c)))
  }
  if(!list.length)$("customers").append(node("p",restricted?"No matching customers.":"Add a customer to generate a VLESS link.","empty"))
 }
@@ -798,7 +867,7 @@ async function refresh(){
    if(book.applications===false)notice("Apply upgrade-reseller-requests.sql to receive customer requests.");
    return
  }
- data=await api(endpoint());$("directory").hidden=true;$("panel").hidden=false;
+ data=await api(endpoint());presenceAt=Date.now();stale=false;schedulePresence();$("directory").hidden=true;$("panel").hidden=false;
  $("back").hidden=$("supervise").hidden=!admin;$("topup").hidden=admin;
  $("sellerName").textContent=recipient+" · "+owner;
  $("sales").textContent=data.enabled?"Reseller enabled":"Reseller suspended";

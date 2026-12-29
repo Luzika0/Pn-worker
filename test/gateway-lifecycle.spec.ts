@@ -215,3 +215,31 @@ it("handles a byte-at-a-time header followed by a large payload without losing t
   expect(result.request.payload.length).toBe(bytes.length);
   expect(result.request.payload.every((b,i)=>b===bytes[i])).toBe(true);
 });
+
+import {Ledger} from "../src/network/ledger";
+it("totals confirmed usage across renewals without counting unresolved reservations",async()=>{
+  const {db}=mockDb();
+  const ledger=new Ledger(db,"customer","192.0.2.1","session");
+  const first=await ledger.issue();
+  const next=await ledger.renew(first,{uploadedBytes:80,downloadedBytes:40});
+  expect(ledger).toMatchObject({uploaded:80,downloaded:40,finished:false});
+  await expect(ledger.release(next,{uploadedBytes:0,downloadedBytes:next.byteBudget+1})).rejects.toThrow();
+  expect(ledger).toMatchObject({uploaded:80,downloaded:40,finished:false});
+  await ledger.release(next,{uploadedBytes:11,downloadedBytes:59});
+  expect(ledger).toMatchObject({uploaded:91,downloaded:99,finished:true});
+});
+it("samples a settled disconnect without logging customer or destination details",async()=>{
+  const [client,server]=Object.values(new WebSocketPair());
+  client.accept();
+  const {db}=mockDb(),started=Promise.withResolvers<void>(),delayed=Promise.withResolvers<Response>();
+  const relay={async fetch(){started.resolve();return delayed.promise}};
+  const info=vi.spyOn(console,"info").mockImplementation(()=>{});
+  const sampler=vi.spyOn(Math,"random").mockReturnValue(0);
+  try{
+    const session=serve(server,db,"192.0.2.1",()=>relay as unknown as ReturnType<Parameters<typeof serve>[3]>);
+    client.send(packet());await started.promise;client.close();await session;
+    const entry=info.mock.calls.find(c=>c[0]==="[VPN Session]");
+    expect(entry?.[1]).toMatchObject({finished:true,uploaded:0,downloaded:0,empty:true,reason:"peer_closed",durationMs:expect.any(Number)});
+    expect(JSON.stringify(entry)).not.toMatch(/192\.0\.2\.1|8\.8\.8\.8|00000000-/);
+  }finally{info.mockRestore();sampler.mockRestore();delayed.resolve(new Response(null,{status:503}))}
+});

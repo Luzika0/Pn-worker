@@ -56,7 +56,7 @@ async function save(input){
     if(result.token)install(result);
     else{
       if(modal.open)modal.close();
-      notice(input.action==="probe"?(result.ok?"HTTPS verified · "+result.rtt+" ms":"Probe failed. Check DNS, TLS and the agent."):"Saved")
+      notice(input.action==="probe"?(result.ok?"HTTPS verified · "+result.rtt+" ms"+(result.httpMs?" · Network "+result.httpMs+" ms":""):"Probe failed. Check DNS, TLS and the agent."):"Saved")
     }
   }catch(e){
     if(modal.open)$("error").textContent=e.message;
@@ -339,6 +339,7 @@ function server(n){
     el("small","Resets "+date(n.reset)+" · "+gb(n.settled)+" VPN payload this billing period"));
   usage.append(el("strong","TCP offload this hour · "+size(n.tcpOffloaded||0)));
   box.append(head,list,usage);
+  if(n.rtt>=750)box.append(el("small","Slow HTTPS health check. This measures the monitoring route. Check VPN Handoff in Workers Logs for customer setup times.","hint"));
   if(n.installed_limit&&n.installed_limit<n.max_sessions)
     box.append(el("p","Installed limit "+n.installed_limit+". The dashboard allows "+n.max_sessions+". Drain and sync capacity on the host to raise the limit.","warn"));
   const more=el("details",null,"rule"),buttons=el("div",null,"controls");

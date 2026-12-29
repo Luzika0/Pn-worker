@@ -180,8 +180,22 @@ async function setSellerPrice(db:D1Database,owner:string,b:Body){
   if(!saved)throw new HttpError(409,"Pricing changed. Refresh the reseller and try again.");
   return sellerPrice(db,owner);
 }
+// An unsettled, unexpired admission represents one live connection. Count
+// unique client IPs to match admission limits, including VPS-supervised leases.
+const liveIps = `(SELECT count(DISTINCT ip) FROM vpn_leases
+  WHERE uuid=c.uuid AND spent IS NULL AND deadline>unixepoch()) AS live`;
+
 export async function resellerRoute(scope:Scope,path:string,method:string,b:Body){
   const {db,owner,admin,hosts,base,key}=scope;
+  if(path==="/presence"&&method==="GET"){
+    // One indexed snapshot, with authorization in the same statement. The
+    // empty left join distinguishes a new reseller from a revoked session.
+    const {results}=await db.prepare(`SELECT c.handle,${liveIps} FROM portal_resellers s
+      LEFT JOIN reseller_customers c ON c.owner=s.owner AND c.deleted_at IS NULL
+      WHERE s.owner=? AND (s.enabled=1 OR ?=1)`).bind(owner,Number(admin)).all<{handle:string|null;live:number}>();
+    if(!results.length)throw new HttpError(403,"Reseller access is disabled");
+    return {customers:results.filter(row=>row.handle!==null)};
+  }
   const balance=await db.prepare("SELECT * FROM reseller_balance WHERE owner=?").bind(owner).first<Balance>();
   if(!balance||(!admin&&!balance.enabled))throw new HttpError(403,"Reseller access is disabled");
   if(path==="/card-settings"){
@@ -196,7 +210,7 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
     const [customers,orders,pricing,usage,history,billing]=await Promise.all([
       db.prepare(`SELECT c.handle,c.name,c.ip_limit,c.quota_bytes,c.expires_at,c.revision,c.blocked,
         coalesce(q.used,0) AS used,${monthly?"c.funded,":""}
-        (SELECT count(DISTINCT ip) FROM vpn_leases WHERE uuid=c.uuid AND spent IS NULL AND deadline>unixepoch()) AS live
+        ${liveIps}
         FROM ${monthly?"reseller_funding":"reseller_customers"} c LEFT JOIN vpn_meter q ON q.uuid=c.uuid AND q.epoch=1
         WHERE c.owner=? AND c.deleted_at IS NULL ORDER BY c.created_at DESC,c.uuid`).bind(owner).all(),
       db.prepare(`SELECT id,quantity,unit_cents,created_at,paid_at,expires_at,closed,transaction_id

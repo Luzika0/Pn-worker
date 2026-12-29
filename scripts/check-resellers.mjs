@@ -29,6 +29,7 @@ try{
     directory.members.push({name:"Applicant",owner:"240",enabled:null,request_id:"request-1",requested_at:1798086600});
     directory.members.push({name:"Another member",owner:"241",enabled:null,request_id:"request-2",requested_at:1798086700});
     const data={...directory,usage:{month:"2026-12",bytes:2.9e9,today:"2026-12-27",days:[{day:"2026-12-02",bytes:1e9},{day:"2026-12-25",bytes:1.2e9},{day:"2026-12-27",bytes:7e8}]},enabled:1,purchased:11,allocated:3,checkout:true,orders:[],history:[{action:"Created",name:"Sok Dara",ip_limit:3,occurred_at:1798086600}],customers:[{expires_at:Math.floor(Date.now()/1000)+3600,name:"Sok Dara",handle:"11111111-1111-4111-8111-111111111111",blocked:0,ip_limit:3,quota_bytes:5000000000,used:0,live:2,revision:1}]};
+    let presence=2;
     const t=Math.floor(Date.now()/1000);
     const handle=data.customers[0].handle,cardPage="https://test.invalid/card/"+handle;
     let key="1".repeat(64),cardUrl=cardPage+"#"+key,connects=0,reads=0,branding={cardName:"",revision:0};
@@ -61,6 +62,11 @@ try{
           activeIps:1,assignedIps:4,fundedIps:3,usableIps:3,availableIps:2,remainingBytes:1500000000,limitBytes:2000000000,
           cardName:branding.cardName,usedBytes:500000000,directAvailable:true,...(body.connect?{profile:body.direct?
             {image,link:link+"-direct",server:"East"}:{image,link}}:{})}});
+      }
+      if(path.endsWith("/presence")){
+        assert.equal(r.method(),"GET");
+        return presence<0?route.fulfill({status:503,json:{error:"Unavailable"}}):
+          route.fulfill({json:{customers:[{handle,live:presence}]}});
       }
       if(path.endsWith("/card")){
         if(r.method()==="POST"){
@@ -264,6 +270,26 @@ try{
     await p.locator("#quantity").fill("20");
     assert.match(await p.locator("#quote").textContent(),/22 slots .*3.00/);
     await task("customers");
+    await p.click('[data-connection=""]');
+    const status=p.locator("#customers .connection");
+    assert.equal(await status.innerText(),"Online");
+    await p.click("#selectPage");await p.waitForSelector("#bulkForm");
+    presence=0;await p.click("#presenceRefresh");
+    await status.filter({hasText:"Offline"}).waitFor();
+    assert.ok(await p.locator("#customers input").isChecked());
+    assert.equal(await p.innerText("#onlineTotal"),"0");
+    assert.match(await p.innerText("#customers"),/Plan active/);
+    await fits();await p.click('[data-connection="online"]');
+    assert.equal(await p.locator("#customers .row").count(),0);
+    await p.click('[data-connection="offline"]');
+    assert.equal(await status.innerText(),"Offline");
+    presence=-1;await p.click("#presenceRefresh");
+    await p.waitForSelector('#presenceTime[data-stale="true"]');
+    assert.equal(await status.innerText(),"Offline");
+    presence=2;await p.click("#presenceRefresh");
+    await p.waitForSelector('#presenceTime[data-stale="false"]');
+    assert.equal(await p.locator("#customers .row").count(),0);
+    await p.click('[data-connection=""]');await fits();
     await p.click("#cardSettings summary");
     await p.fill("#brandName","A".repeat(48));await fits();
     await p.click("#brandReset");assert.equal(await p.inputValue("#brandName"),"");

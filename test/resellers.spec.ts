@@ -782,3 +782,30 @@ it("backs off failing reseller sweeps while a signed webhook can settle immediat
   expect((await notify()).ok).toBe(true);
   expect((await ok(route)).purchased).toBe(11);
 });
+
+it("scopes VPN presence to non-deleted customers and counts only current, unspent IPs",async()=>{
+  const path=route+"/presence";
+  expect((await call(path)).status).toBe(403);
+  await buy(3);await notify();await grant("77");
+  const {handle}=await ok(route+"/customers",user,{name:"Private",ipLimit:2});
+  const uuid=(await db.prepare("SELECT uuid FROM reseller_customers WHERE handle=?").bind(handle).first<string>("uuid"))!;
+  const ledger=new Ledger(db,uuid,"192.0.2.1","1");
+  const one=await ledger.issue(),two=await ledger.issue();
+  const second=new Ledger(db,uuid,"192.0.2.2","2");
+  const three=await second.issue();
+  const response=await call(path);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.json()).toEqual({customers:[{handle,live:2}]});
+  expect(await ok(path+"?owner=42",other)).toEqual({customers:[]});
+  expect((await call(list+"/42/presence",other)).status).toBe(401);
+  expect(await ok(list+"/42/presence",admin)).toEqual({customers:[{handle,live:2}]});
+  await second.release(three,{uploadedBytes:1,downloadedBytes:0});
+  await ledger.release(one,{uploadedBytes:0,downloadedBytes:0});
+  expect(await ok(path)).toEqual({customers:[{handle,live:1}]});
+  await db.prepare("UPDATE vpn_leases SET deadline=unixepoch() WHERE id=?").bind(two.id).run();
+  expect(await ok(path)).toEqual({customers:[{handle,live:0}]});
+  await ok(route+"/customers/"+handle,user,{revision:1},"DELETE");
+  expect(await ok(path)).toEqual({customers:[]});
+  await grant("42",false);
+  expect((await call(path)).status).toBe(403);
+});

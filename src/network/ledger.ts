@@ -34,7 +34,21 @@ export class Ledger {
     ).bind(l.id,this.uuid,this.transport!,u.uploadedBytes,u.downloadedBytes);
     return this.db.prepare("UPDATE vpn_leases SET spent=?,ip='' WHERE id=? AND uuid=? AND spent IS NULL").bind(total,l.id,this.uuid);
   }
+  // Count once per confirmed settlement, never per WebSocket frame. Totals
+  // exclude outstanding reservations and untrusted/missing VPS receipts.
+  uploaded=0;
+  downloaded=0;
+  finished=false;
+  private record(u:LeaseUsage){
+    this.uploaded+=u.uploadedBytes;
+    this.downloaded+=u.downloadedBytes;
+  }
   async release(l:Lease,u:LeaseUsage){
+    await this.closeLease(l,u);
+    this.record(u);
+    this.finished=true;
+  }
+  private async closeLease(l:Lease,u:LeaseUsage){
     if(this.shard){
       this.total(l,u);
       await this.shard.settle(this.uuid,{id:l.id,up:u.uploadedBytes,down:u.downloadedBytes,route:this.transport});
@@ -57,7 +71,11 @@ export class Ledger {
       this.db.prepare("UPDATE vpn_meter SET ip='' WHERE uuid=? AND ip<>'' AND NOT EXISTS (SELECT 1 FROM vpn_leases WHERE uuid=? AND spent IS NULL AND deadline>unixepoch())").bind(this.uuid,this.uuid),
     ]));
   }
-  async renew(l:Lease,u:LeaseUsage){return this.issue({l,u});}
+  async renew(l:Lease,u:LeaseUsage){
+    const next=await this.issue({l,u});
+    this.record(u);
+    return next;
+  }
   private async denial(){
     // Snapshot for server diagnostics only. The atomic INSERT remains authoritative.
     const reason=await this.db.prepare(`SELECT CASE

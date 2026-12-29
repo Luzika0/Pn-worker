@@ -4,7 +4,7 @@ import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../f
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
 import {acquirePending,pendingScope,releasePending,checkRetry,recordTimeout,recovered,retryToken,waitForRetry} from "./tcp-retry";
-import {severeBurst,retryBurst,hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable,inRollout} from "../fleet/routing";
+import {rememberEmptyTcp,severeBurst,retryBurst,hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,RelayUnavailable,inRollout} from "../fleet/routing";
 import {sampleDiagnostic} from "./diagnostics";
 import {tcpReader} from "./tcp-reader";
 import {configured,type Policy} from "../fleet/model";
@@ -21,7 +21,7 @@ import { databaseReason } from "./database";
 import { SocketFault, webChannel } from "./channel";
 export { webChannel } from "./channel";
 import { Ledger,type Shard } from "./ledger";
-import { PeerClosed, relayTcp, type ByteChannel } from "./relay";
+import { PeerClosed, relayTcp, type RelayOptions, type ByteChannel } from "./relay";
 import type { PnRelay } from "../relay-container";
 
 const policy = new Set([
@@ -219,9 +219,11 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
     const timeout = setTimeout(()=>client.fail(1008,new ProtocolError("header_timeout")),10000);
     let stage = "header", transport = "unknown", backend="worker";
     let relayChannel:ReturnType<typeof webChannel>|undefined;
+    let admittedLedger:Ledger|undefined,endReason:string|undefined,handback=false;
+    const automatic=!!node&&isTicket(node.ip);
+    let stream:RelayOptions|undefined;
     if(!/^[A-Z]{3}$/.test(colo))colo="unknown";
     try {
-        const automatic=!!node&&isTicket(node.ip);
         if(node){
             await proveDirect(ws,client,node);
             if(automatic)ip=await consumeTicket(db,node.ip,node.node,node.generation);
@@ -236,6 +238,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         else if(hybrid)v.uuid=await hybridAccount(db,v.uuid,hybrid);
         const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),await shard?.(v.uuid));
         const lease = await ledger.admit(signal);
+        admittedLedger=ledger;
         function routeTraffic(kind:Transport){
             transport=kind;
             if(tuning.EGRESS_MONITOR_ENABLED!=="false")ledger.transport=kind;
@@ -423,7 +426,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 if(tuning.EGRESS_MONITOR_ENABLED!=="false")ledger.transport=`vps:${node.node}:tcp`;
                 started=true;
                 const decision=await superviseDirect(ws,client,lease,ledger,channel.pinned,v.port);
-                if(decision!=="fallback")return;
+                if(decision!=="fallback"){endReason="vps_receipt";return}
+                handback=true;
                 started=false;
                 signal.throwIfAborted();
                 stage="tcp-connect";backend="worker";direct=true;
@@ -473,7 +477,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             }
             started = true;
             stage = "relay";
-            await relayTcp(source,upstream,lease,ledger,{signal,gameIdle:profile==="game"});
+            stream={signal,gameIdle:profile==="game"};
+            await relayTcp(source,upstream,lease,ledger,stream);
             // Both pumps may be between reads when the client disappears.
             if(signal.reason instanceof SocketFault)throw signal.reason;
         } finally {
@@ -483,8 +488,9 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             }
         }
     } catch (error) {
-        if (error instanceof PeerClosed) return;
-        const reason = gatewayReason(error);
+        if (error instanceof PeerClosed) {endReason="peer_closed";return}
+        endReason=gatewayReason(error);
+        const reason = endReason;
         const signature=[stage,reason,transport,colo,backend].join(":");
         if (error instanceof NegativeAnswer) {
             const suppressed=sampleDiagnostic(signature+":"+error.cached);
@@ -526,5 +532,24 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         }
         client.fail(1011);
         throw error;
-    } finally { clearTimeout(timeout); client.close(); }
+    } finally {
+        clearTimeout(timeout);client.close();
+        if(admittedLedger){
+            const {uploaded,downloaded,finished}=admittedLedger;
+            const durationMs=Date.now()-began;
+            const empty=finished&&uploaded+downloaded===0;
+            if(automatic&&transport==="tcp"&&finished&&(handback||stage==="direct")&&
+               (!empty||durationMs<=5000))rememberEmptyTcp(ip,empty);
+            // Bounded operational labels only. Never log IPs, account IDs,
+            // destinations, arbitrary error text or control frame contents.
+            const reason=endReason??stream?.ended??"closed";
+            const sample=Math.random()<0.01;
+            const suppressed=sample?0:(!finished||empty||handback)?
+              sampleDiagnostic("session:"+stage+":"+reason+":"+colo):undefined;
+            if(suppressed!==undefined)console.info("[VPN Session]",{
+                sample,colo,transport,stage,backend:backend==="worker"||backend==="container"?backend:"vps",
+                automatic,handback,reason,durationMs,uploaded,downloaded,finished,empty,suppressed
+            });
+        }
+    }
 }

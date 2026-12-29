@@ -903,3 +903,36 @@ it("bounds only pending handshakes during extreme bursts and frees expired permi
   await db.prepare("UPDATE pn_tcp_pending SET expires=unixepoch()-1 WHERE scope=?").bind(scope).run();
   expect(await acquirePending(db,scope,"outside",1234)).toBe(true)
 });
+
+import {rememberEmptyTcp,skipEmptyTcp} from "../src/fleet/routing";
+import {localLatency,noteUpgrade} from "../src/fleet/hybrid";
+it("avoids callbacks after rapid empty TCP receipts and restores the normal path",async()=>{
+  const ip="192.0.2.70",started=time(),send=vi.fn();
+  for(let i=0;i<3;i++)rememberEmptyTcp(ip,true,started);
+  expect(skipEmptyTcp(ip,started)).toBe(false);
+  rememberEmptyTcp(ip,true,started);
+  expect(skipEmptyTcp(ip,started+9)).toBe(true);
+  expect(skipEmptyTcp("192.0.2.71",started+9)).toBe(false);
+  const cold={batch:vi.fn(),prepare:vi.fn()} as unknown as D1Database;
+  expect(await automaticUpgrade(cold,config,ip,"SIN",send,0)).toBeNull();
+  expect(cold.batch).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  rememberEmptyTcp(ip,true,started+9);
+  expect(skipEmptyTcp(ip,started+10)).toBe(false);
+  for(let i=0;i<3;i++)rememberEmptyTcp(ip,true,started+11);
+  rememberEmptyTcp(ip,false,started+12);
+  rememberEmptyTcp(ip,true,started+13);
+  expect(skipEmptyTcp(ip,started+13)).toBe(false);
+});
+it("compares only fresh, authenticated setup timings from the same location and node generation",()=>{
+  const {nodes}=table();
+  for(let i=0;i<3;i++)noteUpgrade("PNH",nodes[0],35,now);
+  expect(localLatency(nodes,"PNH",now)).toBe(nodes);
+  for(let i=0;i<3;i++)noteUpgrade("PNH",nodes[1],95,now);
+  expect(localLatency(nodes,"PNH",now).map(n=>n.rtt)).toEqual([35,95]);
+  expect(localLatency(nodes,"SIN",now)).toBe(nodes);
+  expect(localLatency(nodes,"PNH",now+120)).toBe(nodes);
+  expect(nodes.map(n=>n.rtt)).toEqual([25,25]);
+  nodes[0].generation++;
+  expect(localLatency(nodes,"PNH",now)).toBe(nodes);
+});

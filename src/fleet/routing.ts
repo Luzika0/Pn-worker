@@ -26,6 +26,28 @@ export function severeBurst(s:Snapshot,ip:string,uuid:string){
 export function retryBurst(s:Snapshot,ip:string,uuid?:string){
   return bursts.get(s)?.has(hash(uuid?"account:"+uuid+":"+ip:"peer:"+ip))??false
 }
+// Sequential reconnects can clear vpn_meter.ip before the next routing
+// snapshot. Short-lived hints cover the gap on this isolate. They only
+// select the standard gateway, never reject a connection or skip admission.
+const emptyRuns=new Map<number,{count:number;until:number}>();
+export function rememberEmptyTcp(ip:string,empty:boolean,now=time()){
+  const key=hash("quick:"+ip);
+  if(!empty){emptyRuns.delete(key);return}
+  const previous=emptyRuns.get(key);
+  if(previous&&previous.until>now){
+    if(previous.count<4&&++previous.count===4)previous.until=now+10;
+    return
+  }
+  if(emptyRuns.size>=512&&!previous)emptyRuns.delete(emptyRuns.keys().next().value!);
+  emptyRuns.set(key,{count:1,until:now+8})
+}
+export function skipEmptyTcp(ip:string,now=time()){
+  if(!emptyRuns.size)return false;
+  const key=hash("quick:"+ip),previous=emptyRuns.get(key);
+  if(!previous)return false;
+  if(previous.until<=now){emptyRuns.delete(key);return false}
+  return previous.count>=4
+}
 export function invalidate(db:D1Database){cache.delete(db)}
 export async function routingTable(db:D1Database){
   const entry=cache.get(db),stamp=Date.now();
@@ -127,14 +149,16 @@ export async function signedOpen(env:FleetEnv,n:RelayNode,kind:"relay"|"health",
   const headers=new Headers({"X-PN-Auth":token,"Cache-Control":"no-store"});
   if(kind==="relay")headers.set("Upgrade","websocket");
   signal.throwIfAborted();
+  const start=kind==="health"?Date.now():0;
   const res=await send("https://"+hostname(n.host,env)+"/"+kind,{headers,signal,redirect:"manual"});
+  const httpMs=kind==="health"?Math.max(1,Date.now()-start):undefined;
   if((kind==="relay"?res.status!==101||!res.webSocket:res.status!==204)||
      !await sameSecret(res.headers.get("X-PN-Proof")??"",await mac(key,"proof:"+token))||signal.aborted){
     try{res.webSocket?.accept();res.webSocket?.close(1000,"closed")}catch{}
     await res.body?.cancel().catch(()=>{});
     throw Error("Relay unavailable")
   }
-  return {res,key:(await mac(key,"service")).slice(0,32)}
+  return {res,key:(await mac(key,"service")).slice(0,32),httpMs}
 }
 // Upgrade health alone misses an upstream which accepts the WebSocket
 // but repeatedly drops it before returning any TCP payload. Limit that

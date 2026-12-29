@@ -246,6 +246,18 @@ Only an admitted account with the matching retry signal receives destination bac
 
 At 96 recent empty leases the matching account and network also get a temporary limit on pending TCP opens. Ports 80 and 443 share 32 pending slots, with a separate 16 slots for other ordinary TCP ports. Established connections, games, DNS, payments and UDP do not use these slots. The gateway retries a full pool once after roughly a second. If still full, it applies a short delay before returning 1013 with a retry hint and settling zero bytes. A permit is released at dial completion or expires after 12 seconds. Monitor `[VPN Retry] pending TCP limit` during an incident. The protection clears when the short window passes.
 
+### Customer connections and setup diagnostics
+
+In **Reseller → Customers**, Online means at least one unexpired VPN reservation is open. Multiple sockets from one address count as one IP. An idle app may have no socket, and an interrupted session can stay visible until its last reservation expires (up to 30 seconds). The separate access label shows whether the plan is usable. Visible lists refresh connection counts every 30 seconds and show the last successful update if a refresh fails. The refresh endpoint returns only the signed-in seller’s customer handles and IP counts. An administrator can inspect a selected seller.
+
+Four short, fully settled, zero-byte automatic TCP attempts from the same address within eight seconds on one Worker isolate temporarily favor ordinary Worker setup there. The hint lasts ten seconds, never rejects traffic and requires no new database operations. A successful data transfer on a concurrent automatic TCP session clears it. Shared networks can share this route preference. Other isolates continue using their own observations and the existing routing cache.
+
+Use Workers Logs to compare the following observations.
+
+- `[VPN Session]` records duration in milliseconds, confirmed upload and download totals across grants, transport, final stage, fallback and end reason. Use `sample=true` for the random 1% sample. Additional rate-limited events highlight empty sessions, handbacks and incomplete settlements. A missing final receipt is marked `finished=false`. The current VPS agent reports a final receipt without a client close reason, so `vps_receipt` only confirms settlement.
+- `[Fleet] HTTPS probe` measures the signed monitoring request, including its HTTP round trip. It runs independently of the customer path.
+- `[VPN Handoff] ready` samples signed VPS WebSocket setup and the separate D1 ticket write. It includes slow setups more often. `[VPN Handoff] fallback` records unsuccessful upgrades before any application bytes are sent. These timings exclude the subsequent destination dial. Automatic routing uses local smoothed upgrade times once all eligible nodes have at least three samples from this edge location, with the latest less than two minutes old. Otherwise the usual routing estimates apply. A new enrollment starts with fresh measurements.
+
 ### Adaptive Worker reads
 
 Open **Infrastructure → Routing settings → TCP performance & hybrid profiles**. Adaptive Worker TCP defaults to 5% of accounts. Existing percentages are preserved. Set it to 0 to return to standard reads on new connections. The sample is stable per account and independent of both relay routing and direct VPS profiles. If a configured fleet cannot load its policy, its TCP reader falls back to standard reads.
