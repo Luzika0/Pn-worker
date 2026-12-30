@@ -1,4 +1,4 @@
-import {config,guarded} from "./serverless";
+import {config,guarded,RelayBusy,warmConfig,policyReady} from "./serverless";
 import {metadata} from "./metadata.ts";
 import {reportQuality,sharedLoss} from "../fleet/quality";
 import {classifyHost,paymentHost,type Profile} from "../fleet/profiles";
@@ -206,7 +206,7 @@ async function privateUpgrade(stub:DurableObjectStub<PnRelay>,signal:AbortSignal
         headers.set("X-PN-Pressure",pressureHeader(policy));
     }
     const res=await stub.fetch("https://relay.invalid/udp",{headers,signal});
-    if(res.status===503)throw Error("Relay listener unavailable");
+    if(res.status===503){await res.body?.cancel().catch(()=>{});throw new RelayBusy()}
     const key=res.headers.get("X-Relay-Key");
     if(!res.webSocket||!key||!/^[a-f0-9]{32}$/.test(key)||signal.aborted){
         try{res.webSocket?.accept();res.webSocket?.close(1000,"closed")}catch{}
@@ -215,7 +215,7 @@ async function privateUpgrade(stub:DurableObjectStub<PnRelay>,signal:AbortSignal
     return {res,key}
 }
 
-export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string,primary?:boolean) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>,node?:DirectSession) {
+export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string,primary?:boolean,alternate?:boolean) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>,node?:DirectSession) {
     const client = webChannel(ws);
     const rollout=tuning.SERVERLESS_V3==="true";
     const fleet = configured(tuning)||rollout;
@@ -243,7 +243,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         const setupStart = Date.now();
         if(node&&!automatic)v.uuid=await directAccount(db,v.uuid,node);
         const hints=metadata(db),recent=fleet&&hints.recent(v.uuid);
-        const preload=recent&&!rollout?warmRoute(db):undefined;
+        const preload=recent?(rollout?warmConfig(db):warmRoute(db)):undefined;
         const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),shard?await shard(v.uuid):undefined);
         const admissionStart=Date.now();
         const lease = await ledger.admit(signal);
@@ -267,6 +267,18 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 await sharedLoss(table,tuning.FLEET_KEY,v.uuid,colo,dns).catch(()=>undefined):undefined;
             const preference=selected||standalone?undefined:cmd===1&&table?tcpPreference(table,v.uuid,colo,containerKey,profile):
                 tracked&&table?udp443Preference(table,v.uuid,colo,containerKey,profile,udpHint,dns):undefined;
+            // Try one distinct private instance only for explicit unavailability,
+            // before writing a VLESS header or customer bytes. Checkout stays pinned.
+            const privateRoute=async()=>{
+                const open=(alternate=false)=>privateUpgrade(relay(v.uuid,primary,alternate),signal,table!.policy);
+                try{return await guarded(containerKey,signal,open)}
+                catch(error){
+                    if(primary||signal.aborted||!(error instanceof RelayBusy))throw error;
+                    const alternate=relayName(v.uuid,tuning.RELAY_INSTANCE_COUNT,true);
+                    if(alternate===containerKey||lease.expiresAt*1000-Date.now()<5000)throw error;
+                    return guarded(alternate,signal,()=>open(true));
+                }
+            };
             const {target,value}=table&&table.policy.mode!=="off"
               ?await choose(table,v.uuid,colo,signal,(node,attempt)=>node
                 ?(async()=>{
@@ -282,7 +294,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 })()
                 :privateUpgrade(relay(v.uuid,primary),attempt,table.policy),undefined,containerKey,profile,preference)
               :{target:null,value:selected?
-                  await guarded(containerKey,signal,()=>privateUpgrade(relay(v.uuid,primary),signal,table!.policy)):
+                  await privateRoute():
                   await privateUpgrade(relay(v.uuid,primary),signal,primary?table?.policy:undefined)};
             const channel=webChannel(value.res.webSocket!,true,target?"vps":"container");
             relayChannel=channel;
@@ -310,7 +322,9 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         let resolved = admitted,policyMs=0,lookupMs=0,policyHit=false;
         async function policyLookup(){
             const start=Date.now();
+            if(preload)await preload;
             if(rollout){
+                policyHit=!preload&&policyReady(db);
                 const state=await config(db);
                 if(inRollout("serverless",v.uuid,state.options.rollout)){
                     selected=state;
@@ -324,7 +338,6 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     return standalone;
                 }
             }
-            if(preload)await preload;
             const hit=freshRoute(db);
             policyHit=!!hit;
             const table=hit??await routingTable(db).catch(()=>undefined);

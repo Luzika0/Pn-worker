@@ -24,12 +24,12 @@ export function readerPercent(options:NetworkOptions){
 
 // Route a member's connections consistently without storing identifiers or
 // putting them in DO names. Preserve the existing singleton for bucket zero.
-export function relayName(uuid: string, configured?: string) {
+export function relayName(uuid: string, configured?: string,alternate=false) {
     const base = "pn-worker-udp-v1";
     if (!configured || !/^(?:[2-9]|1[0-6])$/.test(configured)) return base;
     let hash = 2166136261;
     for (const char of uuid.toLowerCase()) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-    const bucket = (hash >>> 0) % Number(configured);
+    const bucket = ((hash >>> 0)+(alternate?1:0)) % Number(configured);
     return bucket ? base + "-" + bucket : base;
 }
 

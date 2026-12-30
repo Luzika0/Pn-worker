@@ -53,10 +53,10 @@ export default {
     })().catch(()=>console.warn("[Fleet] monitor unavailable")):undefined])
   },
   async fetch(request:Request,env:Env,ctx?:ExecutionContext):Promise<Response>{
-    const relay=(uuid:string,primary=false)=>{
+    const relay=(uuid:string,primary=false,alternate=false)=>{
       if(primary)return primaryRelay(ctx);
       if(!ctx)throw Error("Missing Worker context");
-      return (ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay.getByName(relayName(uuid,env.RELAY_INSTANCE_COUNT));
+      return (ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay.getByName(relayName(uuid,env.RELAY_INSTANCE_COUNT,alternate));
     };
     const configured=env.GATEWAY_MODE==="managed"&&!!env.PORTAL_DB&&!!env.PORTAL_ORIGIN&&!!ctx;
     const {pathname:path,origin}=new URL(request.url);

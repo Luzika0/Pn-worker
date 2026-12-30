@@ -2,8 +2,16 @@
 import {createServer} from "node:net";
 import {once} from "node:events";
 import {build} from "esbuild";
-import {Miniflare,convertV4MiniflareOptions} from "miniflare";
+import {spawn} from "node:child_process";
+import {createInterface} from "node:readline";
+import {mkdtemp,rm,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {createRequire} from "node:module";
+const workerd=createRequire(import.meta.url)("workerd").default;
 import assert from "node:assert/strict";
+const limit=Number(process.argv[2]??1000);
+assert.ok([100,500,1000,5000].includes(limit));
 const peers=new Set();
 const server=createServer(p=>{
   peers.add(p);p.on("error",()=>p.destroy());p.on("close",()=>peers.delete(p));
@@ -26,36 +34,60 @@ export default {async fetch(req,env,ctx){
  const [device,ws]=Object.values(new WebSocketPair()),client=webChannel(ws);
  live++;
  const ledger={async renew(){throw Error("expired")},async release(_,u){
-   if(u.uploadedBytes!==16||u.downloadedBytes!==16)bad++;
+   if(u.uploadedBytes!==32||u.downloadedBytes!==32)bad++;
    settled++;live--;
  }};
  ctx.waitUntil(relayTcp(client,channel,{id:"loop",expiresAt:Math.floor(Date.now()/1000)+120,byteBudget:128},ledger,{signal:client.signal}).catch(()=>bad++));
  return new Response(null,{status:101,webSocket:device});
 }};`;
 const code=(await build({stdin:{contents:source,resolveDir:process.cwd()},bundle:true,write:false,external:["cloudflare:sockets"],format:"esm",target:"es2022"})).outputFiles[0].text;
-const mf=new Miniflare(convertV4MiniflareOptions({workers:[{name:"loop",modules:true,script:code,compatibilityDate:"2026-12-17"}]}));
-const stats=async()=>await(await mf.dispatchFetch("http://localhost/stats")).json();
+// Use the installed workerd binary directly. Avoid simulating every client
+// through a second Worker, HTTP proxy and Miniflare's JS object bridge.
+const dir=await mkdtemp(join(tmpdir(),"pn-loop-"));
 const clients=[];
+async function echo(ws,id,round){
+  const sent=new Uint32Array([process.pid,id,round,0xabcdef01]);
+  const answer=once(ws,"message",{signal:AbortSignal.timeout(10000)});
+  ws.send(sent);
+  const [event]=await answer;
+  assert.deepEqual(new Uint32Array(event.data),sent);
+}
+
+let runtime;
+// A failed sibling shard must not leave a listening workerd process.
+process.once("SIGTERM",()=>{runtime?.kill();process.exit(1)});
 try{
-  await mf.ready;
+  await writeFile(join(dir,"worker.js"),code);
+  await writeFile(join(dir,"loop.capnp"),`using W = import "/workerd/workerd.capnp";
+const config :W.Config = (
+  services = [
+    (name = "loop", worker = (compatibilityDate = "2026-12-17",
+      modules = [(name = "worker.js", esModule = embed "worker.js")])),
+    (name = "internet", network = (allow = ["127.0.0.1/32"]))
+  ],
+  sockets = [(name = "local", address = "127.0.0.1:0", http = (), service = "loop")]
+);`);
+  runtime=spawn(workerd,["serve","loop.capnp","--control-fd","3"],{
+    cwd:dir,stdio:["ignore","ignore","inherit","pipe"]});
+  const lines=createInterface({input:runtime.stdio[3]});
+  const [line]=await Promise.race([
+    once(lines,"line",{signal:AbortSignal.timeout(10000)}),
+    once(runtime,"exit").then(()=>{throw Error("workerd stopped before listen")})
+  ]);
+  const {port}=JSON.parse(line);
+  assert.ok(Number.isInteger(port)&&port>0&&port<=65535);
+  const endpoint="ws://127.0.0.1:"+port+"/ws";
+  const stats=async()=>await(await fetch("http://127.0.0.1:"+port+"/stats",{signal:AbortSignal.timeout(10000)})).json();
   const start=performance.now();
-  for(const n of [100,500,1000,5000,10000]){
-    if(n>Number(process.argv[2]??1000))break;
+  for(const n of [100,500,1000,5000]){
+    if(n>limit)break;
     while(clients.length<n){
       await Promise.all(Array.from({length:Math.min(50,n-clients.length)},async()=>{
-        const r=await mf.dispatchFetch("http://localhost/ws",{headers:{upgrade:"websocket"},signal:AbortSignal.timeout(10000)});
-        if(r.status!==101)throw Error((await r.text()).slice(0,220));
-        const ws=r.webSocket;ws.accept();clients.push(ws);
-        const id=clients.length;
-        await new Promise((resolve,reject)=>{
-          const timer=setTimeout(()=>reject(Error("echo timeout")),10000);
-          ws.addEventListener("message",e=>{
-            clearTimeout(timer);
-            const data=new Uint8Array(e.data);
-            if(data.length!==16||data.some(v=>v!==id%256))reject(Error("incorrect echo"));else resolve();
-          },{once:true});
-          ws.send(new Uint8Array(16).fill(id%256));
-        });
+        const ws=new WebSocket(endpoint);
+        ws.binaryType="arraybuffer";
+        await once(ws,"open",{signal:AbortSignal.timeout(10000)});
+        clients.push(ws);
+        await echo(ws,clients.length,1);
       }));
     }
     const s=await stats();
@@ -71,6 +103,10 @@ try{
     assert.equal(peers.size,clients.length);
     process.disconnect();
   }
+  // Check every session after the global barrier, with different data.
+  for(let start=0;start<clients.length;start+=50)
+    await Promise.all(clients.slice(start,start+50).map((ws,i)=>echo(ws,start+i+1,2)));
+  assert.equal((await stats()).live,clients.length);
   for(const ws of clients)ws.close(1000);
   let result;
   for(let i=0;i<120;i++){
@@ -80,4 +116,9 @@ try{
   console.log("final",result);
   assert.equal(result.live,0);assert.equal(result.settled,clients.length);assert.equal(result.bad,0);
   assert.equal(result.buffers.reserved,0);assert.equal(result.queue.queued,0);
-}finally{for(const p of peers)p.destroy();server.close();await mf.dispose()}
+}finally{
+  for(const p of peers)p.destroy();
+  server.close();
+  runtime?.kill();
+  await rm(dir,{recursive:true,force:true});
+}

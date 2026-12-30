@@ -9,6 +9,7 @@ try{
   const exits=workers.map(w=>once(w,"exit"));
   const ready=await Promise.all(workers.map((w,i)=>Promise.race([once(w,"message"),exits[i].then(()=>{throw Error("shard lost before barrier")})])));
   assert.equal(ready.reduce((n,[m])=>n+m.live,0),1000*count);
+  await new Promise(resolve=>setTimeout(resolve,3000));
   for(const w of workers)w.send("release");
   for(const [code] of await Promise.all(exits))assert.equal(code,0);
   console.log(count*1000,"concurrent loopback WebSocket/TCP echoes and final settlements across",count,"workerd processes");

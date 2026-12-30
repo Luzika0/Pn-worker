@@ -1,5 +1,6 @@
 import {style} from "../fleet/page";
 import {randomHex} from "./crypto";
+import {metadata} from "../network/metadata";
 import {budget,config,openCircuits,routingStats} from "../network/serverless";
 import {bufferStats} from "../network/tcp-reader";
 import {queueStats} from "../network/channel";
@@ -9,16 +10,25 @@ import type {PortalEnv} from "./http";
 
 export async function serverReport(db:D1Database,env:PortalEnv){
   const {options,version}=await config(db,true),now=Math.floor(Date.now()/1000);
-  const [usage,instances,live,daily,report]=await Promise.all([
+  const [usage,instances,activity,daily,report,mix]=await Promise.all([
     trafficReport(db,{...env,EGRESS_MONTHLY_BUDGET_GB:String(options.budgetGB)},now),
     env.relayStatus?.().catch(()=>null),
-    db.prepare("SELECT count(*) n FROM vpn_leases WHERE spent IS NULL AND deadline>unixepoch()").first<number>("n"),
+    db.prepare(`SELECT count(*) accounts,coalesce(sum(n),0) live,coalesce(sum(ips),0) slots FROM
+       (SELECT count(*) n,count(DISTINCT ip) ips FROM vpn_leases
+        WHERE spent IS NULL AND deadline>unixepoch() GROUP BY uuid)`).first<{accounts:number;live:number;slots:number}>(),
     db.prepare("SELECT coalesce(sum(uploaded+downloaded),0) n FROM vpn_traffic_hourly WHERE hour>=unixepoch()/86400*86400 AND route NOT IN ('tcp','doh') AND route NOT LIKE 'vps:%'").first<number>("n"),
-    db.prepare("SELECT body FROM pn_performance_report WHERE id=1").first<string>("body")
+    db.prepare("SELECT body FROM pn_performance_report WHERE id=1").first<string>("body"),
+    db.prepare(`WITH recent AS (
+      SELECT hour,CASE WHEN route LIKE 'vps:%' THEN substr(route,30) ELSE route END kind,
+        uploaded+downloaded bytes FROM vpn_traffic_hourly WHERE hour>=?1-86400 AND hour<?1)
+      SELECT count(DISTINCT hour) hours,
+        coalesce(sum(CASE WHEN kind IN ('udp','udp-443','udp-dns','xudp','xudp-443') THEN bytes ELSE 0 END),0) udp,
+        coalesce(sum(CASE WHEN kind IN ('udp-443','xudp-443') THEN bytes ELSE 0 END),0) port443
+        FROM recent`).bind(Math.floor(now/3600)*3600).first<{hours:number;udp:number;port443:number}>()
   ]);
   const history=report?JSON.parse(report):null;
   const bytes=history?await db.prepare("SELECT sum(uploaded+downloaded) n FROM vpn_traffic_hourly WHERE hour>=?1-86400 AND hour<?1 HAVING count(DISTINCT hour)=24").bind(history.end).first<number>("n"):null;
-  return {options,version,live,daily,usage,instances,history,
+  return {options,version,...activity,daily,usage,instances,history,hints:metadata(db).stats(),mix:mix?.hours===24?mix:null,
     cpuMiB:bytes?history.vpnCpuMs*1048576/bytes:null,
     plan:usage.available?budget(usage.container,usage.budget,now,usage.start,usage.end):null,
     buffers:bufferStats(),queues:queueStats(),dns:dnsStats(),routing:routingStats(),circuits:openCircuits()};
@@ -39,17 +49,20 @@ function cards(id,rows){
 function render(s){
   state=s;by("legacy").hidden=s.options.rollout===100;
   const u=s.usage,t=s.plan,h=s.history,b=s.buffers,q=s.queues,w=h?.ws,total=u.worker+u.container+u.vps;
-  cards("live",[["Open leases",s.live],["Running Containers",s.instances?.some(x=>!x)?null:s.instances?.filter(x=>x.running).length],
+  cards("live",[["Open leases",s.live],["Active accounts",s.accounts],["Public IP slots",s.slots],["Running Containers",s.instances?.some(x=>!x)?null:s.instances?.filter(x=>x.running).length],
     ["Idle timeout · s",s.instances?.find(x=>x)?.idleSeconds],["Worker payload",pct(u.worker,total)],["Container payload",pct(u.container,total)]]);
   by("notice").textContent=t?t.mode+" · Soft budget. Essential UDP and mandatory routes remain available. "+(t.forecast>u.budget?"Forecast exceeds budget. Review UDP/443 demand.":""):"Settlement data unavailable";
   cards("cost",[["Today · UTC",gb(s.daily)],["Billing period",gb(u.container)],["Remaining",gb(t?.remaining)],["Projected usage",gb(t?.forecast)]]);
+  const estimate=s.mix?s.mix.udp*30:null;
+  by("forecast").textContent=!s.mix?"Waiting for 24 recorded hours.":(estimate>u.budget?"UDP alone would exceed the budget. ":"")+"Assumes the last 24 hours repeat for 30 days. Excludes TCP fallback and provider overhead.";
+  cards("migration",[["All UDP · 24 h",gb(s.mix?.udp)],["UDP/443 · 24 h",gb(s.mix?.port443)],["30-day UDP estimate",gb(estimate)]]);
   cards("routes",(u.routes||[]).map(r=>[r.label+" · up / down",gb(r.uploaded)+" / "+gb(r.downloaded)]));
   by("when").textContent=h?"24 hours ending "+new Date(h.end*1000).toLocaleString()+" · /ws except CPU per MiB, which covers all measured VPN paths.":"No published performance report yet.";
   cards("cpu",w?[["CPU P50 / P95 / P99 · ms",[w.median,w.p95,w.p99].map(rounded).join(" / ")],["Mean CPU · ms",rounded(w.cpuMs/w.count)],["VPN CPU · ms/MiB",rounded(s.cpuMiB)],["Requests/s",rounded(w.count/86400)],
    ["Exception, CPU or load shed",pct(h.outcomes.exception+h.outcomes.exceededCpu+h.outcomes.loadShed,w.count)],["Stream disconnects",h.outcomes.responseStreamDisconnected],
    ...h.edges.map(r=>[r.name+" · CPU P99",rounded(r.p99)+" ms"])]:[]);
   cards("memory",[["Reserved / peak · KiB",b.reserved/1024+" / "+b.peak/1024],["Buffer reuse",pct(b.reuses,b.reuses+b.allocations)],["Pressure events",b.pressure],
-    ["Queued / peak · bytes",q.queued+" / "+q.high],["DNS cache hits",pct(s.dns.hits,s.dns.hits+s.dns.misses)],["Policy cache hits",pct(s.routing.hits,s.routing.hits+s.routing.misses)],["Open circuits",s.circuits],
+    ["Queued / peak · bytes",q.queued+" / "+q.high],["DNS cache hits",pct(s.dns.hits,s.dns.hits+s.dns.misses)],["Policy cache hits",pct(s.routing.hits,s.routing.hits+s.routing.misses)],["Open circuits",s.circuits],["Recent account hints",s.hints?pct(s.hints.hits,s.hints.hits+s.hints.misses):null],
     ["Active buffers · KiB × count",Object.entries(b.classes).filter(x=>x[1]).map(([k,v])=>k/1024+" × "+v).join(", ")||"None"]]);
   for(const [key,value] of Object.entries(s.options)){
     const field=by(key);if(field.type==="checkbox")field.checked=value;else field.value=value;
@@ -83,8 +96,9 @@ label{display:grid;gap:6px}label:has(input[type=checkbox]){display:flex;align-it
 @media(max-width:700px){.stats,.fields{grid-template-columns:1fr}}</style>
 <header><div><a href="/admin">← Administration</a><a id="legacy" hidden href="?legacy=1">Legacy controls</a><button id="refresh">Refresh</button></div></header>
 <main><h1>Serverless infrastructure</h1><p id="message" role="status"></p>
-<div class="stats" id="live"></div><section><h2>Container budget</h2><p id="notice"></p><div class="stats" id="cost"></div>
+<div class="stats" id="live"></div><p>Each account uses one slot per distinct live public IP. Multiple devices may share a slot.</p><section><h2>Container budget</h2><p id="notice"></p><div class="stats" id="cost"></div>
 <p>Settled payload in both directions. Provider billing can differ. Legacy traffic stays in the share denominator.</p><div class="stats" id="routes"></div></section>
+<section><h2>UDP after migration</h2><p id="forecast"></p><div class="stats" id="migration"></div></section>
 <section><h2>Worker performance</h2><p id="when"></p><div class="stats" id="cpu"></div></section>
 <section><h2>Memory and routing</h2><p>Snapshot of this isolate only. Counters reset on eviction.</p><div class="stats" id="memory"></div></section>
 <section><h2>New connections</h2><p>Advance one stage after validating performance, accounting and calls. Set rollout to zero to revert.</p>

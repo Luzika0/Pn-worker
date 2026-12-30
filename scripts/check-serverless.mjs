@@ -9,7 +9,7 @@ try{
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
   const response=serverPage(),html=await response.text();
-  const fixture={options:{rollout:0,adaptive:0,dns:true,cache:true,maxKiB:64,poolMiB:16,budgetGB:500,allowListedQuic:false,exceptionalTcp:true},version:0,live:125,daily:12,
+  const fixture={options:{rollout:0,adaptive:0,dns:true,cache:true,maxKiB:64,poolMiB:16,budgetGB:500,allowListedQuic:false,exceptionalTcp:true},version:0,live:125,accounts:25,slots:35,mix:{hours:24,udp:20e9,port443:19e9},daily:12,
     usage:{worker:1000,container:10,vps:0,routes:[]},instances:[{running:true}],history:null,plan:{mode:"Normal",remaining:123456789,forecast:12345},
     buffers:{reserved:0,peak:0,classes:{}},queues:{queued:0,high:0},routing:{hits:2,misses:1},dns:{hits:0,misses:0},circuits:0};
   await page.route("**/*",r=>{
@@ -22,6 +22,8 @@ try{
   });
   await page.goto("https://example.invalid/admin/infrastructure");
   await page.getByText("Open leases").waitFor({timeout:3000});
+  await page.getByText("600.00 GB",{exact:true}).waitFor({timeout:3000});
+  await page.getByText("Public IP slots",{exact:true}).waitFor({timeout:3000});
   for(const width of [280,320,390,768,1280]){
     await page.setViewportSize({width,height:800});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),String(width));

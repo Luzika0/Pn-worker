@@ -25,6 +25,20 @@ function decode(row:Row){
   return {options,version:row.version,table};
 }
 const local=new WeakMap<D1Database,{until:number;state:ReturnType<typeof decode>}>();
+// Preload non-sensitive policy only for a recent, previously admitted account.
+// This invocation alone awaits the read. A marker limits speculative work.
+const warming=new WeakMap<D1Database,object>();
+export function policyReady(db:D1Database){
+  return (local.get(db)?.until??0)>Date.now();
+}
+export function warmConfig(db:D1Database){
+  if(warming.has(db)||policyReady(db)||local.get(db)?.state.options.cache===false)return;
+  const marker={};
+  warming.set(db,marker);
+  return config(db).then(()=>{},()=>{}).finally(()=>{
+    if(warming.get(db)===marker)warming.delete(db);
+  });
+}
 let hits=0,misses=0;
 export function routingStats(){return {hits,misses}}
 export async function config(db:D1Database,fresh=false){
@@ -53,7 +67,7 @@ export async function save(db:D1Database,body:Record<string,unknown>){
     settings=excluded.settings,updated=excluded.updated WHERE revision=?1 RETURNING revision`)
     .bind(old.version,JSON.stringify(options),time()).first();
   if(!next)throw new HttpError(409,"Concurrent settings change");
-  local.delete(db);
+  local.delete(db);warming.delete(db);
   console.info("[Serverless] settings",{revision:old.version+1,rollout:options.rollout});
 }
 export function budget(bytes:number,limit:number,now:number,start:number,end:number){
@@ -62,16 +76,17 @@ export function budget(bytes:number,limit:number,now:number,start:number,end:num
     remaining:Math.max(0,limit-bytes),forecast:now-start>=3600?Math.round(bytes*(end-start)/(now-start)):null};
 }
 // Isolate-local, keyed only by internal shard name. Never track client aborts.
+export class RelayBusy extends Error{constructor(){super("Relay listener unavailable")}}
 const breakers=new Map<string,{errors:number;until:number;probe:boolean;last:number}>();
 export function openCircuits(){return [...breakers.values()].filter(x=>x.until>Date.now()||x.probe).length}
 export async function guarded<T>(key:string,signal:AbortSignal,open:()=>Promise<T>){
   const prior=breakers.get(key);
-  if(prior&&(prior.until>Date.now()||prior.probe))throw Error("Relay listener unavailable");
+  if(prior&&(prior.until>Date.now()||prior.probe))throw new RelayBusy();
   if(prior?.until)prior.probe=true;
   try{const result=await open();breakers.delete(key);return result}
   catch(e){
     if(prior)prior.probe=false;
-    if(!signal.aborted){
+    if(!signal.aborted&&e instanceof RelayBusy){
       const previous=breakers.get(key);
       const errors=previous&&Date.now()-previous.last<10000?previous.errors+1:1;
       breakers.set(key,{errors,last:Date.now(),until:errors>=3?Date.now()+1500:0,probe:false});

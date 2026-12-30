@@ -46,6 +46,8 @@ node --experimental-transform-types scripts/gateway-sqlite.mjs
 node --experimental-transform-types scripts/serverless-load.mjs
 node scripts/serverless-loop.mjs 1000
 node scripts/serverless-shards.mjs 5
+# Only after checking client memory, open file limits and the previous result
+node scripts/serverless-shards.mjs 10
 PN_TEST_ROUNDS=10 node scripts/check-tcp-reader.mjs
 export BROWSER_PATH="$(command -v google-chrome)"
 node scripts/check-admin.mjs --admin-only
@@ -103,3 +105,14 @@ python3 scripts/worker-efficiency.py --profile "$PROFILE" --seconds 1800
 ```
 
 No destructive schema reversal is needed. Keep historical usage, invoice and customer records. If rolling forward later, verify that the stored percentage is zero before publishing V3 again.
+
+
+## Follow-up validation and operational constraints
+
+The managed gateway enforces distinct public IP slots. A test opens two streams behind one IP with the legacy connection_limit set to one, denies a second public IP at the configured limit, then blocks the account and verifies rejection of admission and renewal with accurate settlement. Both direct and batched reservation paths check D1. The managed VLESS ingress does not supply an authenticated device identifier. A proposed external admission client has a deviceFingerprint field but is not wired to that path. Do not infer physical devices from sockets, NAT, request headers or user agents.
+
+The infrastructure screen separates active accounts, leases and account/IP slots. Its 30-day estimate uses UDP and XUDP payload from 24 complete recorded UTC hours across private and legacy routes. It excludes TCP, DoH, the current hour and provider billing overhead. An incomplete window shows no forecast. The existing billing-period card covers observed Container usage.
+
+With two or more configured shards, the gateway may choose one alternate private shard on a pre-upgrade 503 or open circuit. It requires at least five seconds of remaining lease time. No alternate is attempted for checkout, invalid credentials, ambiguous failures, cancellation or an established stream. Roll back this behavior by retaining one instance. Policy preloading overlaps admission only for recently admitted accounts and does not grant a lease.
+
+The revised test harness runs the locally installed workerd executable with a loopback-only outbound network and Node WebSocket clients. Each shard verifies distinct payloads before and after the common barrier, holds connections open for three seconds and reconciles every synthetic lease. Use the sharded harness for 10,000. A single loop process accepts at most 5,000. The 10-shard test passed locally. The earlier Miniflare harness timed out at 10,000. The harness change means this comparison cannot establish a production speedup. The aggregate process memory sample reached about 6.3 GiB for 10,000 local pairs including the clients. Distribute higher targets across additional authorized hosts with adequate headroom.
