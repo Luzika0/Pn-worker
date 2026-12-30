@@ -1,3 +1,4 @@
+import {performanceReport} from "./performance";
 import {snapshot} from "../fleet/model";
 import {type FleetEnv} from "../fleet/model";
 import {nodeEndpoint,overview,manage} from "../fleet/control";
@@ -395,6 +396,8 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
         if(method==="PUT")return json(await setCosts(db,await readBody(request)));
         throw new HttpError(405,"Method not allowed");
       }
+      if(path==="/api/portal/admin/performance"&&method==="GET")
+        return json(await performanceReport(db,(env as {ACCOUNT_BATCHING?:string}).ACCOUNT_BATCHING==="true"));
       if(path==="/api/portal/admin/traffic"&&method==="GET")return json(await trafficReport(db,env));
       if(path==="/api/portal/admin/trial-offer"){
         if(method==="GET")return json(await getOffer(db));

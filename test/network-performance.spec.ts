@@ -217,3 +217,14 @@ it("bounds a final timeout probe and closes a late winner",async()=>{
   delayed.resolve(late);await vi.advanceTimersByTimeAsync(1);
   expect(late.close).toHaveBeenCalledOnce()
 });
+
+it("retires hybrid aliases before any admission, routing or upgrade",async()=>{
+  const prepare=vi.fn(),batch=vi.fn();
+  const env={GATEWAY_MODE:"managed",PORTAL_ORIGIN:"https://example.com",PORTAL_DB:{prepare,batch} as unknown as D1Database};
+  const req=(path:string)=>new Request(env.PORTAL_ORIGIN+path,{headers:{Upgrade:"websocket","CF-Connecting-IP":"8.8.4.4"}});
+  const ctx={} as ExecutionContext;
+  const id="a".repeat(24);
+  expect((await worker.fetch(req("/hybrid/"+id),env,ctx)).status).toBe(410);
+  expect((await worker.fetch(req("/api/portal/nodes/"+id+"/direct"),env,ctx)).status).toBe(403);
+  expect(prepare).not.toHaveBeenCalled();expect(batch).not.toHaveBeenCalled();
+});

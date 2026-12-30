@@ -118,6 +118,13 @@ async function checkPortal(){
     if(path==="ip-request")profile.request={kind:"ips",declined:false};
     const json={
       "admin/me":{ok:true},"admin/accounts":{accounts},"admin/members":{members,plans,managed:true,resellerRequests:2},"admin/live":{live},
+      "admin/performance":{now:1798596280,end:1798596000,active:234,closes:4000,statements:2.5,
+        quality:{early:12,dns:1,switches:5,failures:0},nodes:[{name:"Relay A",region:"SIN",fresh:true,cpu:12,sessions:104,speed:12}],
+        top:{bytes:[{kind:"Manual",name:"<em>Example</em>",active:3,bytes:9e9,closes:50}],closes:[{kind:"Member",name:"Another",active:0,bytes:2e9,closes:117}],active:[]},
+        hours:Array.from({length:24},(_,i)=>({hour:1798509600+i*3600,bytes:(i%7+2)*1e9,worker:(i%7+1)*0.75e9,vps:1e9})),
+        bytes:117e9,cpuPerGB:105200,history:{start:1798509600,ws:{count:1700000,cpuMs:19900000,median:5,p99:128},
+        edges:[{name:"PNH",count:99999,median:4,timing:{admissionMs:160,totalMs:201}}],sessions:{tcp:{count:500,duration:490000,empty:5}},
+        outcomes:{exceededCpu:2,exception:0,loadShed:3},timeouts:82,wsErrors:30}},
       "admin/traffic":{available:true,start:1796083200,end:1798761600,budget:500e9,warning:80,spike:2e9,
         container:410e9,worker:1e12,current:2.7e9,alerts:[{kind:"spike"}],
         routes:["Worker TCP","Worker DNS","TCP fallback","UDP · other","UDP · 443","UDP · DNS port","XUDP · other","XUDP · 443"].map(label=>({label,uploaded:1234567,downloaded:55555555}))},
@@ -151,6 +158,21 @@ async function checkPortal(){
     delete document.hidden;
   });
   assert.deepEqual(directoryReads,[]);
+  await p.locator('[aria-controls="performanceView"]').click();
+  await p.locator("#pfBody .pfStat").first().waitFor();
+  assert.match(await p.innerText("#pfBody"),/105.2 s/);
+  assert.equal(await p.locator("#pfBody em").count(),0);
+  assert.equal(await p.locator("#pfBody rect").count(),72);
+  assert.equal(await p.locator("#directory").isVisible(),false);
+  await p.evaluate(()=>window.directoryTimers[0].fn());assert.deepEqual(directoryReads,[]);
+  for(const width of [300,375,768,950,1440]){
+    await p.setViewportSize({width,height:920});await fit("performance "+width);
+    if(process.env.PERF_SHOTS)await p.screenshot({path:process.env.PERF_SHOTS+"/perf-"+width+".png",fullPage:true})
+  }
+  await p.locator("#pfBody select").selectOption("closes");
+  assert.match(await p.innerText("#pfBody"),/Another/);
+  await p.locator('[aria-controls="accountsView"]').click();
+  assert.equal(await p.locator("#pfBody").innerText(),"");
   assert.equal(await p.locator("#sellerBadge").innerText(),"2");
   assert.equal(await p.getByRole("link",{name:/^Resellers/}).getAttribute("href"),"/admin/resellers");
   assert.equal(await p.getByRole("link",{name:"Servers",exact:true}).getAttribute("href"),"/admin/infrastructure");

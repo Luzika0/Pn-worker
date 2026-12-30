@@ -1,3 +1,4 @@
+import {performancePanel,performanceStyle,performanceClient} from "./performance-ui";
 import {businessClient,businessPanel,businessStyle} from "./business-ui";
 import {alertsClient,alertsStyle} from "./alerts-ui";
 import {brandIcon,favicon} from "./brand";
@@ -36,7 +37,7 @@ export function adminPage(){
 <style nonce="${nonce}">
 @font-face{font-family:Manrope;src:url("${manrope}") format("woff2");font-weight:200 800;font-display:swap}
 @font-face{font-family:Khmer;src:url("${khmer}") format("woff2");font-display:swap}
-${adminStyles}${businessStyle}${alertsStyle}
+${adminStyles}${performanceStyle}${businessStyle}${alertsStyle}
 @media(min-width:931px) and (max-width:1000px){#views{flex-wrap:wrap}}
 @media(min-width:1001px){aside{overflow-y:auto}}
 </style></head><body>
@@ -57,6 +58,7 @@ ${adminStyles}${businessStyle}${alertsStyle}
 <a href="/admin/resellers" class="sellerEntry">${icon("shop")}<span>Resellers</span><b id="sellerBadge" hidden></b></a>
 <button aria-controls="trialsView" aria-pressed="false">${icon("gift")}<span>Free trial</span></button>
 <button aria-controls="businessView" aria-pressed="false">${icon("pulse")}<span>Business</span></button>
+<button aria-controls="performanceView" aria-pressed="false">${icon("pulse")}<span>Performance</span></button>
 <a href="/admin/infrastructure" class="sellerEntry">${icon("pulse")}<span>Servers</span></a>
 <button aria-controls="settingsView" aria-pressed="false">${icon("tune")}<span>Settings</span></button>
 </nav>
@@ -137,6 +139,7 @@ ${list("requests",["Telegram member","Request","Public IPs","Requested","Status"
 </div>
 </section>
 ${businessPanel}
+${performancePanel}
 <section id="settingsView" hidden>
 <section id="traffic" class="card formCard" aria-labelledby="trafficTitle">
 <div class="actions"><h2 id="trafficTitle">Network usage</h2><a class="primary" href="/admin/infrastructure">Infrastructure →</a><button id="reloadTraffic">Refresh</button></div>
@@ -166,7 +169,7 @@ ${businessPanel}
 <p id="configName"></p><img id="code" alt="VLESS QR code"><textarea id="link" aria-label="Private VLESS link" rows="4" readonly></textarea>
 <div class="actions"><button id="copyConfig" class="primary">Copy VLESS link</button><button id="copyUuid">Copy UUID</button></div>
 <p>Keep this link private. Suspended accounts cannot connect.</p><p id="configError" role="status"></p></dialog>
-<script nonce="${nonce}">${adminScript}\n${alertsClient}\n${businessClient}</script></body></html>`,{headers:{
+<script nonce="${nonce}">${adminScript}\n${performanceClient}\n${alertsClient}\n${businessClient}</script></body></html>`,{headers:{
     "Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
     "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
     "Content-Security-Policy":"default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; img-src data:; font-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"

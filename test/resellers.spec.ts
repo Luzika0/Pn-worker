@@ -809,3 +809,26 @@ it("scopes VPN presence to non-deleted customers and counts only current, unspen
   await grant("42",false);
   expect((await call(path)).status).toBe(403);
 });
+
+it("keeps performance admin-only, separates renewals and never returns UUIDs or IPs",async()=>{
+  expect((await call("/admin/performance",user)).status).toBe(401);
+  const id=crypto.randomUUID();
+  await db.prepare("INSERT INTO vpn_manual(uuid,name,created_at,connection_limit,ip_limit,validity_days,quota_bytes) VALUES(?, 'Test account',1,10,2,0,0)").bind(id).run();
+  const before=await ok("/admin/performance",admin);
+  expect(before.history).toBeNull();
+  const end=Math.floor(Date.now()/3600000)*3600;
+  await db.prepare("INSERT INTO pn_performance_report VALUES(1,?,?)").bind(end,JSON.stringify({end,vpnCpuMs:24000})).run();
+  await db.prepare("DELETE FROM vpn_traffic_hourly").run();
+  await db.batch(Array.from({length:24},(_,i)=>db.prepare("INSERT INTO vpn_traffic_hourly VALUES(?,'tcp',500000000,500000000)").bind(end-3600*(i+1))));
+  for(const [i,remaining] of [-500,-51,-41,10].entries()){
+    await db.prepare("INSERT INTO vpn_leases(id,uuid,epoch,revision,ip,deadline,budget,spent,successor) VALUES(?,?,1,1,'8.8.4.4',unixepoch()+?,1024,?,?)")
+      .bind("perf"+i,id,remaining,i===3?null:100,i===1?"perf2":null).run();
+  }
+  const r=await call("/admin/performance",admin);
+  expect(r.headers.get("cache-control")).toBe("no-store");
+  const body=await r.json<Record<string,any>>();
+  expect(body).toMatchObject({active:1,closes:1,renewals:1,statements:5,bytes:24000000000,cpuPerGB:1000});
+  expect(body.top.bytes[0]).toMatchObject({bytes:200,closes:1,active:1,name:"Test account"});
+  expect(JSON.stringify(body)).not.toContain(id);
+  expect(JSON.stringify(body)).not.toContain("8.8.4.4");
+});

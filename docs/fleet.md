@@ -201,7 +201,7 @@ Purchases require explicit admin enablement, a server cap, a maximum monthly cos
 
 Standard VLESS connections on `/ws` and `/vless` go to the Worker. The Worker reads the request, checks the account and opens TCP without a VPS upgrade, ticket or callback. The standard reader passes native read results to the metered pump. Each write still completes before the next read. This saves one asynchronous wrapper per chunk. Measure CPU against comparable traffic since the Worker now forwards the bytes.
 
-UDP, XUDP, game and payment routing and fallback for restricted destinations keep their existing policies. Use the regular profile for all new devices. Previously issued Worker `/hybrid/` aliases only resolve locally while their original policy, account and enrollment allow access. Old node-only `/direct` links require the regular profile. The portal no longer issues either kind of alias.
+UDP, XUDP, game and payment routing and fallback for restricted destinations keep their existing policies. Use the regular profile for all new devices. The retired `/hybrid/` path returns HTTP 410 without a database lookup or node call. The node callback is disabled. Old alias or node-only profiles require the regular profile. Existing `/ws` and `/vless` profiles keep their address and credentials.
 
 ### Retry protection and request counts
 
@@ -281,3 +281,18 @@ release stays available for rollback. The original `--update RELEASE --sync-limi
 syntax is also supported. Run `python3 scripts/check-capacity.py` for isolated
 installer tests without a live VPS or Cloudflare account.
 Probe and reactivate only after the heartbeat shows the intended release and limit.
+
+## Admin performance
+
+Open **Admin → Performance**. The tab makes one authenticated request when opened or refreshed. It does not poll or modify the VPN data path. Apply `upgrade-performance.sql` once after the fleet, egress and relay quality migrations. No existing tables or credentials are replaced.
+
+Session rankings use up to ten accounts for each of three sort orders. A connection can have multiple leases. For the last five minutes of lease deadlines, settled grants with a successor add bytes and renewals. Only settled grants without a successor count as closes. The rate estimates completions per second. The ledger estimate uses two statements per session and three per renewal in the unbatched path. It excludes failed admissions, retries and other queries. The active count includes only unspent, unexpired leases. The server returns names and aggregate counters without IPs, UUIDs or profile links.
+
+Cloudflare CPU observations are imported from a CLI already authorized for Workers Observability. The read-only command prints aggregate values. Supply the portal D1 UUID to replace the saved snapshot with a new one. Do not put a Cloudflare login token into the Worker.
+
+```bash
+python3 scripts/performance-report.py --profile pn-worker-deploy
+python3 scripts/performance-report.py --profile pn-worker-deploy --publish-db "$PORTAL_D1_ID"
+```
+
+The import uses the last 24 completed UTC hours. The tab keeps the same displayed time range for settled bytes and observed CPU until the next import. CPU per GB divides total recorded CPU on VPN routes (including historical callback traffic) by settled bidirectional payload in decimal GB. This is an estimate because sessions may cross boundaries, Cloudflare can sample observations, and the two measurements occur at different times. The per-request CPU metrics cover `/ws`. The historical report can span releases. The regional timing sample only includes connections set up in under one second. Session duration and zero-byte figures use the random completed session sample, excluding additional diagnostic entries. A close does not identify an app reconnect. No CPU attribution by customer or garbage-collection breakdown is inferred from bytes or session length.
