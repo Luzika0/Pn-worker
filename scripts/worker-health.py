@@ -55,6 +55,8 @@ for path in ("GET /ws", "GET /vless"):
     row = {"cpu_samples": n}
     if n:
         row.update(mean_ms=round(cpu["sum"][path] / n, 2), median_ms=cpu["median"][path], p99_ms=cpu["p99"][path])
-    row.update({k: data["count"].get(path, 0) for k, data in results.items() if k != "cpu"})
+    # Empty log queries are not evidence of zero runtime failures.
+    row["coverage"] = "observed" if n else "no_invocation_samples"
+    row.update({k: data["count"].get(path, 0 if n else None) for k, data in results.items() if k != "cpu"})
     report["routes"][path] = row
 print(json.dumps(report))

@@ -1,3 +1,4 @@
+import {tracing} from "cloudflare:workers";
 import {reportQuality,sharedLoss} from "../fleet/quality";
 import {classifyHost,paymentHost,type Profile} from "../fleet/profiles";
 import {consumeTicket,isTicket,autoAllowed,hybridAccount,type HybridFallback} from "../fleet/hybrid";
@@ -219,6 +220,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
     const {signal} = client;
     const began=Date.now();
     const timeout = setTimeout(()=>client.fail(1008,new ProtocolError("header_timeout")),10000);
+    let admissionMs=-1,setupMs=-1,faultSide="none",readerMode="none";
     let stage = "header", transport = "unknown", backend="worker";
     let relayChannel:ReturnType<typeof webChannel>|undefined;
     let admittedLedger:Ledger|undefined,endReason:string|undefined,handback=false;
@@ -298,6 +300,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             }catch(e){channel.close();throw e}
         }
         const admitted = Date.now();
+        admissionMs=admitted-setupStart;
         let resolved = admitted;
         let upstream: ByteChannel | undefined, started = false, direct = false;
         let source:ByteChannel=client;
@@ -484,6 +487,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             signal.throwIfAborted();
             if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
             const opened = Date.now();
+            setupMs=opened-setupStart;
+            readerMode="readerMode" in channel&&typeof channel.readerMode==="string"?channel.readerMode:"none";
             const slow=opened-setupStart>=1000;
             const timing=slow?sampleDiagnostic("slow:"+colo+":"+backend+":"+transport):
                 (fleet||direct)&&Math.random()<0.01?0:undefined;
@@ -537,6 +542,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             return;
         }
         if (error instanceof SocketFault) {
+            faultSide=error.side;
             const relayPayload=relayChannel?relayChannel.receivedBytes>2:undefined;
             const suppressed=sampleDiagnostic(signature+":"+error.side+":"+error.code+":"+relayPayload);
             const disconnected=error.side==="client"&&error.code===1006;
@@ -562,6 +568,24 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         clearTimeout(timeout);client.close();
         const ended=Date.now();
         if(reports)await Promise.allSettled(reports);
+        // Attach bounded operational fields to the existing sampled trace.
+        // Never record a URL, peer address, raw exception, credential or close reason.
+        try{
+            const span=tracing.getActiveSpan();
+            if(span?.isTraced){
+                const c=client.diagnostics(),r=relayChannel?.diagnostics();
+                span.setAttributes({
+                    "vpn.stage":stage,"vpn.transport":transport,"vpn.backend":backend==="worker"||backend==="container"?backend:"vps",
+                    "vpn.end":endReason??stream?.ended??"closed","vpn.side":faultSide,
+                    "vpn.client_code":c.peerCode,"vpn.relay_code":r?.peerCode??0,
+                    "vpn.client_queue":c.queuedPeak,"vpn.relay_queue":r?.queuedPeak??0,
+                    "vpn.drains":c.drains+(r?.drains??0),"vpn.backlog":Math.max(c.peakBacklog,r?.peakBacklog??0),
+                    "vpn.reader":readerMode,"vpn.admission_ms":admissionMs,"vpn.setup_ms":setupMs,
+                    "vpn.settled":admittedLedger?.finished??false,"vpn.up":admittedLedger?.uploaded??0,
+                    "vpn.down":admittedLedger?.downloaded??0
+                });
+            }
+        }catch{/* Diagnostics must not alter transport or settlement. */}
         if(admittedLedger){
             const {uploaded,downloaded,finished}=admittedLedger;
             const durationMs=ended-began;

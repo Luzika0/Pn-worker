@@ -21,6 +21,7 @@ export class SocketFault extends Error {
 class ReceiveQueue {
     private blocks: Uint8Array[] = [];
     private size = 0;
+    peak = 0;
     private tail?: Uint8Array;
     private length = 0;
 
@@ -37,6 +38,7 @@ class ReceiveQueue {
         if (!bytes.length) return true;
         if (this.size + bytes.length > RECEIVE_BYTES) return false;
         this.size += bytes.length;
+        if(this.size>this.peak)this.peak=this.size;
         if (first) {
             this.blocks.unshift(bytes);
         } else if (bytes.length >= BLOCK || (!this.tail && this.blocks.length < 3)) {
@@ -91,7 +93,7 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
     const side = upstream ? backend : "client";
     const stop = new AbortController();
     const {signal} = stop;
-    let receivedBytes = 0;
+    let receivedBytes = 0,drains=0,peakBacklog=0,peerCode=0;
     // One pump reads each channel. Deliver a waiting read directly instead of
     // enqueueing, scheduling another continuation, then shifting every frame.
     let deliver: ((data: Uint8Array|null) => void) | undefined;
@@ -139,6 +141,8 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
     // Workers WebSockets have no drain event. Only a backlogged writer
     // needs a timer or a Promise. Preserve the hard timeout and byte limits.
     async function drain(b:Uint8Array) {
+        drains++;
+        peakBacklog=Math.max(peakBacklog,ws.bufferedAmount);
         const deadline = Date.now() + DRAIN_TIMEOUT;
         let delay = 4;
         while (ws.bufferedAmount > SEND_LOW || ws.bufferedAmount + b.byteLength > SEND_HIGH) {
@@ -162,6 +166,7 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
     ws.binaryType = "arraybuffer";
     ws.addEventListener("close", event => {
         if (ended) return;
+        peerCode=event.code;
         if (upstream && !receivedBytes) return finish(1011, new SocketFault("relay_closed_early", side, event.code));
         if (event.code!==1000 && event.code!==1001 && event.code!==1005) return finish(1011, new SocketFault("websocket_error", side, event.code));
         close();
@@ -180,6 +185,7 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
     return {
         close, fail: finish, signal,
         packQueuedTcp() { pack = true; },
+        diagnostics(){return {queuedPeak:q?.peak??0,drains,peakBacklog,peerCode}},
         get receivedBytes() { return receivedBytes; },
         prepend(b: Uint8Array) {
             if (!b.byteLength) return;
@@ -203,5 +209,5 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
             if (ws.bufferedAmount + b.byteLength > SEND_HIGH) return drain(b);
             send(b);
         }
-    } satisfies ByteChannel & {signal:AbortSignal; readonly receivedBytes:number; fail: typeof finish; prepend(b:Uint8Array):void; packQueuedTcp():void};
+    } satisfies ByteChannel & {signal:AbortSignal; readonly receivedBytes:number; diagnostics():{queuedPeak:number;drains:number;peakBacklog:number;peerCode:number}; fail: typeof finish; prepend(b:Uint8Array):void; packQueuedTcp():void};
 }

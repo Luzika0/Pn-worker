@@ -332,3 +332,26 @@ it("packs a partial queued TCP tail into the same outgoing message",async()=>{
   expect(await channel.read()).toEqual(Uint8Array.of(1,2,3,4,5,6));
   channel.close();
 });
+
+it("measures queued payload without retaining the close reason or changing the stream",async()=>{
+  const {channel,receive,ws}=socket();
+  receive(Uint8Array.of(1,2));receive(Uint8Array.of(3,4));
+  expect(await channel.read()).toEqual(Uint8Array.of(1,2));
+  expect(await channel.read()).toEqual(Uint8Array.of(3,4));
+  ws.dispatchEvent(Object.assign(new Event("close"),{code:1001,reason:"private"}));
+  expect(channel.diagnostics()).toEqual({queuedPeak:4,drains:0,peakBacklog:0,peerCode:1001});
+  expect(await channel.read()).toBeNull();
+});
+it("counts a backlogged write once and never replays it",async()=>{
+  vi.useFakeTimers();
+  const {channel,ws}=socket();
+  try{
+    ws.bufferedAmount=1048576;
+    const pending=channel.write(Uint8Array.of(1));
+    expect(ws.send).not.toHaveBeenCalled();
+    ws.bufferedAmount=0;
+    await vi.advanceTimersByTimeAsync(32);await pending;
+    expect(channel.diagnostics()).toMatchObject({drains:1,peakBacklog:1048576});
+    expect(ws.send).toHaveBeenCalledTimes(1);
+  }finally{channel.close();vi.useRealTimers()}
+});
