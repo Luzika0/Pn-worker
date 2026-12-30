@@ -92,9 +92,15 @@ export function dnsReady(env:FleetEnv){
   return !!(env.FLEET_DNS_TOKEN&&env.FLEET_DNS_SUFFIX&&/^[0-9a-f]{32}$/.test(env.FLEET_DNS_ZONE??""))
 }
 export const time=()=>Math.floor(Date.now()/1000);
+// Only completed signing keys are shared. Never cache nonces, signatures or pending I/O.
+const signers=new Map<string,CryptoKey>(),enc=new TextEncoder();
 export async function mac(key:string,value:string){
-  const enc=new TextEncoder();
-  const k=await crypto.subtle.importKey("raw",enc.encode(key),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  let k=signers.get(key);
+  if(!k){
+    k=await crypto.subtle.importKey("raw",enc.encode(key),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+    if(signers.size>=32)signers.clear();
+    signers.set(key,k);
+  }
   return hex(new Uint8Array(await crypto.subtle.sign("HMAC",k,enc.encode(value))))
 }
 export function nodeKey(env:FleetEnv,n:Pick<RelayNode,"id"|"generation">){

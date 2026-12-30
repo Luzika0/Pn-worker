@@ -172,7 +172,7 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
     return result.promise;
 }
 
-async function tcp(hostname: string, port: number, signal: AbortSignal, adaptive=false): Promise<ByteChannel & {readerMode?:string}> {
+async function tcp(hostname: string, port: number, signal: AbortSignal, adaptive=false,bulk=false): Promise<ByteChannel & {readerMode?:string}> {
     const socket = connect(hostname.includes(":") ? "["+hostname+"]:"+port : { hostname, port });
     void socket.closed.catch(() => { });
     const close = () => { void socket.close().catch(() => { }); };
@@ -186,8 +186,8 @@ async function tcp(hostname: string, port: number, signal: AbortSignal, adaptive
     } catch (e) { close(); throw e; }
     finally { clearTimeout(timer); signal.removeEventListener("abort",cancel); }
     const writer = socket.writable.getWriter();
-    const reader = tcpReader(socket.readable,adaptive);
-    return {readerMode:reader.mode,nativeReader:reader.nativeReader,read:reader.read,write(b){return writer.write(b)},close(){reader.release();close()}};
+    const reader = tcpReader(socket.readable,adaptive,bulk);
+    return {readerMode:reader.mode,tryBulk:reader.tryBulk,nativeReader:reader.nativeReader,read:reader.read,write(b){return writer.write(b)},close(){reader.release();close()}};
 }
 
 export function relayFrame(key: string, ip: string, port: number, command: 1 | 2 | 3) {
@@ -238,7 +238,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         const setupStart = Date.now();
         if(node&&!automatic)v.uuid=await directAccount(db,v.uuid,node);
         else if(hybrid)v.uuid=await hybridAccount(db,v.uuid,hybrid);
-        const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),await shard?.(v.uuid));
+        const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),shard?await shard(v.uuid):undefined);
         const lease = await ledger.admit(signal);
         admittedLedger=ledger;
         function routeTraffic(kind:Transport){
@@ -399,10 +399,11 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     const adaptive=inRollout("reader",v.uuid,percent);
                     // The native dial already observes abort and has a hard
                     // timeout. A single IP needs no extra race or controllers.
+                    const bulk=!profile&&v.port!==53;
                     const channel = ips.length===1
-                        ? await tcp(ips[0],v.port,signal,adaptive)
+                        ? await tcp(ips[0],v.port,signal,adaptive,bulk)
                         : await connectTcp(plan?.ips ?? ips,v.port,signal,
-                            (host,port,abort)=>tcp(host,port,abort,adaptive),plan);
+                            (host,port,abort)=>tcp(host,port,abort,adaptive,bulk),plan);
                     if(known&&token)void recovered(db,token).catch(()=>{});
                     direct = true;
                     routeTraffic("tcp");
@@ -503,7 +504,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             }
             started = true;
             stage = "relay";
-            stream={signal,gameIdle:profile==="game"};
+            stream={signal,gameIdle:profile==="game",
+                reuseIdle:!profile&&!node&&v.port!==53&&(direct||transport==="udp-443")};
             await relayTcp(source,upstream,lease,ledger,stream);
             // Both pumps may be between reads when the client disappears.
             if(signal.reason instanceof SocketFault)throw signal.reason;
@@ -576,6 +578,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
               sampleDiagnostic("session:"+stage+":"+reason+":"+colo):undefined;
             if(suppressed!==undefined)console.info("[VPN Session]",{
                 sample,colo,transport,stage,backend:backend==="worker"||backend==="container"?backend:"vps",
+                idleRenewals:stream?.idleRenewals??0,bulkRead:!!stream?.bulkRead,
                 automatic,handback,reason,durationMs,uploaded,downloaded,finished,empty,suppressed
             });
         }

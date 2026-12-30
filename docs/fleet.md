@@ -296,3 +296,13 @@ python3 scripts/performance-report.py --profile pn-worker-deploy --publish-db "$
 ```
 
 The import uses the last 24 completed UTC hours. The tab keeps the same displayed time range for settled bytes and observed CPU until the next import. CPU per GB divides total recorded CPU on VPN routes (including historical callback traffic) by settled bidirectional payload in decimal GB. This is an estimate because sessions may cross boundaries, Cloudflare can sample observations, and the two measurements occur at different times. The per-request CPU metrics cover `/ws`. The historical report can span releases. The regional timing sample only includes connections set up in under one second. Session duration and zero-byte figures use the random completed session sample, excluding additional diagnostic entries. A close does not identify an app reconnect. No CPU attribution by customer or garbage-collection breakdown is inferred from bytes or session length.
+
+Ordinary Worker TCP downloads start with standard reads at 0% adaptive rollout.
+After 128 KiB within one lease they can switch once to a 32 KiB BYOB buffer
+under the same 16 MiB isolate budget. The rollout percentage controls early
+adaptive reads. Games, payments and DNS skip the bulk switch.
+Ordinary Worker TCP and UDP/443 can renew five seconds before expiry if both
+directions have carried data and activity occurred in the preceding 15 seconds.
+This trades a ledger renewal for a chance to avoid a reconnect. An idle lease
+cannot renew indefinitely. Track bulkRead and idleRenewals in sampled VPN
+Session logs alongside CPU per GiB, requests, errors and D1 writes.

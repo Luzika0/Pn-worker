@@ -29,9 +29,9 @@ import {relayTcp} from "./src/network/relay";
 export default {async fetch(req){
   const sock=connect({hostname:"127.0.0.1",port:${server.address().port}});
   await sock.opened;
-  const reader=tcpReader(sock.readable,req.url.endsWith("/adaptive"));
+  const reader=tcpReader(sock.readable,req.url.endsWith("/adaptive"),req.url.endsWith("/bulk"));
   const writer=sock.writable.getWriter();
-  const tcp={nativeReader:reader.nativeReader,read:reader.read,write:b=>writer.write(b),close(){
+  const tcp={tryBulk:reader.tryBulk,nativeReader:reader.nativeReader,read:reader.read,write:b=>writer.write(b),close(){
     reader.release();void sock.close().catch(()=>{})
   }};
   const [peer,server]=Object.values(new WebSocketPair());
@@ -75,7 +75,7 @@ try{
   mf=new Miniflare(convertV4MiniflareOptions({workers:[{name:"tcp-read",modules:true,
     script:built.outputFiles[0].text,compatibilityDate:"2026-12-17"}]}));
   await mf.ready;
-  for(const mode of ["default","adaptive","adaptive","default"]){
+  for(const mode of ["default","bulk","adaptive","bulk","default"]){
     const response=await mf.dispatchFetch("http://localhost/"+mode,{signal:AbortSignal.timeout(10000)});
     assert.equal(response.status,200);
     const result=await response.json();
@@ -83,6 +83,7 @@ try{
     assert.equal(result.settled,1);
     assert.equal(result.reader,mode==="adaptive"?"adaptive":"standard");
     assert.ok(result.frames>0);
+    if(mode==="bulk")assert.ok(result.largest>4096);
     if(mode==="adaptive")assert.ok(result.largest<=65536);
     console.log(mode,result)
   }

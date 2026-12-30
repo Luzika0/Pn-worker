@@ -125,3 +125,15 @@ it("accepts a delayed final receipt without allowing any new traffic after expir
     expect(service.release).toHaveBeenCalledOnce();
   }finally{vi.useRealTimers()}
 });
+
+it("retains unread bytes when bulk BYOB is unsupported",async()=>{
+  const stream=new ReadableStream<Uint8Array>({start(c){
+    c.enqueue(Uint8Array.of(1));c.enqueue(Uint8Array.of(2));c.close();
+  }});
+  const reader=tcpReader(stream,false,true);
+  expect((await reader.nativeReader!.read()).value).toEqual(Uint8Array.of(1));
+  const fallback=reader.tryBulk!();
+  expect((await fallback!.read()).value).toEqual(Uint8Array.of(2));
+  expect((await fallback!.read()).done).toBe(true);
+  reader.release();
+});

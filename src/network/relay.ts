@@ -5,6 +5,7 @@ import type { Lease, LeaseUsage, WorkerAdmissionClient } from "../security/admis
 export class PeerClosed extends Error {}
 
 export interface ByteChannel {
+  tryBulk?:()=>ReadableStreamDefaultReader<Uint8Array>|undefined;
   nativeReader?:ReadableStreamDefaultReader<Uint8Array>;
   read():Promise<Uint8Array|null>;
   write(data:Uint8Array):void|Promise<void>;
@@ -20,6 +21,9 @@ export interface RelayOptions {
   deadlineMs?:number;
   signal?:AbortSignal;
   gameIdle?:boolean;
+  reuseIdle?:boolean;
+  idleRenewals?:number;
+  bulkRead?:boolean;
 }
 function isClosedSocket(error: unknown): boolean {
   return error instanceof TypeError && /socket has been closed/i.test(error.message);
@@ -43,19 +47,32 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
     ]);
   };
   let lastActivity=clock(),refresh:ReturnType<typeof setTimeout>|undefined;
+  function activity(now:number){
+    lastActivity=now;
+    // Short requests never allocate a refresh timer. Only a later packet
+    // within the current lease can qualify a normal session for reuse.
+    const left=lease.expiresAt-now;
+    if(options.reuseIdle&&!options.gameIdle&&refresh===undefined&&left>5&&left<=20) schedule(left);
+  }
   function arm(){
     clearTimeout(timer??null);clearTimeout(refresh??null);
+    refresh=undefined;
     const left=lease.expiresAt-clock();
     timer=setTimeout(()=>{void abort(false,"lease_deadline")},Math.max(0,Math.min(timeout,left*1000)));
     // A quiet lobby may have no packet in the final five seconds. Request
     // another normal lease, retaining the hard stop if D1 stalls or denies.
-    if(!options.gameIdle||left<=5)return;
+    if(options.gameIdle&&left>5)schedule(left);
+  }
+  function schedule(left:number){
     const current=lease.id;
     refresh=setTimeout(()=>{
       void locked(async()=>{
-        if(closed||lease.id!==current||clock()-lastActivity>=120)return;
+        if(closed||lease.id!==current)return;
+        const quiet=clock()-lastActivity;
+        if(options.gameIdle?quiet>=120:quiet>15||!usage.uploadedBytes||usage.downloadedBytes<=2)return;
         if(clock()>=lease.expiresAt)throw Error("lease expired");
         await renew();
+        options.idleRenewals=(options.idleRenewals??0)+1;
       }).catch(()=>{ /* locked() already aborts the stream on denial */ });
     },(left-5)*1000);
   }
@@ -87,19 +104,20 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
         if(closed)return;
       }
       if(lease.expiresAt<=clock()||usage.uploadedBytes+usage.downloadedBytes+bytes>lease.byteBudget)throw new Error("lease exhausted");
-      if(options.gameIdle)lastActivity=clock();
+      if(options.gameIdle||options.reuseIdle)activity(clock());
       usage[side]+=bytes;
     });
   }
   const pump=async(source:ByteChannel,target:ByteChannel,side:keyof LeaseUsage)=>{
     const upload=side==="uploadedBytes";
+    let native=source.nativeReader,probe=upload?undefined:source.tryBulk;
     try{
       while(!closed){
         // Standard TCP can await the runtime read directly, avoiding an
         // async wrapper and a second promise continuation per download chunk.
         let chunk:Uint8Array|null;
-        if(source.nativeReader){
-          const result=await source.nativeReader.read();
+        if(native){
+          const result=await native.read();
           if(result.done)break;
           chunk=result.value;
         }else{
@@ -113,7 +131,7 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
           // Both directions share one budget. A synchronous increment cannot
           // interleave with the other pump. Never overtake a pending renewal.
           if(!queued && lease.expiresAt-now>5 && usage.uploadedBytes+usage.downloadedBytes+bytes<=lease.byteBudget){
-            if(options.gameIdle)lastActivity=now;
+            if(options.gameIdle||options.reuseIdle)activity(now);
             if(upload)usage.uploadedBytes+=bytes;
             else usage.downloadedBytes+=bytes;
           }else{
@@ -122,6 +140,10 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
           }
           const write=target.write(part);
           if(write)await write;
+        }
+        if(probe&&!closed&&usage.downloadedBytes>=128*1024){
+          native=probe();probe=undefined;
+          options.bulkRead=!native;
         }
       }
     }
