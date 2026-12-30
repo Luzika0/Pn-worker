@@ -337,6 +337,8 @@ function setup(task,link){
   controls.append(copy,qr);
   task.append(tip,controls,guide,details,element("small",t("Keep your link and QR code private. Check your remaining time here in My VPN.",
     "សូមរក្សាតំណ និងកូដ QR ជាសម្ងាត់។ ពិនិត្យពេលវេលាដែលនៅសល់នៅទីនេះ។")));
+  const help=portalRoutingHelp(app);
+  if(help)task.append(help);
   if(profile?.directAvailable){
     const panel=element("details"),out=element("div");
     const get=button(t("Get direct profile","ទទួលប្រវត្តិរូបផ្ទាល់"),async()=>{

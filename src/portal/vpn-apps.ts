@@ -15,6 +15,7 @@ const clients = [
 ] as const;
 
 export const clientStyles=`
+#portalRouting input{display:block;width:100%;min-width:0;box-sizing:border-box;font-size:16px;padding:10px;margin-bottom:8px}
 #task .appPicker{display:grid;gap:6px;min-width:0}
 .appPicker label{font-weight:750;color:#395861;font-size:14px}
 #vpnApp{width:100%;min-width:0;min-height:48px;padding:10px 12px;font:inherit;font-weight:750;font-size:16px;
@@ -50,6 +51,38 @@ function launchClient(id,link){
 
 export const clientScript=String.raw`
 const vpnApps=${JSON.stringify(clients)};
+// The only permitted exception is the production portal. Never derive a
+// routing rule from a profile, a URL parameter or an arbitrary Host header.
+function portalRoutingHelp(app){
+  const host="worker.kh-host.site";
+  if(location.protocol!=="https:"||location.hostname!==host)return null;
+  const rocket=app.id==="shadowrocket",xray=app.id==="v2rayng"||app.id==="v2rayn";
+  const rule=rocket?"DOMAIN,"+host+",DIRECT":xray?"full:"+host:host;
+  const box=element("details"),value=element("input");
+  box.id="portalRouting";
+  value.readOnly=true;value.value=rule;value.dir="ltr";
+  value.setAttribute("aria-label",t("Portal routing entry","ការកំណត់ផ្លូវគេហទំព័រ"));
+  value.onclick=()=>value.select();
+  const copy=element("button",t("Copy entry","ចម្លងការកំណត់"),"soft");
+  copy.type="button";
+  const status=element("small");status.setAttribute("role","status");
+  copy.onclick=async()=>{
+    try{await navigator.clipboard.writeText(rule);status.textContent=t("Copied. Apply it in your app.","បានចម្លង។ សូមដាក់ក្នុងកម្មវិធី។")}
+    catch{value.focus();value.select();status.textContent=t("Copy the selected text.","សូមចម្លងអត្ថបទដែលបានជ្រើស។")}
+  };
+  box.append(element("summary",t("Cannot open this site with VPN?","មិនអាចបើកគេហទំព័រនេះពេលប្រើ VPN?")),
+    element("p",t("Optional. Direct access sends this site outside the VPN. This site will see your network’s public IP.",
+      "ជាជម្រើស។ ការភ្ជាប់ផ្ទាល់មិនឆ្លងកាត់ VPN ទេ ហើយគេហទំព័រនេះនឹងឃើញ IP សាធារណៈរបស់អ្នក។")),
+    element("p",rocket?t("Add this line to the active configuration’s [Rule] section above the general proxy rule. Use rule-based routing.",
+      "បន្ថែមបន្ទាត់នេះក្នុង [Rule] ខាងលើច្បាប់ប្រូកស៊ីទូទៅ ហើយប្រើរបៀបតាមច្បាប់។"):
+      xray?t("In Xray routing, add this exact domain to a Direct rule above the general proxy rule.",
+      "ក្នុង Xray បន្ថែមដែននេះក្នុងច្បាប់ Direct ខាងលើច្បាប់ប្រូកស៊ីទូទៅ។"):
+      t("If your app supports exact domain rules, set only this hostname to Direct. Otherwise leave your profile unchanged.",
+      "បើកម្មវិធីគាំទ្រច្បាប់ឈ្មោះដែនជាក់លាក់ សូមដាក់តែដែននេះជា Direct។ បើមិនគាំទ្រ សូមរក្សាការកំណត់ដើម។")),
+    value,copy,status,element("p",t("Save and test this site. Remove the entry to undo. Keep your VPN link unchanged.",
+      "រក្សាទុក ហើយសាកល្បងបើកគេហទំព័រនេះ។ លុបច្បាប់នេះដើម្បីត្រឡប់ដូចដើម។ កុំប្ដូរតំណ VPN។")));
+  return box;
+}
 function initialApp(){
   let saved;
   try{saved=localStorage.getItem("pn-vpn-app")}catch{}

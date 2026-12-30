@@ -74,7 +74,12 @@ function render(s){
     ["Container TCP opens",e.tcpFallback],["Container UDP and XUDP opens",e.udpOpened],
     ["TCP timeouts",e.connectTimeout],["Recovery attempts",e.timeoutRecovery],["Delayed retries",e.retryDelayed],
     ["Pending limit reached",e.pendingLimited],["Relay busy",e.relayBusy],["Alternate opens",e.alternateOpened],
-    ["DNS failures",e.dnsFailure],["Idle sessions closed",e.idleClosed],["Client disconnects · 1006",e.clientLost],
+    ["TCP restricted",e.tcpRestricted],["TCP refused",e.tcpRefused],["TCP lost during setup",e.tcpLost],
+    ["DNS failures",e.dnsFailure],["DNS · name missing",e.dnsMissing],["DNS · no address",e.dnsNoAddress],
+    ["DNS · resolver unavailable",e.dnsUnavailable],["DNS · blocked result",e.dnsBlocked],
+    ["IPv6 retry lookups",e.ipv6Lookup],["IPv6 retry lookup failures",e.ipv6LookupFailed],
+    ["IPv6 retry dials",e.ipv6Dial],["IPv6 retry connected",e.ipv6Connected],["IPv6 retry failed",e.ipv6Failed],
+    ["Idle sessions closed",e.idleClosed],["Client disconnects · 1006",e.clientLost],
     ["Write backlog timeouts",e.backpressure]]);
   cards("memory",[["Reserved / peak · KiB",b.reserved/1024+" / "+b.peak/1024],["Buffer reuse",pct(b.reuses,b.reuses+b.allocations)],["Pressure events",b.pressure],
     ["Queued / peak · bytes",q.queued+" / "+q.high],["DNS cache hits",pct(s.dns.hits,s.dns.hits+s.dns.misses)],["Policy cache hits",pct(s.routing.hits,s.routing.hits+s.routing.misses)],["Open circuits",s.circuits],["Recent account hints",s.hints?pct(s.hints.hits,s.hints.hits+s.hints.misses):null],

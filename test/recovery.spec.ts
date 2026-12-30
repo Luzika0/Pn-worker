@@ -1,7 +1,7 @@
 import {expect,it,vi} from "vite-plus/test";
 import {fallbackReason,RecoveryHints} from "../src/network/recovery";
 import {pendingWithGrace} from "../src/network/tcp-retry";
-import {countEvent,diagnosticTotals} from "../src/network/diagnostics";
+import {countDialFailure,countLookupFailure,countEvent,diagnosticTotals} from "../src/network/diagnostics";
 import {PnRelay} from "../src/relay-container";
 
 const opts={VPN_PRECONNECT_FALLBACK:"true"};
@@ -70,4 +70,14 @@ it("separates failed WebSocket upgrades from HTTP probes and successful admissio
   expect(after.upgradeAttempts).toBe(before.upgradeAttempts+1);
   expect(after.upgradeAccepted).toBe(before.upgradeAccepted);
   expect(after.admitted).toBe(before.admitted);
+});
+it("categorizes destination failures without storing arbitrary strings",()=>{
+  const before=diagnosticTotals();
+  for(const reason of ["dns_nxdomain","dns_no_address","DNS unavailable","Blocked DNS result","private.example"])countLookupFailure(reason);
+  for(const reason of ["egress_restricted","connection_refused","connection_lost","timeout","private.example"])countDialFailure(reason);
+  const after=diagnosticTotals();
+  expect(after.dnsFailure-before.dnsFailure).toBe(4);
+  for(const name of ["dnsMissing","dnsNoAddress","dnsUnavailable","dnsBlocked","tcpRestricted","tcpRefused","tcpLost","connectTimeout"] as const)
+    expect(after[name]-before[name]).toBe(1);
+  expect(Object.keys(after)).toEqual(Object.keys(before));
 });

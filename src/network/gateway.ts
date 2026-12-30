@@ -10,7 +10,7 @@ import {canonicalIp} from "../security/destination";
 import {pendingWithGrace,pendingScope,releasePending,checkRetry,recordTimeout,recovered,retryToken,waitForRetry} from "./tcp-retry";
 import {timeoutHint,rememberEmptyTcp,severeBurst,retryBurst,hybridEligible,choose,routingTable,freshRoute,warmRoute,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,udp443Preference,RelayUnavailable,inRollout} from "../fleet/routing";
 import {canRetryDial,fallbackReason,recoveryHints} from "./recovery";
-import {countEvent,sampleDiagnostic} from "./diagnostics";
+import {countDialFailure,countLookupFailure,countEvent,sampleDiagnostic} from "./diagnostics";
 import {bufferStats,memoryPlan,tcpReader} from "./tcp-reader";
 import {configured,type Policy} from "../fleet/model";
 import { connect } from "cloudflare:sockets";
@@ -491,10 +491,24 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                         signal.throwIfAborted();
                         // Only look up the other family after a known failed initial
                         // dial. Never substitute an address for an accepted stream.
-                        const alternatives=await resolve(v.address,v.port,"ipv6").catch(()=>[]);
+                        countEvent("ipv6Lookup");
+                        const alternatives=await resolve(v.address,v.port,"ipv6").catch(error=>{
+                            if(!signal.aborted){
+                                countEvent("ipv6LookupFailed");
+                                countLookupFailure(gatewayReason(error));
+                            }
+                            return [];
+                        });
                         signal.throwIfAborted();
                         if(!alternatives.length||lease.expiresAt*1000-Date.now()<10000)throw first;
-                        channel=await tcp(alternatives[0],v.port,signal,adaptive,bulk,memory);
+                        countEvent("ipv6Dial");
+                        try {
+                            channel=await tcp(alternatives[0],v.port,signal,adaptive,bulk,memory);
+                            countEvent("ipv6Connected");
+                        } catch(error) {
+                            if(!signal.aborted)countEvent("ipv6Failed");
+                            throw error;
+                        }
                     }
                     if(known&&token){recoveryHints.clear(token);void recovered(db,token).catch(()=>{});}
                     direct = true;
@@ -504,7 +518,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 catch (error) {
                     signal.throwIfAborted();
                     const reason=gatewayReason(error);
-                    if(reason==="timeout")countEvent("connectTimeout");
+                    countDialFailure(reason);
                     if(retryKey&&reason==="timeout"){
                         timeoutHint(v.uuid,ip,v.address,v.port,undefined,true);
                         token??=await retryToken(retryKey,v.uuid,ip,v.address,v.port,ips).catch(()=>undefined);
@@ -614,7 +628,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         endReason=gatewayReason(error);
         const reason = endReason;
         const signature=[stage,reason,transport,colo,backend].join(":");
-        if (reason==="DNS unavailable"||error instanceof NegativeAnswer)countEvent("dnsFailure");
+        countLookupFailure(reason);
         if (error instanceof NegativeAnswer) {
             const suppressed=sampleDiagnostic(signature+":"+error.cached);
             if(suppressed!==undefined)console.warn("[VPN DNS]",reason,{stage,transport,colo,cached:error.cached,suppressed});

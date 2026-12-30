@@ -497,4 +497,30 @@ async function checkPortal(){
   assert.deepEqual(errors,[]);
   console.log("Passed 200-account navigation, search, trial publication, instant activation, manual grant, IP editing, KHPAY, seven VPN apps, import handoffs and video, customer requests and responsive layout.");
 }
-try{await checkPortal()}finally{await browser.close()}
+async function checkPortalRouting(){
+  const p=await browser.newPage({viewport:{width:320,height:720},serviceWorkers:"block"});
+  const response=customerPage(),body=await response.text();
+  await p.route("**/*",r=>r.request().isNavigationRequest()
+    ? r.fulfill({headers:Object.fromEntries(response.headers),body})
+    : r.fulfill({status:401,json:{error:"Sign in first"}}));
+  await p.addInitScript(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>window.copied=text}}));
+  await p.goto("https://pn-cam.invalid/portal");
+  assert.equal(await p.evaluate(()=>portalRoutingHelp({id:"happ"})),null);
+  await p.goto("https://worker.kh-host.site/portal");
+  for(const [id,expected] of [["shadowrocket","DOMAIN,worker.kh-host.site,DIRECT"],["v2rayn","full:worker.kh-host.site"],
+    ["v2rayng","full:worker.kh-host.site"],["happ","worker.kh-host.site"]]){
+    await p.evaluate(id=>{
+      window.copied=null;
+      const box=portalRoutingHelp({id});
+      document.body.replaceChildren(box);
+    },id);
+    assert.equal(await p.locator("#portalRouting input").isVisible(),false);
+    await p.locator("#portalRouting summary").click();
+    assert.equal(await p.evaluate(()=>window.copied),null);
+    await p.locator("#portalRouting button").click();
+    assert.equal(await p.evaluate(()=>window.copied),expected);
+  }
+  await p.close();
+  console.log("Optional portal-only routing and clipboard checks passed");
+}
+try{await checkPortalRouting();await checkPortal()}finally{await browser.close()}
