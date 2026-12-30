@@ -1,3 +1,4 @@
+import {cachedAnswer,wireKey,storeWire} from "./dns-cache";
 import {canonicalIp,isAllowedDestination} from "../security/destination";
 type Observe=(host:string,ip:string,ttl:number)=>void;
 import type { ByteChannel } from "./relay";
@@ -33,27 +34,38 @@ function questionEnd(q:Uint8Array) {
     end+11+word(q,end+9)===q.length?end:0;
 }
 
-async function answer(endpoint:string,q:Uint8Array,signal:AbortSignal,lookup:typeof fetch,observe?:Observe){
+async function answer(endpoint:string,q:Uint8Array,signal:AbortSignal,lookup:typeof fetch,observe?:Observe,cache=false){
   const end=questionEnd(q);
   if(!end)return;
-  const type="application/dns-message";
-  const response=await lookup(endpoint,{
-    method:"POST",headers:{accept:type,"content-type":type},body:q.slice(),
-    redirect:"manual",signal:AbortSignal.any([signal,AbortSignal.timeout(2500)])
-  });
-  if(response.status!==200||response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!==type
-    ||Number(response.headers.get("content-length"))>65507){
-    await response.body?.cancel();
-    return;
-  }
-  const a=new Uint8Array(await response.arrayBuffer());
-  if(a.length<end||a.length>65507||!(a[2]&128)||word(a,0)!==word(q,0)||word(a,4)!==1||
-     !q.subarray(12,end).every((b,i)=>b===a[12+i]))return;
-  if(observe&&!/no-store|private|no-cache/i.test(response.headers.get("cache-control")??"")){
-    const age=Number(response.headers.get("age")??0);
-    if(Number.isSafeInteger(age)&&age>=0)
-      for(const {host,ip,ttl} of directAnswers(a,end))if(ttl>age)observe(host,ip,ttl-age);
-  }
+  const key=cache?wireKey(endpoint,q,end):undefined;
+  let fetched=false;
+  const load=async()=>{
+    fetched=true;
+    const type="application/dns-message";
+    const response=await lookup(endpoint,{
+      method:"POST",headers:{accept:type,"content-type":type},body:q.slice(),
+      redirect:"manual",signal:AbortSignal.any([signal,AbortSignal.timeout(2500)])
+    });
+    if(response.status!==200||response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!==type
+      ||Number(response.headers.get("content-length"))>65507){
+      await response.body?.cancel();
+      return;
+    }
+    const a=new Uint8Array(await response.arrayBuffer());
+    if(a.length<end||a.length>65507||!(a[2]&128)||word(a,0)!==word(q,0)||word(a,4)!==1||
+       !q.subarray(12,end).every((b,i)=>b===a[12+i]))return;
+    if(observe&&!/no-store|private|no-cache/i.test(response.headers.get("cache-control")??"")){
+      const age=Number(response.headers.get("age")??0);
+      if(Number.isSafeInteger(age)&&age>=0)
+        for(const {host,ip,ttl} of directAnswers(a,end))if(ttl>age)observe(host,ip,ttl-age);
+    }
+    if(key)storeWire(key,a,end,response.headers);
+    return a;
+  };
+  const a=key?await cachedAnswer(key,q,signal,load):await load();
+  if(!a)return;
+  if(observe&&!fetched)
+    for(const {host,ip,ttl} of directAnswers(a,end))observe(host,ip,ttl);
   const result=new Uint8Array(2+a.length);
   result.set([a.length>>8,a.length&255]);result.set(a,2);
   return result;
@@ -63,7 +75,7 @@ async function answer(endpoint:string,q:Uint8Array,signal:AbortSignal,lookup:typ
 // can be pending. Switch permanently to the original, pinned UDP target
 // on an unsupported packet or resolver failure, without replaying answers.
 export function dnsChannel(endpoint:string,open:()=>Promise<ByteChannel>,signal:AbortSignal,
-                           lookup:typeof fetch=(input,init)=>fetch(input,init),observe?:Observe):ByteChannel{
+                           lookup:typeof fetch=(input,init)=>fetch(input,init),observe?:Observe,cache=false):ByteChannel{
   let rest:Uint8Array=new Uint8Array(),peer:ByteChannel|undefined;
   let closed=false,header=true,skip=2;
   const stop=new AbortController();
@@ -106,7 +118,7 @@ export function dnsChannel(endpoint:string,open:()=>Promise<ByteChannel>,signal:
         if(n<=MAX_QUERY&&data.length<n+2){rest=data.slice();return;}
         let result:Uint8Array|undefined;
         if(n<=MAX_QUERY){
-          try{result=await answer(endpoint,data.subarray(2,n+2),active,lookup,observe);}
+          try{result=await answer(endpoint,data.subarray(2,n+2),active,lookup,observe,cache);}
           catch{active.throwIfAborted();}
         }
         active.throwIfAborted();

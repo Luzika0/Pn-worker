@@ -1,3 +1,5 @@
+import {config as serverConfig,save as saveServer} from "../network/serverless";
+import {serverPage,serverReport} from "./serverless";
 import {performanceReport} from "./performance";
 import {snapshot} from "../fleet/model";
 import {type FleetEnv} from "../fleet/model";
@@ -30,6 +32,7 @@ import { hybridGatewayReady } from "../vless/hybrid";
 import { PAID_IP_LIMIT, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
 export interface PortalEnv extends ProvisionEnv, CheckoutEnv, TrafficOptions, NotificationEnv,FleetEnv {
+  relayStatus?:()=>Promise<({running:boolean;idleSeconds:number}|null)[]>;
   GATEWAY_MODE?:string;
   VPN_CUSTOM_DOMAINS?:string;
   PORTAL_DB?:D1Database;
@@ -109,7 +112,10 @@ export async function reconcilePortal(env:PortalEnv):Promise<void>{
   else await reconcileManaged(db,env,t);
   await reconcilePayments(db,env).catch(()=>console.warn("[KHPAY] reconciliation_failed"));
   await autoRenew(db).catch(()=>console.warn("[Reseller billing] renewal_failed"));
-  if(liveReady(env))await checkTraffic(db,env,t).catch(()=>console.warn("[VPN Egress] monitor_unavailable"));
+  if(liveReady(env))await (async()=>{
+    const budget=env.SERVERLESS_V3==="true"?(await serverConfig(db)).options.budgetGB:undefined;
+    await checkTraffic(db,budget?{...env,EGRESS_MONTHLY_BUDGET_GB:String(budget),EGRESS_WARNING_PERCENT:"90"}:env,t);
+  })().catch(()=>console.warn("[VPN Egress] monitor_unavailable"));
   await notify(db,env,t).catch(()=>console.warn("[Telegram alerts] monitor_unavailable"));
 }
 async function profile(db:D1Database,env:PortalEnv,s:Session){
@@ -216,7 +222,15 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
   const url=new URL(request.url),path=url.pathname,method=request.method;
   let loginStage="";
   try{
-    if(path==="/admin/infrastructure"&&method==="GET")return fleetPage();
+    if(path==="/admin/infrastructure"&&method==="GET"){
+      if(env.SERVERLESS_V3!=="true")return fleetPage();
+      if(!env.PORTAL_DB||url.origin!==origin(env))throw new HttpError(403,"Use the configured portal domain");
+      const admin=await sessionOf(env.PORTAL_DB,request,ADMIN_SESSION);
+      if(!admin)return new Response(null,{status:303,headers:{Location:"/admin","Cache-Control":"no-store"}});
+      requireRole(admin,"admin");
+      if(url.searchParams.get("legacy")==="1"&&(await serverConfig(env.PORTAL_DB,true)).options.rollout!==100)return fleetPage();
+      return serverPage();
+    }
     if((path==="/reseller"||path==="/admin/resellers")&&method==="GET")return resellerPage(path==="/admin/resellers");
     if((path==="/admin"||path==="/admin/")&&method==="GET")return adminPage();
     if((path==="/portal"||path==="/portal/")&&method==="GET")return customerPage(await publicOffer(env.PORTAL_DB));
@@ -228,6 +242,7 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     if(path.startsWith("/card/")&&method==="GET"&&UUID.test(path.slice(6)))return customerCardPage();
     const nodePath=path.match(/^\/api\/portal\/nodes\/([a-f0-9]{24})\/(join|heartbeat|release)$/);
     if(nodePath){
+      if(env.SERVERLESS_V3==="true"&&(await serverConfig(db)).options.rollout===100)return json({error:"Retired"},410);
       const [,id,action]=nodePath;
       if(method!==(action==="release"?"GET":"POST"))throw new HttpError(405,"Invalid method");
       return json(await nodeEndpoint(db,env,id,action,request,method==="POST"?new TextDecoder().decode(await rawBody(request)):""))
@@ -370,7 +385,13 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     if(adminPath){
       requireRole(s,"admin");
+      if(path==="/api/portal/admin/serverless"&&env.SERVERLESS_V3==="true"){
+        if(method==="POST")await saveServer(db,await readBody(request));
+        else if(method!=="GET")throw new HttpError(405,"Invalid method");
+        return json(await serverReport(db,env));
+      }
       if(path==="/api/portal/admin/fleet"){
+        if(env.SERVERLESS_V3==="true"&&(await serverConfig(db,true)).options.rollout===100)return json({error:"Retired"},410);
         if(method==="GET"){
           const view=await overview(db,env);
           return json({...view,forecast:forecast(view.hours as unknown as {hour:number;mbps:number}[],view.now)})

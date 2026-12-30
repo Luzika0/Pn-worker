@@ -50,7 +50,7 @@ def calculate(spec):
     return name, rows
 
 
-cost = [("cpuMs", "sum", cpu), ("median", "median", cpu), ("p99", "p99", cpu)]
+cost = [("cpuMs", "sum", cpu), ("median", "median", cpu), ("p95", "p95", cpu), ("p99", "p99", cpu)]
 sample = [(message, "[VPN Session]"), ("sample", True), ("finished", True)]
 jobs = [
     ("cpu", trigger, [(cpu, 0)], cost),

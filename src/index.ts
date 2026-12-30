@@ -1,3 +1,4 @@
+import {config} from "./network/serverless";
 import {monitor} from "./fleet/monitor";
 import {configured as fleetEnabled} from "./fleet/model";
 import {paymentRoute} from "./fleet/payment";
@@ -22,8 +23,19 @@ function primaryRelay(ctx?:ExecutionContext){
   return ns.getByName(relayName(""));
 }
 function forPortal(env:Env,ctx?:ExecutionContext):PortalEnv{
-  if(!fleetEnabled(env)||!env.PORTAL_DB)return env;
-  return {...env,paymentRoute:paymentRoute(()=>routingTable(env.PORTAL_DB!),()=>primaryRelay(ctx))};
+  if((!fleetEnabled(env)&&env.SERVERLESS_V3!=="true")||!env.PORTAL_DB)return env;
+  return {...env,relayStatus:async()=>{
+    if(!ctx)throw Error("Missing Worker context");
+    const ns=(ctx.exports as unknown as {PnRelay:DurableObjectNamespace<import("./relay-container").PnRelay>}).PnRelay;
+    const n=/^(?:[1-9]|1[0-6])$/.test(env.RELAY_INSTANCE_COUNT??"")?Number(env.RELAY_INSTANCE_COUNT):1;
+    return Promise.all(Array.from({length:n},(_,i)=>ns.getByName(relayName("")+(i?"-"+i:"")).runtimeStatus().catch(()=>null)));
+  },paymentRoute:paymentRoute(async()=>{
+    if(env.SERVERLESS_V3==="true"){
+      const state=await config(env.PORTAL_DB!);
+      if(state.options.rollout===100||!fleetEnabled(env))return state.table;
+    }
+    return routingTable(env.PORTAL_DB!);
+  },()=>primaryRelay(ctx))};
 }
 const json=(data:object,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
 
@@ -35,7 +47,10 @@ function allowedOrigin(base:string,extra:string|undefined,origin:string){
 }
 export default {
   async scheduled(_controller:ScheduledController,env:Env,ctx?:ExecutionContext):Promise<void>{
-    await Promise.all([reconcilePortal(forPortal(env,ctx)),env.PORTAL_DB?monitor(env.PORTAL_DB,env).catch(()=>console.warn("[Fleet] monitor unavailable")):undefined])
+    await Promise.all([reconcilePortal(forPortal(env,ctx)),env.PORTAL_DB?(async()=>{
+      if(env.SERVERLESS_V3==="true"&&(!fleetEnabled(env)||(await config(env.PORTAL_DB!,true)).options.rollout===100))return;
+      await monitor(env.PORTAL_DB!,env);
+    })().catch(()=>console.warn("[Fleet] monitor unavailable")):undefined])
   },
   async fetch(request:Request,env:Env,ctx?:ExecutionContext):Promise<Response>{
     const relay=(uuid:string,primary=false)=>{

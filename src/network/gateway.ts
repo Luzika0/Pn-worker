@@ -1,3 +1,4 @@
+import {config,guarded} from "./serverless";
 import {metadata} from "./metadata.ts";
 import {reportQuality,sharedLoss} from "../fleet/quality";
 import {classifyHost,paymentHost,type Profile} from "../fleet/profiles";
@@ -216,7 +217,10 @@ async function privateUpgrade(stub:DurableObjectStub<PnRelay>,signal:AbortSignal
 
 export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string,primary?:boolean) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>,node?:DirectSession) {
     const client = webChannel(ws);
-    const fleet = configured(tuning);
+    const rollout=tuning.SERVERLESS_V3==="true";
+    const fleet = configured(tuning)||rollout;
+    let standalone:Awaited<ReturnType<typeof config>>["table"]|undefined;
+    let selected:Awaited<ReturnType<typeof config>>|undefined;
     const {signal} = client;
     const began=Date.now();
     const timeout = setTimeout(()=>client.fail(1008,new ProtocolError("header_timeout")),10000);
@@ -239,7 +243,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         const setupStart = Date.now();
         if(node&&!automatic)v.uuid=await directAccount(db,v.uuid,node);
         const hints=metadata(db),recent=fleet&&hints.recent(v.uuid);
-        const preload=recent?warmRoute(db):undefined;
+        const preload=recent&&!rollout?warmRoute(db):undefined;
         const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),shard?await shard(v.uuid):undefined);
         const admissionStart=Date.now();
         const lease = await ledger.admit(signal);
@@ -253,15 +257,15 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         // connection is never migrated and application bytes are never replayed.
         let profile:Profile|undefined;
         async function openRelay(targetIp:string,cmd:1|2|3,kind:Transport,skip?:string){
-            const fleetTable=fleet?freshRoute(db)??await routingTable(db):null;
+            const fleetTable=selected?.table??standalone??(fleet?freshRoute(db)??await routingTable(db):null);
             const table=skip&&fleetTable?{...fleetTable,nodes:fleetTable.nodes.filter(n=>n.id!==skip)}:fleetTable;
             signal.throwIfAborted();
             const primary=profile==="payment";
             const containerKey=relayName(v.uuid,primary?undefined:tuning.RELAY_INSTANCE_COUNT);
             const dns=kind==="udp-dns",tracked=cmd===2&&(kind==="udp-443"||dns);
-            const udpHint=tracked&&!profile&&table&&tuning.FLEET_KEY?
+            const udpHint=!selected&&!standalone&&tracked&&!profile&&table&&tuning.FLEET_KEY?
                 await sharedLoss(table,tuning.FLEET_KEY,v.uuid,colo,dns).catch(()=>undefined):undefined;
-            const preference=cmd===1&&table?tcpPreference(table,v.uuid,colo,containerKey,profile):
+            const preference=selected||standalone?undefined:cmd===1&&table?tcpPreference(table,v.uuid,colo,containerKey,profile):
                 tracked&&table?udp443Preference(table,v.uuid,colo,containerKey,profile,udpHint,dns):undefined;
             const {target,value}=table&&table.policy.mode!=="off"
               ?await choose(table,v.uuid,colo,signal,(node,attempt)=>node
@@ -277,7 +281,9 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     }
                 })()
                 :privateUpgrade(relay(v.uuid,primary),attempt,table.policy),undefined,containerKey,profile,preference)
-              :{target:null,value:await privateUpgrade(relay(v.uuid,primary),signal,primary?table?.policy:undefined)};
+              :{target:null,value:selected?
+                  await guarded(containerKey,signal,()=>privateUpgrade(relay(v.uuid,primary),signal,table!.policy)):
+                  await privateUpgrade(relay(v.uuid,primary),signal,primary?table?.policy:undefined)};
             const channel=webChannel(value.res.webSocket!,true,target?"vps":"container");
             relayChannel=channel;
             if(preference){
@@ -304,6 +310,20 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         let resolved = admitted,policyMs=0,lookupMs=0,policyHit=false;
         async function policyLookup(){
             const start=Date.now();
+            if(rollout){
+                const state=await config(db);
+                if(inRollout("serverless",v.uuid,state.options.rollout)){
+                    selected=state;
+                    policyMs=Date.now()-start;
+                    return state.table;
+                }
+                // With no legacy secret the original route is native TCP plus
+                // private UDP. Keep the security profile, without enabling V3.
+                if(!configured(tuning)){
+                    standalone={...state.table,policy:{...state.table.policy,tcpRollout:readerPercent(tuning)}};
+                    return standalone;
+                }
+            }
             if(preload)await preload;
             const hit=freshRoute(db);
             policyHit=!!hit;
@@ -329,7 +349,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     policyLookup()]):[await resolve(v.address,v.port),undefined] as const;
                 if(!table&&fleet&&v.port!==53&&paymentHost(v.address))throw Error("No eligible relay");
                 if(table&&v.port!==53){
-                    profile=profileFor(table,v.uuid,v.address,v.port);
+                    profile=selected?classifyHost(table.policy,v.address):profileFor(table,v.uuid,v.address,v.port);
                     if(!profile&&canonicalIp(v.address))profile=learnedRoute(db,table,v.uuid,ips[0]);
                 }
                 resolved = Date.now();
@@ -339,13 +359,13 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     stage = "udp-connect";
                     const udp=()=>openRelay(ips[0],xudp?3:2,routeFor(v.port,xudp));
                     if (!xudp) {
-                        if(!profile&&preferTcp(v.address,v.port,v.payload,tuning))throw Error("prefer_tcp");
+                        if(!profile&&(!selected||selected.options.allowListedQuic)&&preferTcp(v.address,v.port,v.payload,tuning))throw Error("prefer_tcp");
                         const endpoint=v.port===53&&tuning.WORKER_DNS_ENABLED!=="false"?dohEndpoint(v.address):undefined;
                         // Known short non-DNS packets go straight to UDP.
                         if(endpoint&&(v.payload.length<2||v.payload[0]*256+v.payload[1]>=17)){
                             routeTraffic("doh");
                             return dnsChannel(endpoint,udp,signal,undefined,table&&(table.policy.mode!=="off"||table.policy.paymentContainer)?
-                                (host,ip,ttl)=>learnRoute(db,table,v.uuid,host,ip,ttl):undefined);
+                                (host,ip,ttl)=>learnRoute(db,table,v.uuid,host,ip,ttl):undefined,selected?.options.dns);
                         }
                     }
                     if (xudp) {
@@ -408,11 +428,14 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     signal.throwIfAborted();
                     const plan = planDial(v.address,v.port,ips,tuning);
                     const percent=fleet?(table?.policy.tcpRollout??0):readerPercent(tuning);
-                    const adaptive=inRollout("reader",v.uuid,percent);
+                    const enrolled=inRollout("reader",v.uuid,percent);
+                    // V3 keeps the standard reader for short transfers. Only
+                    // sustained downloads can acquire a BYOB reservation.
+                    const adaptive=!selected&&enrolled;
                     // The native dial already observes abort and has a hard
                     // timeout. A single IP needs no extra race or controllers.
-                    const bulk=tuning.VPN_BULK_READS==="true"&&!profile&&v.port!==53;
-                    const memory=tuning.VPN_MEMORY_PROFILE||tuning.VPN_TCP_MAX_KIB?
+                    const bulk=(selected?enrolled:tuning.VPN_BULK_READS==="true")&&!profile&&v.port!==53;
+                    const memory=selected?{deferShrink:true,poolLimit:selected.options.poolMiB*1048576,maximum:selected.options.maxKiB*1024}:tuning.VPN_MEMORY_PROFILE||tuning.VPN_TCP_MAX_KIB?
                         memoryPlan(tuning.VPN_MEMORY_PROFILE,tuning.VPN_TCP_MAX_KIB):undefined;
                     const channel = ips.length===1
                         ? await tcp(ips[0],v.port,signal,adaptive,bulk,memory)
@@ -433,12 +456,18 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                         token??=await retryToken(tuning.FLEET_KEY,v.uuid,ip,v.address,v.port,ips).catch(()=>undefined);
                         if(token)await recordTimeout(db,token).catch(()=>{});
                     }
-                    if (!isWorkerEgressBlocked(error)) throw error;
+                    if(selected){
+                        // A provider denial is terminal. Only a documented unsupported
+                        // transport can opt into the private fallback. Never retry
+                        // ambiguous network errors or replay customer bytes.
+                        if(!selected.options.exceptionalTcp||!(error instanceof Error)||
+                           error.name!=="NotSupportedError"||gatewayReason(error)==="egress_restricted")throw error;
+                    }else if(!isWorkerEgressBlocked(error))throw error;
                     stage = "tcp-fallback";
                     routeTraffic("tcp-fallback");
                     // Routine fallback also has full byte counters in D1.
                     const suppressed=sampleDiagnostic("restricted:"+colo);
-                    if(suppressed!==undefined)console.info("[VPN Gateway] tcp-fallback","egress_restricted",colo,{suppressed});
+                    if(suppressed!==undefined)console.info("[VPN Gateway] tcp-fallback",selected?"unsupported_transport":"egress_restricted",colo,{suppressed});
                     return openRelay(ips[0],1,"tcp-fallback");
                 }finally{
                     if(permit)void releasePending(db,permit,lease.id).catch(()=>{});
@@ -507,7 +536,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     colo, backend, transport, reader:"readerMode" in channel?channel.readerMode:undefined,
                     headerMs:setupStart-began,credentialMs:admissionStart-setupStart,
                     reserveMs:ledger.reserveMs,sqlMs:ledger.sqlMs,dbColo:ledger.dbColo,attempts:ledger.attempts,
-                    viaShard:!!shard,recent,policyHit,policyMs,lookupMs,
+                    serverless:!!selected,viaShard:!!shard,recent,policyHit,policyMs,lookupMs,
                     suppressed:timing, admissionMs:admitted-setupStart, dnsMs:resolved-admitted,
                     connectMs:opened-resolved, totalMs:opened-setupStart
                 });
@@ -593,7 +622,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             const suppressed=sample?0:(!finished||empty||handback)?
               sampleDiagnostic("session:"+stage+":"+reason+":"+colo):undefined;
             if(suppressed!==undefined)console.info("[VPN Session]",{
-                sample,colo,transport,stage,backend:backend==="worker"||backend==="container"?backend:"vps",
+                sample,serverless:!!selected,colo,transport,stage,backend:backend==="worker"||backend==="container"?backend:"vps",
                 ...(sample?{buffers:bufferStats(),queues:queueStats(),metadata:metadata(db).stats()}:{}),
                 bulkRead:!!stream?.bulkRead,
                 automatic,handback,reason,durationMs,uploaded,downloaded,finished,empty,suppressed

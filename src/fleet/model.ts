@@ -11,6 +11,7 @@ export function directCapable(version:string|null){
 }
 export const GB=1e9;
 export interface FleetEnv {
+  SERVERLESS_V3?:string;
   FLEET_KEY?:string;
   VPN_CUSTOM_DOMAINS?:string;
   FLEET_DNS_ZONE?:string;

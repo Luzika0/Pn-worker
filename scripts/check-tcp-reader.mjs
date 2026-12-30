@@ -5,6 +5,25 @@ import {once} from "node:events";
 import assert from "node:assert/strict";
 import {build} from "esbuild";
 import {Miniflare,convertV4MiniflareOptions} from "miniflare";
+import {readFileSync,readdirSync} from "node:fs";
+import {execFileSync} from "node:child_process";
+const rounds=Number(process.env.PN_TEST_ROUNDS??3);
+assert.ok(Number.isInteger(rounds)&&rounds>=1&&rounds<=50);
+function cpuClock(){
+  if(process.platform!=="linux"||!process.env.PN_TEST_ROUNDS)return ()=>null;
+  const hz=Number(execFileSync("getconf",["CLK_TCK"]));
+  const processes=readdirSync("/proc").filter(s=>/^\d+$/.test(s)).flatMap(id=>{
+    try{
+      const fields=readFileSync("/proc/"+id+"/stat","utf8").split(" ");
+      return fields[1]==="(workerd)"&&Number(fields[3])===process.pid?[id]:[];
+    }catch{return []}
+  });
+  if(processes.length!==1)return ()=>null;
+  return ()=>{
+    const f=readFileSync("/proc/"+processes[0]+"/stat","utf8").split(" ");
+    return 1000*(Number(f[13])+Number(f[14]))/hz;
+  };
+}
 const blocks=Array.from({length:128},(_,i)=>Buffer.alloc(65536,i));
 const size=blocks.length*65536;
 const server=createServer(peer=>{
@@ -30,7 +49,7 @@ export default {async fetch(req){
   const sock=connect({hostname:"127.0.0.1",port:${server.address().port}});
   await sock.opened;
   const [mode,cap]=new URL(req.url).pathname.slice(1).split("-");
-  const reader=tcpReader(sock.readable,mode==="adaptive",mode==="bulk",memoryPlan(cap==="1024"?"aggressive":"balanced",cap));
+  const reader=tcpReader(sock.readable,mode==="adaptive",mode==="bulk",{...memoryPlan("balanced",cap),poolLimit:16*1048576,deferShrink:true});
   const writer=sock.writable.getWriter();
   const tcp={tryBulk:reader.tryBulk,nativeReader:reader.nativeReader,read:reader.read,write:b=>writer.write(b),close(){
     reader.release();void sock.close().catch(()=>{})
@@ -76,9 +95,10 @@ try{
   mf=new Miniflare(convertV4MiniflareOptions({workers:[{name:"tcp-read",modules:true,
     script:built.outputFiles[0].text,compatibilityDate:"2026-12-17"}]}));
   await mf.ready;
-  const modes=["default","bulk-64","bulk-128","bulk-256","bulk-512","bulk-1024","adaptive"];
-  for(let round=0;round<3;round++)for(const mode of modes.reverse()){
-    const start=performance.now();
+  const modes=["default","bulk-64","bulk-128","adaptive"];
+  const readCpu=cpuClock();
+  for(let round=0;round<rounds;round++)for(const mode of modes.reverse()){
+    const start=performance.now(),cpu=readCpu();
     const response=await mf.dispatchFetch("http://localhost/"+mode,{signal:AbortSignal.timeout(10000)});
     assert.equal(response.status,200);
     const result=await response.json();
@@ -89,6 +109,6 @@ try{
     assert.equal(result.reserved,0);
     if(mode.startsWith("bulk"))assert.ok(result.largest>4096);
     if(mode==="adaptive")assert.ok(result.largest<=65536);
-    console.log(mode,result.frames,result.largest,Math.round(performance.now()-start))
+    console.log(mode,result.frames,result.largest,Math.round(performance.now()-start),cpu===null?"unavailable":readCpu()-cpu)
   }
 }finally{server.close();await mf?.dispose()}

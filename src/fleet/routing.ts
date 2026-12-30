@@ -91,7 +91,7 @@ function hash(text:string){
   h=Math.imul(h^(h>>>15),0x846ca68b);
   return (((h^(h>>>16))>>>0)+1)/4294967297
 }
-export function inRollout(group:"reader"|"direct",uuid:string,percent:number){
+export function inRollout(group:"reader"|"direct"|"serverless",uuid:string,percent:number){
   return percent>=100||percent>0&&hash(group+":"+uuid.toLowerCase())*100<percent;
 }
 // Only optional profiles need this decision. Ordinary /ws never hashes a UUID here.

@@ -14,9 +14,10 @@ export function memoryPlan(profile?:string,max?:string){
   const allowed=aggressive?["64","128","256","512","1024"]:["64","128","256","512"];
   return {poolLimit:limit*1024*KiB,maximum:max&&allowed.includes(max)?Number(max)*KiB:64*KiB};
 }
+type Plan=ReturnType<typeof memoryPlan>&{deferShrink?:boolean};
 const balanced=memoryPlan();
 
-export function tcpReader(stream:ReadableStream<Uint8Array>,enabled:boolean,bulk=false,plan=balanced){
+export function tcpReader(stream:ReadableStream<Uint8Array>,enabled:boolean,bulk=false,plan:Plan=balanced){
   const {poolLimit}=plan;
   if(enabled&&reserved+initial>poolLimit)pressure++;
   if(enabled&&reserved+initial<=poolLimit){
@@ -41,8 +42,8 @@ export function tcpReader(stream:ReadableStream<Uint8Array>,enabled:boolean,bulk
   };
 }
 
-function buffered(reader:ReadableStreamBYOBReader,capacity:number,{poolLimit,maximum}:ReturnType<typeof memoryPlan>){
-  let last=Date.now();
+function buffered(reader:ReadableStreamBYOBReader,capacity:number,{poolLimit,maximum,deferShrink}:Plan){
+  let last=Date.now(),pending=0;
   function track(change:number){
     reserved+=change*capacity;
     peak=Math.max(peak,reserved);
@@ -63,6 +64,8 @@ function buffered(reader:ReadableStreamBYOBReader,capacity:number,{poolLimit,max
     nativeReader:undefined,
     async read(){
       if(released)return null;
+      // Keep the old reservation until the downstream writer releases it.
+      if(pending){resize(pending);pending=0}
       // No minimum fill, read-ahead or timer. A single byte can be a complete reply.
       if(view)reuses++;else allocations++;
       const r=await reader.read(view??new Uint8Array(capacity));
@@ -76,14 +79,15 @@ function buffered(reader:ReadableStreamBYOBReader,capacity:number,{poolLimit,max
       last=now;
       if(capacity>initial&&(idle||reserved>poolLimit*0.875)){
         if(!idle)pressure++;
-        resize(idle?initial:capacity/2);
+        const next=idle?initial:capacity/2;
+        if(deferShrink)pending=next;else resize(next);
       }else if(bytes.byteLength>=capacity*3/4){
         small=0;
         if(capacity<maximum && ++full===2)resize(capacity*2);
       }else{
         full=0;
         if(bytes.byteLength>capacity/4)small=0;
-        else if(capacity>initial && ++small===8)resize(capacity/2);
+        else if(capacity>initial && ++small===8){if(deferShrink)pending=capacity/2;else resize(capacity/2)}
       }
       return bytes
     },

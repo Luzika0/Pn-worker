@@ -3,7 +3,7 @@ import {randomHex} from "../portal/crypto";
 import font from "../portal/fonts/manrope.woff2?inline";
 import {fleetClient} from "./client";
 
-const style=`
+export const style=`
 @font-face{font-family:Manrope;src:url(${font}) format('woff2');font-display:swap}
 *{box-sizing:border-box}
 :root{font:15px/1.55 Manrope,system-ui,sans-serif;color:#103339;background:#f0ffff;--edge:#d2e6e6;--deep:#005e58;--sub:#48666c}

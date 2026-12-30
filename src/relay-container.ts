@@ -5,6 +5,7 @@ import {agentRequest,checkAgent,type AgentRequest} from "./portal/payment-agent"
 import {sampleDiagnostic} from "./network/diagnostics";
 
 interface RelayRuntimeEnv {
+  SERVERLESS_IDLE?:string;
   KHPAY_API_KEY?: string;
   RELAY_VCPU?: string;
   RELAY_MEMORY_MIB?: string;
@@ -37,6 +38,7 @@ export function relayLimits(maxConnections:number, env:RelayRuntimeEnv) {
 }
 
 export class PnRelay extends DurableObject<RelayRuntimeEnv> {
+  async runtimeStatus(){return {running:!!this.ctx.container?.running,idleSeconds:this.idleMs()/1000}}
   private readonly listener = new RelayListener();
   private counters?:Counters;
   private sampleAt=0;
@@ -71,7 +73,7 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
     if (ctx.container?.running) ctx.waitUntil(ctx.container.setInactivityTimeout(this.idleMs()));
   }
   private idleMs() {
-    return numberSetting(this.env.RELAY_IDLE_TIMEOUT_SECONDS,900,60,21600,true)*1000;
+    return numberSetting(this.env.SERVERLESS_IDLE??this.env.RELAY_IDLE_TIMEOUT_SECONDS,900,60,21600,true)*1000;
   }
   private async start(){
     const container=this.ctx.container;
@@ -86,11 +88,8 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
     const {maxHandshakes, maxPerIp}=relayLimits(maxConnections,this.env);
     const shutdownSeconds=numberSetting(this.env.RELAY_SHUTDOWN_TIMEOUT_SECONDS,25,1,300,true);
     const runtimeKey=JSON.stringify({instance,idleSeconds,maxConnections,maxHandshakes,maxPerIp,shutdownSeconds});
-    const previousKey=await this.ctx.storage.get<string>("runtime-config");
-    if(container.running&&previousKey!==runtimeKey){
-      console.info("[PnRelay] runtime_config_changed");
-      await container.destroy();
-    }
+    // Apply resource changes on the next natural cold start. Replacing
+    // a live instance here would drop unrelated UDP and payment sessions.
     if(!container.running){
       this.paymentReadyUntil=0;
       let key=await this.ctx.storage.get<string>("service-uuid");

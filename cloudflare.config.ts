@@ -9,7 +9,12 @@ const relay = defineContainer({
   images:{base:{dockerfile:"./Dockerfile"}},
 });
 const flags=(globalThis as {process?:{env?:Record<string,string>}}).process?.env??{};
+const idle=flags.PN_RELAY_IDLE_SECONDS??"300";
+if(!/^\d{3,5}$/.test(idle)||Number(idle)<300||Number(idle)>21600)throw Error("PN_RELAY_IDLE_SECONDS must be 300–21600");
+const shards=flags.PN_RELAY_SHARDS??"1";
+if(!/^(?:[1-9]|1[0-6])$/.test(shards))throw Error("PN_RELAY_SHARDS must be 1–16");
 const fleetBindings={
+  ...(flags.PN_SERVERLESS==="1"?{SERVERLESS_V3:bindings.text("true"),SERVERLESS_IDLE:bindings.text(idle),RELAY_INSTANCE_COUNT:bindings.text(shards)}:{}),
   ...(flags.PN_FLEET==="1"?{FLEET_KEY:bindings.secret()}:{}),
   ...(flags.PN_FLEET_DNS==="1"?{FLEET_DNS_ZONE:bindings.secret(),FLEET_DNS_SUFFIX:bindings.secret(),FLEET_DNS_TOKEN:bindings.secret()}:{}),
   ...(flags.PN_FLEET_PROVIDER==="1"?{FLEET_PROVISION_URL:bindings.secret(),FLEET_PROVISION_KEY:bindings.secret()}:{}),
