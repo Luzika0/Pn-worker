@@ -309,25 +309,27 @@ export async function measureContainer(db:D1Database,s:Snapshot,now:number){
 
 // Hints are local to this Worker isolate. Only routing preferences are cached,
 // never credentials, DNS names or permissions. Ignore hints on policy changes.
-type Hint={revision:number;until:number;profile:Profile};
+type Hint={revision:number;until:number;profile:Profile;serverless:boolean};
 const hints=new WeakMap<D1Database,Map<number,Hint>>();
 function hintKey(caller:string,ip:string){
   return Math.floor(hash(caller+"|"+ip)*0x100000000)*0x100000+Math.floor(hash(ip+"|"+caller)*0x100000)
 }
-export function learnRoute(db:D1Database,s:Snapshot,caller:string,host:string,ip:string,ttl:number){
-  const profile=profileFor(s,caller,host,443);
+export function learnRoute(db:D1Database,s:Snapshot,caller:string,host:string,ip:string,ttl:number,serverless=false){
+  // A V3 snapshot disables VPS selection. Apply the same private Container
+  // profiles to a verified DNS answer as to a hostname in the VLESS header.
+  const profile=serverless?classifyHost(s.policy,host):profileFor(s,caller,host,443);
   const key=hintKey(caller,ip);
   const saved=hints.get(db)??new Map<number,Hint>();
   // If another name shares this IP, prefer ordinary routing.
   if(!profile||ttl<=0){saved.delete(key);return}
   if(saved.size>=4096)saved.delete(saved.keys().next().value!);
-  saved.set(key,{profile,revision:s.revision,until:time()+Math.min(ttl,30)});
+  saved.set(key,{profile,serverless,revision:s.revision,until:time()+Math.min(ttl,30)});
   hints.set(db,saved)
 }
-export function learnedRoute(db:D1Database,s:Snapshot,caller:string,ip:string){
+export function learnedRoute(db:D1Database,s:Snapshot,caller:string,ip:string,serverless=false){
   const entry=hints.get(db)?.get(hintKey(caller,ip));
-  if(entry&&entry.revision===s.revision&&entry.until>time()&&
-    (entry.profile==="payment"?s.policy.paymentContainer:s.policy.mode!=="off"))return entry.profile
+  if(entry&&entry.serverless===serverless&&entry.revision===s.revision&&entry.until>time()&&
+    (entry.profile==="payment"?s.policy.paymentContainer:serverless?s.policy.games!=="off":s.policy.mode!=="off"))return entry.profile
 }
 
 // A customer who retries sequentially can have no open meter IP at each

@@ -1049,3 +1049,21 @@ it("checks sequential timeout hints only for the same account, network, hostname
   expect(timeoutHint(u,ip,host,80,110)).toBe(false);
   expect(timeoutHint(u,ip,host,443,130)).toBe(false)
 });
+
+it("keeps configured Container destinations on V3 after a direct DNS answer without enabling VPS selection",()=>{
+  const s=table(),ip="8.8.8.8",caller="v3-test";
+  Object.assign(s.policy,{mode:"off",games:"manual",gameRules:["test.example"],paymentContainer:false});
+  const lookup=()=>learnedRoute(db,s,caller,ip,true);
+  learnRoute(db,s,caller,"a.test.example",ip,20,true);
+  expect(lookup()).toBe("game");
+  expect(learnedRoute(db,s,caller,ip)).toBeUndefined();
+  expect(learnedRoute(db,s,"another",ip,true)).toBeUndefined();
+  learnRoute(db,s,caller,"shared.example",ip,20,true);
+  expect(lookup()).toBeUndefined();
+  learnRoute(db,s,caller,"test.example",ip,20,true);
+  s.revision++;
+  expect(lookup()).toBeUndefined();
+  learnRoute(db,s,caller,"test.example",ip,20);
+  expect(lookup()).toBeUndefined();
+  expect(learnedRoute(db,s,caller,ip)).toBeUndefined();
+});

@@ -374,7 +374,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 if(!table&&fleet&&v.port!==53&&paymentHost(v.address))throw Error("No eligible relay");
                 if(table&&v.port!==53){
                     profile=selected?classifyHost(table.policy,v.address):profileFor(table,v.uuid,v.address,v.port);
-                    if(!profile&&canonicalIp(v.address))profile=learnedRoute(db,table,v.uuid,ips[0]);
+                    if(!profile&&canonicalIp(v.address))profile=learnedRoute(db,table,v.uuid,ips[0],!!selected);
                 }
                 resolved = Date.now();
                 signal.throwIfAborted();
@@ -388,8 +388,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                         // Known short non-DNS packets go straight to UDP.
                         if(endpoint&&(v.payload.length<2||v.payload[0]*256+v.payload[1]>=17)){
                             routeTraffic("doh");
-                            return dnsChannel(endpoint,udp,signal,undefined,table&&(table.policy.mode!=="off"||table.policy.paymentContainer)?
-                                (host,ip,ttl)=>learnRoute(db,table,v.uuid,host,ip,ttl):undefined,selected?.options.dns);
+                            return dnsChannel(endpoint,udp,signal,undefined,table&&(table.policy.mode!=="off"||table.policy.paymentContainer||(selected&&table.policy.games!=="off"))?
+                                (host,ip,ttl)=>learnRoute(db,table,v.uuid,host,ip,ttl,!!selected):undefined,selected?.options.dns);
                         }
                     }
                     if (xudp) {
