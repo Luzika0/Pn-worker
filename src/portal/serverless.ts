@@ -1,3 +1,4 @@
+import {diagnosticTotals} from "../network/diagnostics";
 import {style} from "../fleet/page";
 import {randomHex} from "./crypto";
 import {metadata} from "../network/metadata";
@@ -31,7 +32,7 @@ export async function serverReport(db:D1Database,env:PortalEnv){
   return {options,version,...activity,daily,usage,instances,history,hints:metadata(db).stats(),mix:mix?.hours===24?mix:null,
     cpuMiB:bytes?history.vpnCpuMs*1048576/bytes:null,
     plan:usage.available?budget(usage.container,usage.budget,now,usage.start,usage.end):null,
-    buffers:bufferStats(),queues:queueStats(),dns:dnsStats(),routing:routingStats(),circuits:openCircuits()};
+    events:diagnosticTotals(),buffers:bufferStats(),queues:queueStats(),dns:dnsStats(),routing:routingStats(),circuits:openCircuits()};
 }
 
 const client=String.raw`
@@ -68,6 +69,13 @@ function render(s){
   cards("cpu",w?[["CPU P50 / P95 / P99 · ms",[w.median,w.p95,w.p99].map(rounded).join(" / ")],["Mean CPU · ms",rounded(w.cpuMs/w.count)],["VPN CPU · ms/MiB",rounded(s.cpuMiB)],["Requests/s",rounded(w.count/86400)],
    ["Exception, CPU or load shed",pct(h.outcomes.exception+h.outcomes.exceededCpu+h.outcomes.loadShed,w.count)],["Stream disconnects",h.outcomes.responseStreamDisconnected],
    ...h.edges.flatMap(r=>[[r.name+" · Requests",r.count],[r.name+" · CPU P50 / P95 / P99 · ms",[r.median,r.p95,r.p99].map(rounded).join(" / ")],[r.name+" · Sampled setup · ms",rounded(r.timing?.totalMs)]])]:[]);
+  const e=s.events||{};
+  cards("recovery",[["WebSocket attempts",e.upgradeAttempts],["Upgrades accepted",e.upgradeAccepted],["VPN admissions",e.admitted],
+    ["Container TCP opens",e.tcpFallback],["Container UDP and XUDP opens",e.udpOpened],
+    ["TCP timeouts",e.connectTimeout],["Recovery attempts",e.timeoutRecovery],["Delayed retries",e.retryDelayed],
+    ["Pending limit reached",e.pendingLimited],["Relay busy",e.relayBusy],["Alternate opens",e.alternateOpened],
+    ["DNS failures",e.dnsFailure],["Idle sessions closed",e.idleClosed],["Client disconnects · 1006",e.clientLost],
+    ["Write backlog timeouts",e.backpressure]]);
   cards("memory",[["Reserved / peak · KiB",b.reserved/1024+" / "+b.peak/1024],["Buffer reuse",pct(b.reuses,b.reuses+b.allocations)],["Pressure events",b.pressure],
     ["Queued / peak · bytes",q.queued+" / "+q.high],["DNS cache hits",pct(s.dns.hits,s.dns.hits+s.dns.misses)],["Policy cache hits",pct(s.routing.hits,s.routing.hits+s.routing.misses)],["Open circuits",s.circuits],["Recent account hints",s.hints?pct(s.hints.hits,s.hints.hits+s.hints.misses):null],
     ["Active buffers · KiB × count",Object.entries(b.classes).filter(x=>x[1]).map(([k,v])=>k/1024+" × "+v).join(", ")||"None"]]);
@@ -108,6 +116,7 @@ label{display:grid;gap:6px}label:has(input[type=checkbox]){display:flex;align-it
 <section><h2>UDP after migration</h2><p id="forecast"></p><div class="stats" id="migration"></div></section>
 <section><h2>Container health</h2><p>Already-collected warm samples only; no new probe or cold start. Listener sockets are not active customer accounts. Actual Container location and network RTT require provider or controlled probe evidence.</p><div class="stats" id="containerMetrics"></div></section>
 <section><h2>Worker performance</h2><p id="when"></p><div class="stats" id="cpu"></div></section>
+<section><h2>Connection recovery</h2><p>Events on this Worker isolate since startup. Counts can change when a refresh reaches another isolate. An open counts a relay handshake, not an application login.</p><div class="stats" id="recovery"></div></section>
 <section><h2>Memory and routing</h2><p>Snapshot of this isolate only. Counters reset on eviction.</p><div class="stats" id="memory"></div></section>
 <section><h2>New connections</h2><p>Advance one stage after validating performance, accounting and calls. Set rollout to zero to revert.</p>
 <form id="settings" class="fields">${select("rollout","Eligible accounts (%)",[0,1,5,10,25,50,100])}

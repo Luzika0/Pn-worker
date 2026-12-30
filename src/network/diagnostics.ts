@@ -12,3 +12,13 @@ export function sampleDiagnostic(key:string,now=Date.now()){
   windows.set(key,{until:now+10000,skipped:0});
   return previous?.skipped??0;
 }
+
+// Fixed labels and scalar totals only. No per-packet operations or writes.
+const counts={
+  upgradeAttempts:0,upgradeAccepted:0,admitted:0,
+  tcpFallback:0,timeoutRecovery:0,retryDelayed:0,pendingLimited:0,
+  relayBusy:0,alternateOpened:0,udpOpened:0,dnsFailure:0,
+  idleClosed:0,clientLost:0,backpressure:0,connectTimeout:0
+};
+export function countEvent(name:keyof typeof counts){counts[name]++}
+export function diagnosticTotals(){return {...counts}}

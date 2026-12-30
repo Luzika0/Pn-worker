@@ -141,7 +141,7 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
       const reason=message==="Relay listener unavailable"?"listener_timeout":
         message==="Relay upgrade unavailable"?"warm_upgrade_failed":
         message==="Relay upgrade rejected"?"upgrade_rejected":"startup_failed";
-      const status=reason==="listener_timeout"?503:502;
+      const status=reason==="listener_timeout"||reason==="warm_upgrade_failed"?503:502;
       const suppressed=sampleDiagnostic("listener:"+reason);
       if(suppressed!==undefined)console.error("[PnRelay]",reason,{suppressed});
       return new Response(null,{status});

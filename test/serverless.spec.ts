@@ -150,3 +150,43 @@ it("counts independent requests after a joined DNS miss without caching an inval
   expect(dnsStats().misses-stats.misses).toBe(2);
   expect(dnsStats().hits-stats.hits).toBe(0);
 });
+
+import {recoveryHints} from "../src/network/recovery";
+import {addresses} from "../src/network/dns";
+import {timeoutHint} from "../src/fleet/routing";
+import {recordTimeout,retryToken} from "../src/network/tcp-retry";
+
+it("recovers a single admitted TCP session during cooldown with a fresh private socket and settles once",async()=>{
+  const id=crypto.randomUUID(),key="a".repeat(64),ip="8.8.8.8",name="recovery.example.org";
+  await db.prepare("INSERT OR REPLACE INTO pn_serverless VALUES(1,30,?,unixepoch())")
+    .bind(JSON.stringify({...initial,rollout:100})).run();
+  await config(db,true);
+  await db.prepare("DELETE FROM vpn_traffic_hourly").run();
+  await db.prepare("INSERT INTO vpn_manual(uuid,name,created_at,connection_limit,ip_limit,validity_days,quota_bytes) VALUES(?,'Fixture',1,1,1,0,0)").bind(id).run();
+  const ips=await addresses(name,443,async()=>Response.json({Status:0,Answer:[{type:1,TTL:30,data:"1.1.1.1"}]}));
+  const token=await retryToken(key,id,ip,name,443,ips);
+  for(let i=0;i<3;i++)await recordTimeout(db,token);
+  timeoutHint(id,ip,name,443,undefined,true);
+  recoveryHints.remember(token,30,10);
+  const [device,worker]=Object.values(new WebSocketPair()),[up,peer]=Object.values(new WebSocketPair());
+  device.binaryType=peer.binaryType="arraybuffer";device.accept();peer.accept();
+  const frames:Uint8Array[]=[];
+  peer.addEventListener("message",e=>{
+    frames.push(new Uint8Array(e.data as ArrayBuffer));
+    if(frames.length===2)peer.send(Uint8Array.of(0,0,7));
+  });
+  const answer=Promise.withResolvers<Uint8Array>();
+  device.addEventListener("close",()=>answer.reject(Error("closed before response")));
+  device.addEventListener("message",e=>answer.resolve(new Uint8Array(e.data as ArrayBuffer)));
+  const open=vi.fn(async()=>new Response(null,{status:101,webSocket:up,headers:{"X-Relay-Key":"a".repeat(32)}}));
+  const task=serve(worker,db,ip,()=>({fetch:open}) as unknown as ReturnType<Parameters<typeof serve>[3]>,null,
+    {SERVERLESS_V3:"true",FLEET_KEY:key,VPN_PRECONNECT_FALLBACK:"true"},"SIN");
+  device.send(Uint8Array.of(0,...id.replaceAll("-","").match(/../g)!.map(x=>parseInt(x,16)),0,1,1,187,2,name.length,...new TextEncoder().encode(name),42));
+  try{expect(await answer.promise).toEqual(Uint8Array.of(0,0,7))}
+  finally{device.close();await task}
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(frames).toHaveLength(2);
+  expect(frames[1]).toEqual(Uint8Array.of(42));
+  expect(recoveryHints.take(token,30)).toBe(false);
+  expect(await db.prepare("SELECT * FROM vpn_traffic_hourly").first()).toMatchObject({route:"tcp-fallback",uploaded:1,downloaded:3});
+});

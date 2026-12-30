@@ -29,7 +29,7 @@ import { accountStatus, testQrApi, webhookPath } from "./khpay";
 import { adminPage } from "./admin";
 import { customerPage } from "./ui";
 import { hybridGatewayReady } from "../vless/hybrid";
-import { PAID_IP_LIMIT, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
+import { PAID_IP_LIMIT, managedFor, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
 export interface PortalEnv extends ProvisionEnv, CheckoutEnv, TrafficOptions, NotificationEnv,FleetEnv {
   relayStatus?:()=>Promise<({running:boolean;idleSeconds:number;metrics?:{sampledAt:number;cpuPercent:number|null;memoryMiB:number;memoryPercent:number;listenerSockets:number}|null}|null)[]>;
@@ -256,8 +256,7 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
     }
     if(method!=="GET"&&request.headers.get("Origin")!==base)throw new HttpError(403,"Invalid request origin");
     if(path==="/api/portal/customer-card"&&method==="POST"){
-      return json(await readCustomerCard(db,vpnHosts(base,env.VPN_CUSTOM_DOMAINS),await readBody(request),
-        liveReady(env)?env:undefined,String(request.cf?.colo??"")));
+      return json(await readCustomerCard(db,vpnHosts(base,env.VPN_CUSTOM_DOMAINS),await readBody(request)));
     }
     if(path==="/api/portal/login/admin"&&method==="POST"){
       if(!env.PORTAL_ADMIN_USERNAME||!env.PORTAL_ADMIN_PASSWORD||env.PORTAL_ADMIN_PASSWORD.length<12)throw new HttpError(503,"Administrator credentials not configured");

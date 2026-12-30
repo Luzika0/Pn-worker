@@ -1,3 +1,4 @@
+import {countEvent,sampleDiagnostic} from "./network/diagnostics";
 import {config} from "./network/serverless";
 import {monitor} from "./fleet/monitor";
 import {configured as fleetEnabled} from "./fleet/model";
@@ -91,6 +92,7 @@ export default {
     if(path.startsWith("/hybrid/"))return json({error:"Use your regular profile"},410);
     if(path==="/vless"||path==="/ws"){
       if(request.headers.get("upgrade")?.toLowerCase()!=="websocket")return json({error:"websocket_required"},426);
+      countEvent("upgradeAttempts");
       if(configured&&request.method==="GET"&&allowedOrigin(env.PORTAL_ORIGIN!,env.VPN_CUSTOM_DOMAINS,origin)){
         const ip=canonicalIp(request.headers.get("CF-Connecting-IP")??"");
         if(!ip)return json({error:"missing_ip"},403);
@@ -100,10 +102,13 @@ export default {
           return ns.getByName(await sha256(uuid));
         }:undefined;
         ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay,request.headers.get("Sec-WebSocket-Protocol"),env,String(request.cf?.colo??""),shard).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
-        return new Response(null,{status:101,webSocket:client});
+        const response=new Response(null,{status:101,webSocket:client});
+        countEvent("upgradeAccepted");
+        return response;
       }
       const colo=String(request.cf?.colo??"");
-      console.warn("[VPN Gateway] upgrade unavailable",{
+      const suppressed=sampleDiagnostic("upgrade-unavailable");
+      if(suppressed!==undefined)console.warn("[VPN Gateway] upgrade unavailable",{suppressed,
         colo:/^[A-Z]{3}$/.test(colo)?colo:"unknown",
         reason:!configured?"configuration":request.method!=="GET"?"method":"origin",status:503
       });

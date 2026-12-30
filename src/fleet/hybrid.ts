@@ -17,14 +17,6 @@ export async function hybridAccount(db:D1Database, alias:string, route:HybridFal
   return uuid
 }
 
-// Resolve an imported alias locally, without contacting the VPS.
-export async function legacyAlias(db:D1Database,env:FleetEnv,id:string):Promise<HybridFallback|null>{
-  if(!configured(env))return null;
-  const s=await routingTable(db),n=s.nodes.find(r=>r.id===id);
-  if(!n||!["active","drain"].includes(n.state)||!hybridEnabled(s.policy))return null;
-  return {node:id,generation:n.generation,policy:s.policy}
-}
-
 // Authenticate a private upgrade before committing the client's response.
 // No customer headers, cookies, account identifiers or payload are copied.
 // Returning the unaccepted socket lets the runtime forward both directions.

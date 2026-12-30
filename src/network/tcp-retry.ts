@@ -57,3 +57,19 @@ export async function acquirePending(db:D1Database,scope:string,lease:string,por
 export async function releasePending(db:D1Database,scope:string,lease:string){
   await db.prepare("DELETE FROM pn_tcp_pending WHERE scope=? AND lease=?").bind(scope,lease).run()
 }
+
+// Give an in-flight dial a chance to release its slot. If cancellation races
+// the database acknowledgement, return the permit before propagating it.
+export async function pendingWithGrace(db:D1Database,scope:string,id:string,port:number,signal:AbortSignal){
+  for(let attempt=0;attempt<2;attempt++){
+    signal.throwIfAborted();
+    const granted=await acquirePending(db,scope,id,port).catch(()=>null);
+    if(signal.aborted){
+      if(granted)await releasePending(db,scope,id).catch(()=>{});
+      signal.throwIfAborted();
+    }
+    if(granted!==false)return granted;
+    if(!attempt)await waitForRetry(1,signal);
+  }
+  return false;
+}

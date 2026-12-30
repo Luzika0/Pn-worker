@@ -3,7 +3,6 @@ import {HttpError,settings} from "./accounts";
 import {randomHex} from "./crypto";
 import {UUID,vlessLink} from "./plans";
 import {billingReady} from "./reseller-billing";
-import type {FleetEnv} from "../fleet/model";
 
 const validKey=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 const cardUrl=(base:string,handle:string,token:string)=>base+"/card/"+handle+"#"+token;
@@ -89,7 +88,7 @@ export async function customerConfig(db:D1Database,hosts:string[],customer:{uuid
 type Snapshot={uuid:string;name:string;cardName:string|null;blocked:number;expires_at:number|null;ip_limit:number;
   funded:number;live:number;used:number;quota_bytes:number;now:number};
 
-export async function readCustomerCard(db:D1Database,hosts:string[],b:Record<string,unknown>,env?:FleetEnv,colo=""){
+export async function readCustomerCard(db:D1Database,hosts:string[],b:Record<string,unknown>){
   const {handle,token}=b;
   if(typeof handle!=="string"||!UUID.test(handle)||!validKey(token))throw missing();
   // Reject untrusted handles cheaply before evaluating the monthly funding view.

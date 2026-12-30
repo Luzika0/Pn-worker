@@ -7,9 +7,10 @@ import {consumeTicket,isTicket,autoAllowed} from "../fleet/hybrid";
 import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../fleet/direct";
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
-import {acquirePending,pendingScope,releasePending,checkRetry,recordTimeout,recovered,retryToken,waitForRetry} from "./tcp-retry";
+import {pendingWithGrace,pendingScope,releasePending,checkRetry,recordTimeout,recovered,retryToken,waitForRetry} from "./tcp-retry";
 import {timeoutHint,rememberEmptyTcp,severeBurst,retryBurst,hybridEligible,choose,routingTable,freshRoute,warmRoute,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,udp443Preference,RelayUnavailable,inRollout} from "../fleet/routing";
-import {sampleDiagnostic} from "./diagnostics";
+import {canRetryDial,fallbackReason,recoveryHints} from "./recovery";
+import {countEvent,sampleDiagnostic} from "./diagnostics";
 import {bufferStats,memoryPlan,tcpReader} from "./tcp-reader";
 import {configured,type Policy} from "../fleet/model";
 import { connect } from "cloudflare:sockets";
@@ -19,7 +20,7 @@ import { ProtocolError } from "../vless/protocol";
 import { preferTcp, relayName, readerPercent, type NetworkOptions } from "./tuning";
 import { dnsChannel, dohEndpoint } from "./worker-dns";
 import { routeFor, type Transport } from "./traffic";
-import { addresses, NegativeAnswer, planDial, safePreconnectRetry, type DialPlan } from "./dns";
+import { addresses, NegativeAnswer, planDial, type DialPlan } from "./dns";
 export { addresses } from "./dns";
 import { databaseReason } from "./database";
 import { SocketFault, webChannel, queueStats } from "./channel";
@@ -226,6 +227,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
     const began=Date.now();
     const timeout = setTimeout(()=>client.fail(1008,new ProtocolError("header_timeout")),10000);
     let stage = "header", transport = "unknown", backend="worker";
+    let recoveryKey:string|undefined;
     let relayChannel:ReturnType<typeof webChannel>|undefined;
     let admittedLedger:Ledger|undefined,endReason:string|undefined,handback=false;
     const automatic=!!node&&isTicket(node.ip);
@@ -251,6 +253,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         const admissionStart=Date.now();
         const lease = await ledger.admit(signal);
         admittedLedger=ledger;
+        countEvent("admitted");
         function routeTraffic(kind:Transport){
             transport=kind;
             if(tuning.EGRESS_MONITOR_ENABLED!=="false")ledger.transport=kind;
@@ -259,9 +262,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         // backend. Only the authenticated upgrade is retried. An accepted
         // connection is never migrated and application bytes are never replayed.
         let profile:Profile|undefined;
-        async function openRelay(targetIp:string,cmd:1|2|3,kind:Transport,skip?:string){
-            const fleetTable=selected?.table??standalone??(fleet?freshRoute(db)??await routingTable(db):null);
-            const table=skip&&fleetTable?{...fleetTable,nodes:fleetTable.nodes.filter(n=>n.id!==skip)}:fleetTable;
+        async function openRelay(targetIp:string,cmd:1|2|3,kind:Transport){
+            const table=selected?.table??standalone??(fleet?freshRoute(db)??await routingTable(db):null);
             signal.throwIfAborted();
             const primary=profile==="payment";
             const containerKey=relayName(v.uuid,primary?undefined:tuning.RELAY_INSTANCE_COUNT);
@@ -276,10 +278,14 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 const open=(alternate=false)=>privateUpgrade(relay(v.uuid,primary,alternate),signal,table!.policy);
                 try{return await guarded(containerKey,signal,open)}
                 catch(error){
-                    if(primary||signal.aborted||!(error instanceof RelayBusy))throw error;
+                    if(signal.aborted||!(error instanceof RelayBusy))throw error;
+                    countEvent("relayBusy");
+                    if(primary)throw error;
                     const alternate=relayName(v.uuid,tuning.RELAY_INSTANCE_COUNT,true);
                     if(alternate===containerKey||lease.expiresAt*1000-Date.now()<5000)throw error;
-                    return guarded(alternate,signal,()=>open(true));
+                    const result=await guarded(alternate,signal,()=>open(true));
+                    countEvent("alternateOpened");
+                    return result;
                 }
             };
             const {target,value}=table&&table.policy.mode!=="off"
@@ -318,6 +324,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 routeTraffic(kind);
                 if(table&&table.policy.mode!=="off")ledger.transport=target?`vps:${target.id}:${kind}`:kind;
                 await channel.write(relayFrame(value.key,targetIp,v.port,cmd));
+                if(!target)countEvent(cmd===1?"tcpFallback":"udpOpened");
                 return channel
             }catch(e){channel.close();throw e}
         }
@@ -357,9 +364,9 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         }
         let upstream: ByteChannel | undefined, started = false, direct = false;
         let source:ByteChannel=client;
-        const resolve = (host:string,port:number) => addresses(host,port,(input,init)=>fetch(input,{
+        const resolve = (host:string,port:number,family?:"ipv6") => addresses(host,port,(input,init)=>fetch(input,{
             ...init,signal:AbortSignal.any([signal,init!.signal!])
-        }));
+        }),family);
         try {
             // Releasing a slot must not wait for DNS, a cold container or TCP
             // timeout. Abort transports and close late arrivals before use.
@@ -413,13 +420,21 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     return openRelay(ips[0],1,"tcp-fallback");
                 }
                 stage = "tcp-connect";
-                let token:string|undefined,permit:string|undefined,known=false;
-                if((burst||table&&timeoutHint(v.uuid,ip,v.address,v.port))&&tuning.FLEET_KEY&&v.port!==53&&!paymentHost(v.address)&&!classifyHost(table!.policy,v.address)){
-                    token=await retryToken(tuning.FLEET_KEY,v.uuid,ip,v.address,v.port,ips);
+                let token:string|undefined,permit:string|undefined,known=false,recoverViaRelay=false;
+                // V3 already classified the host and returned for a pinned profile.
+                const retryKey=table&&tuning.FLEET_KEY&&v.port!==53&&!paymentHost(v.address)&&
+                    (selected||!classifyHost(table.policy,v.address))?tuning.FLEET_KEY:undefined;
+                if(table&&retryKey&&(burst||timeoutHint(v.uuid,ip,v.address,v.port))){
+                    token=await retryToken(retryKey,v.uuid,ip,v.address,v.port,ips);
                     const state=await checkRetry(db,token).catch(()=>null);
                     signal.throwIfAborted();
                     known=!!state?.known;
-                    if(state?.wait){
+                    if(state?.wait&&selected?.options.exceptionalTcp&&tuning.VPN_PRECONNECT_FALLBACK==="true"&&
+                       canRetryDial(v.address,ips,v.port,"timeout",lease.expiresAt)){
+                        recoverViaRelay=recoveryHints.take(token,selected.version);
+                    }
+                    if(state?.wait&&!recoverViaRelay){
+                        countEvent("retryDelayed");
                         const suppressed=sampleDiagnostic("tcp-retry:"+colo);
                         if(suppressed!==undefined)console.warn("[VPN Retry] repeated TCP timeout",{colo,suppressed});
                         await waitForRetry(state.wait,signal);
@@ -427,17 +442,11 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                         client.fail(1013,undefined,Math.max(1,state.wait-5));
                         throw signal.reason;
                     }
-                    if(severeBurst(table!,ip,v.uuid)){
-                        const scope=await pendingScope(tuning.FLEET_KEY,v.uuid,ip,v.port);
-                        const take=()=>acquirePending(db,scope,lease.id,v.port).catch(()=>null);
-                        let allowed=await take();
-                        if(allowed===false){
-                            // Give fast handshakes a chance to free a slot.
-                            await waitForRetry(1,signal);
-                            signal.throwIfAborted();
-                            allowed=await take();
-                        }
-                        if(allowed===false){
+                    if(recoverViaRelay||severeBurst(table,ip,v.uuid)){
+                        const scope=await pendingScope(retryKey,v.uuid,ip,v.port);
+                        const allowed=await pendingWithGrace(db,scope,lease.id,v.port,signal);
+                        if(allowed===false||(!allowed&&recoverViaRelay)){
+                            countEvent("pendingLimited");
                             const suppressed=sampleDiagnostic("tcp-capacity:"+colo);
                             if(suppressed!==undefined)console.warn("[VPN Retry] pending TCP limit",{colo,suppressed});
                             await waitForRetry(5,signal);
@@ -446,6 +455,19 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                             throw signal.reason;
                         }
                         if(allowed)permit=scope;
+                    }
+                }
+                // A recovery attempt must never fall through into the direct-dial
+                // catch block. A failed upgrade cannot trigger another relay.
+                if(recoverViaRelay){
+                    try{
+                        signal.throwIfAborted();
+                        if(lease.expiresAt*1000-Date.now()<15000)throw Error("lease expired");
+                        stage="tcp-fallback";
+                        countEvent("timeoutRecovery");
+                        return await openRelay(ips[0],1,"tcp-fallback");
+                    }finally{
+                        if(permit)void releasePending(db,permit,lease.id).catch(()=>{});
                     }
                 }
                 try {
@@ -465,47 +487,41 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                           : await connectTcp(plan?.ips ?? ips,v.port,signal,
                               (host,port,abort)=>tcp(host,port,abort,adaptive,bulk,memory),plan);
                     } catch(first) {
-                        if(!selected||tuning.VPN_IPV6_RETRY!=="true"||v.port===53||
-                           !safePreconnectRetry(v.address,ips,gatewayReason(first))||lease.expiresAt*1000-Date.now()<15000)throw first;
+                        if(!selected||tuning.VPN_IPV6_RETRY!=="true"||!canRetryDial(v.address,ips,v.port,gatewayReason(first),lease.expiresAt))throw first;
                         signal.throwIfAborted();
                         // Only look up the other family after a known failed initial
                         // dial. Never substitute an address for an accepted stream.
-                        const alternatives=await addresses(v.address,v.port,undefined,"ipv6").catch(()=>[]);
+                        const alternatives=await resolve(v.address,v.port,"ipv6").catch(()=>[]);
                         signal.throwIfAborted();
                         if(!alternatives.length||lease.expiresAt*1000-Date.now()<10000)throw first;
                         channel=await tcp(alternatives[0],v.port,signal,adaptive,bulk,memory);
                     }
-                    if(known&&token)void recovered(db,token).catch(()=>{});
+                    if(known&&token){recoveryHints.clear(token);void recovered(db,token).catch(()=>{});}
                     direct = true;
                     routeTraffic("tcp");
                     return channel;
                 }
                 catch (error) {
                     signal.throwIfAborted();
-                    if(table&&tuning.FLEET_KEY&&gatewayReason(error)==="timeout"&&v.port!==53&&
-                       !paymentHost(v.address)&&!classifyHost(table.policy,v.address)){
+                    const reason=gatewayReason(error);
+                    if(reason==="timeout")countEvent("connectTimeout");
+                    if(retryKey&&reason==="timeout"){
                         timeoutHint(v.uuid,ip,v.address,v.port,undefined,true);
-                        // No DB writes on healthy dials. Record a timeout only
-                        // after every permitted address has failed.
-                        token??=await retryToken(tuning.FLEET_KEY,v.uuid,ip,v.address,v.port,ips).catch(()=>undefined);
+                        token??=await retryToken(retryKey,v.uuid,ip,v.address,v.port,ips).catch(()=>undefined);
                         if(token)await recordTimeout(db,token).catch(()=>{});
-                    }
-                    if(selected){
-                        // A provider denial is terminal. Opt-in fallback is allowed only
-                        // before customer bytes, with a known initial dial failure
-                        // or documented unsupported transport.
-                        const reason=gatewayReason(error);
-                        const unsupported=error instanceof Error&&error.name==="NotSupportedError"&&reason!=="egress_restricted";
-                        const knownFailedDial=tuning.VPN_PRECONNECT_FALLBACK==="true"&&v.port!==53&&
-                          safePreconnectRetry(v.address,ips,reason)&&lease.expiresAt*1000-Date.now()>=15000;
-                        if(!selected.options.exceptionalTcp||(!unsupported&&!knownFailedDial))throw error;
-                    }else if(!isWorkerEgressBlocked(error))throw error;
+                        signal.throwIfAborted();
+                    }else if(token)recoveryHints.clear(token);
+                    const why=selected?fallbackReason(selected.options.exceptionalTcp,tuning,v.address,ips,v.port,
+                        reason,error instanceof Error&&error.name==="NotSupportedError",lease.expiresAt)
+                        :undefined;
+                    if(!why)throw error;
+                    if(why==="preconnect_failure"&&reason==="timeout")recoveryKey=token;
                     stage = "tcp-fallback";
                     routeTraffic("tcp-fallback");
                     // Routine fallback also has full byte counters in D1.
-                    const suppressed=sampleDiagnostic("restricted:"+colo);
-                    if(suppressed!==undefined)console.info("[VPN Gateway] tcp-fallback",selected?(gatewayReason(error)==="egress_restricted"?"egress_restricted":error instanceof Error&&error.name==="NotSupportedError"?"unsupported_transport":"preconnect_failure"):"egress_restricted",colo,{suppressed});
-                    return openRelay(ips[0],1,"tcp-fallback");
+                    const suppressed=sampleDiagnostic("fallback:"+why+":"+colo);
+                    if(suppressed!==undefined)console.info("[VPN Gateway] tcp-fallback",why,colo,{suppressed});
+                    return await openRelay(ips[0],1,"tcp-fallback");
                 }finally{
                     if(permit)void releasePending(db,permit,lease.id).catch(()=>{});
                 }
@@ -545,20 +561,10 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 // lookup. Aliases retain their single-address handback.
                 ws.send('{"kind":"gateway"}');
                 const {pinned,ips,adaptive}=channel;
-                try{
-                    channel=automatic&&ips.length>1
+                channel=automatic&&ips.length>1
                       ?await connectTcp([...ips.slice(1),pinned],v.port,signal,
                         (host,port,abort)=>tcp(host,port,abort,adaptive))
                       :await tcp(pinned,v.port,signal,adaptive);
-                }catch(error){
-                    signal.throwIfAborted();
-                    if(!isWorkerEgressBlocked(error))throw error;
-                    // Keep the regular relay policy and budget on handback.
-                    // Skip the refusing VPS. Only the relay may acknowledge.
-                    direct=false;
-                    stage="tcp-fallback";
-                    channel=await openRelay(pinned,1,"tcp-fallback",node.node);
-                }
             }
             if(!("read" in channel))throw Error("Relay unavailable");
             upstream=channel;
@@ -608,6 +614,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         endReason=gatewayReason(error);
         const reason = endReason;
         const signature=[stage,reason,transport,colo,backend].join(":");
+        if (reason==="DNS unavailable"||error instanceof NegativeAnswer)countEvent("dnsFailure");
         if (error instanceof NegativeAnswer) {
             const suppressed=sampleDiagnostic(signature+":"+error.cached);
             if(suppressed!==undefined)console.warn("[VPN DNS]",reason,{stage,transport,colo,cached:error.cached,suppressed});
@@ -637,7 +644,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 if(disconnected)console.warn("[VPN Disconnect] client 1006",detail);
                 else console.error("[VPN Gateway]",stage,reason,detail);
             }
-            if(disconnected)return;
+            if(disconnected){countEvent("clientLost");return}
+            if(reason==="write_backpressure")countEvent("backpressure");
         } else if(error instanceof RelayUnavailable){
             const suppressed=sampleDiagnostic(signature);
             if(suppressed!==undefined)console.error("[VPN Gateway]",stage,reason,transport,colo,backend,{suppressed,retryAfter:error.retryAfter});
@@ -673,6 +681,10 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         }catch{/* Diagnostics must not alter transport or settlement. */}
         if(admittedLedger){
             const {uploaded,downloaded,finished}=admittedLedger;
+            if(stream?.ended==="idle_timeout")countEvent("idleClosed");
+            if(recoveryKey&&selected&&finished&&!endReason&&backend==="container"&&
+               (stream?.ended==="client_closed"||stream?.ended==="upstream_closed"))
+                recoveryHints.remember(recoveryKey,selected.version,downloaded);
             const durationMs=ended-began;
             const empty=finished&&uploaded+downloaded===0;
             if(automatic&&transport==="tcp"&&finished&&(handback||stage==="direct")&&
