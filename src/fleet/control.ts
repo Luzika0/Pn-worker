@@ -3,7 +3,7 @@ import {billingPeriod} from "../network/traffic";
 import {canonicalIp,isAllowedDestination} from "../security/destination";
 import {HttpError} from "../portal/accounts";
 import {sha256,sameSecret,randomHex} from "../portal/crypto";
-import {GB,check,trustedTcp,hybridEnabled,maxHybridRules,type HybridRules,configured,defaults,directCapable,dnsReady,hostname,integer,mac,nodeKey,release,snapshot,settings,
+import {GB,check,trustedTcp,hybridEnabled,maxHybridRules,type HybridRules,configured,defaults,dnsReady,hostname,integer,mac,nodeKey,release,snapshot,settings,
   time,unavailable,cycleUsage,exhausted,type Body,type FleetEnv,type RelayNode,type Snapshot} from "./model";
 import {invalidate,signedOpen} from "./routing";
 
@@ -118,10 +118,7 @@ export async function nodeEndpoint(db:D1Database,env:FleetEnv,id:string,action:s
   updated.installed_limit=installed??n.installed_limit;
   const rawPolicy=await db.prepare("SELECT settings FROM pn_policy WHERE id=1").first<string>("settings");
   const policy=rawPolicy?settings(JSON.parse(rawPolicy)):defaults;
-  // Explicitly activated servers must be prepared before the first canary.
-  // The Worker only signs customer upgrades when routing is enabled.
-  return {accept:!unavailable(updated,policy,now),max:updated.max_sessions,
-    ...(trustedTcp(policy,updated)||hybridEnabled(policy)&&directCapable(updated.version)?{direct:true}:{})}
+  return {accept:!unavailable(updated,policy,now),max:updated.max_sessions}
 }
 export async function probe(db:D1Database,n:RelayNode,env:FleetEnv){
   const start=Date.now();

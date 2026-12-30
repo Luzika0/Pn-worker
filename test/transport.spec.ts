@@ -98,3 +98,17 @@ it("forwards UDP over a private socket with a separate service credential and se
   expect(frames).toEqual([[0,...Array(16).fill(171),0,2,0,53,1,8,8,8,8],[0,1,41]]);
   expect(spent).toBe(8);
 });
+
+it("reads standard TCP directly and bills each downloaded byte once",async()=>{
+  const nativeReader=new ReadableStream<Uint8Array>({start(c){
+    c.enqueue(Uint8Array.of(1));c.enqueue(Uint8Array.of(2,3));c.close();
+  }}).getReader();
+  const end=Promise.withResolvers<null>(),sent:number[]=[];
+  const client:ByteChannel={read:()=>end.promise,write(b){sent.push(...b)},close(){end.resolve(null)}};
+  const upstream:ByteChannel={nativeReader,async read(){throw Error("wrapped read")},write(){},close(){}};
+  let bytes=0;
+  await relayTcp(client,upstream,{id:"l",sessionId:"s",generation:1,expiresAt:99,byteBudget:3},{
+    async renew(){throw Error("unexpected renewal")},async release(_,usage){bytes=usage.downloadedBytes}
+  },{now:()=>1});
+  expect(sent).toEqual([1,2,3]);expect(bytes).toBe(3);
+});

@@ -185,7 +185,7 @@ async function tcp(hostname: string, port: number, signal: AbortSignal, adaptive
     finally { clearTimeout(timer); signal.removeEventListener("abort",cancel); }
     const writer = socket.writable.getWriter();
     const reader = tcpReader(socket.readable,adaptive);
-    return {readerMode:reader.mode,read:reader.read,write(b){return writer.write(b)},close(){reader.release();close()}};
+    return {readerMode:reader.mode,nativeReader:reader.nativeReader,read:reader.read,write(b){return writer.write(b)},close(){reader.release();close()}};
 }
 
 export function relayFrame(key: string, ip: string, port: number, command: 1 | 2 | 3) {

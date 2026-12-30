@@ -3,7 +3,6 @@ import {HttpError,settings} from "./accounts";
 import {randomHex} from "./crypto";
 import {UUID,vlessLink} from "./plans";
 import {billingReady} from "./reseller-billing";
-import {directOffer,issueDirect} from "../fleet/direct";
 import type {FleetEnv} from "../fleet/model";
 
 const validKey=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -114,9 +113,8 @@ export async function readCustomerCard(db:D1Database,hosts:string[],b:Record<str
     c.funded<1?"unfunded":remaining===0?"exhausted":"active";
   const usable=status==="active"?c.funded:0;
   // Loading the balance alone never generates a QR or returns a VPN credential.
-  const directAvailable=!!(usable&&env&&await directOffer(db,env,c.uuid));
-  const profile=b.connect===true&&usable>0?(b.direct===true?
-    directAvailable&&env?await issueDirect(db,env,c.uuid,colo,label(c)):undefined:await customerConfig(db,hosts,c)):undefined;
+  const directAvailable=false;
+  const profile=b.connect===true&&usable>0&&b.direct!==true?await customerConfig(db,hosts,c):undefined;
   return {name:c.name,cardName:c.cardName||"",status,directAvailable,asOf:c.now,expiresAt:c.expires_at,usedBytes:c.used,limitBytes:c.quota_bytes||null,
     remainingBytes:remaining,assignedIps:c.ip_limit,fundedIps:c.funded,activeIps:c.live,
     usableIps:usable,availableIps:Math.max(0,usable-c.live),profile};

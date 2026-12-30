@@ -1,6 +1,5 @@
 import {monitor} from "./fleet/monitor";
-import {automaticUpgrade,isTicket,hybridUpgrade,type HybridFallback} from "./fleet/hybrid";
-import {authorizeDirect} from "./fleet/direct";
+import {isTicket,legacyAlias,type HybridFallback} from "./fleet/hybrid";
 import {configured as fleetEnabled} from "./fleet/model";
 import {paymentRoute} from "./fleet/payment";
 import {routingTable} from "./fleet/routing";
@@ -42,15 +41,7 @@ export default {
     const configured=env.GATEWAY_MODE==="managed"&&!!env.PORTAL_DB&&!!env.PORTAL_ORIGIN&&!!ctx;
     const {pathname:path,origin}=new URL(request.url);
     const direct=path.match(/^\/api\/portal\/nodes\/([a-f0-9]{24})\/direct$/);
-    if(direct){
-      if(!configured||origin!==env.PORTAL_ORIGIN)return json({error:"Unavailable"},403);
-      const node=await authorizeDirect(request,env.PORTAL_DB!,env,direct[1]).catch(()=>null);
-      if(!node)return json({error:"Unavailable"},403);
-      const [client,server]=Object.values(new WebSocketPair());
-      ctx!.waitUntil(serve(server,env.PORTAL_DB!,node.ip,relay,null,env,String(request.cf?.colo??""),undefined,node)
-        .catch(()=>{try{server.close(1011,"Unavailable")}catch{}}));
-      return new Response(null,{status:101,webSocket:client});
-    }
+    if(direct)return json({error:"Use your regular profile"},403);
     if(path==="/admin/infrastructure"||path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/")||path.startsWith("/card/"))
       return handlePortal(request,forPortal(env,ctx),()=>primaryRelay(ctx).probe());
     if(path==="/"&&(request.method==="GET"||request.method==="HEAD")){
@@ -86,15 +77,10 @@ export default {
         let fallback:HybridFallback|undefined;
         if(hybrid){
           if(isTicket(ip)||request.headers.has("Origin"))return json({error:"Unavailable"},403);
-          const route=await hybridUpgrade(env.PORTAL_DB!,env,hybrid[1],ip,
-            !request.headers.has("Sec-WebSocket-Protocol")).catch(()=>null);
+          // Existing aliases still require the original enrollment and eligibility. Never forward upgrades.
+          const route=await legacyAlias(env.PORTAL_DB!,env,hybrid[1]).catch(()=>null);
           if(!route)return json({error:"Unavailable"},403);
-          if(route instanceof Response)return route;
           fallback=route;
-        }else if(fleetEnabled(env)&&!request.headers.has("Sec-WebSocket-Protocol")&&!request.headers.has("Origin")){
-          // Only switch before accepting a socket. Keep early data on the Worker.
-          const route=await automaticUpgrade(env.PORTAL_DB!,env,ip,String(request.cf?.colo??"")).catch(()=>null);
-          if(route)return route;
         }
         const [client,server]=Object.values(new WebSocketPair());
         const shard=env.ACCOUNT_BATCHING==="true"?async(uuid:string)=>{

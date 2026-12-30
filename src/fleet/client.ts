@@ -160,58 +160,6 @@ function profiles(){
   };
   body.append(form);mode.focus()
 }
-const hybridReady=n=>n.version===data.release&&!n.reason&&n.beat_ms>=((data.updated||0)+1)*1000;
-function hybridSettings(section,percent,manual,inputs){
-  const panel=section.parentElement;
-  const rules=data.hybridRules||{},entries=Object.entries(rules);
-  const ready=data.nodes.filter(hybridReady).length;
-  const presets=el("div",null,"row");
-  const buttons=[0,25,50,75,100].map(value=>btn(value+"%",()=>{percent.value=value;percent.focus()}));
-  presets.append(...buttons);
-  const status=el("p",ready?ready+" hybrid "+(ready===1?"server is":"servers are")+" ready.":"No hybrid server is ready. Check the agent version, capacity and heartbeat. Customers can keep using the regular profile.",ready?"hint":"notice");
-  const label=el("label","Customer VPN UUID (optional)"),uuid=el("input");
-  uuid.type="password";uuid.autocomplete="off";uuid.name="hybridUuid";uuid.maxLength=36;
-  uuid.placeholder="Regular profile UUID";label.append(uuid);
-  const action=el("label","Customer assignment"),choice=el("select");choice.name="hybridChoice";
-  for(const [value,text] of [["","No change"],["include","Include in hybrid"],["exclude","Regular only"],["auto","Follow rollout"]])
-    choice.add(new Option(text,value));
-  action.append(choice);
-  const grid=el("div",null,"fields");grid.append(label,action);
-  const match=el("small","Enter a UUID to check its current assignment.");
-  const list=el("details",null,"rule"),reset=el("select"),remove=el("label","Return an account to automatic selection");
-  reset.name="hybridReset";reset.add(new Option("No change",""));
-  for(const [key,mode] of entries)reset.add(new Option("#"+key.slice(0,10)+(mode==="include"?" · Include":" · Regular only"),key));
-  remove.append(reset);list.append(el("summary","Saved exceptions · "+entries.length+" / "+(data.maxHybridRules||100)),remove);
-  list.hidden=!entries.length;
-  manual.onchange=()=>{
-    percent.disabled=manual.checked;
-    for(const b of buttons)b.disabled=manual.checked;
-    if(manual.checked)percent.value=0
-  };manual.onchange();
-  const validate=()=>{
-    const value=uuid.value.trim();
-    uuid.setCustomValidity(value&&!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)?
-      "Enter a valid VPN UUID.":choice.value&&!value?"Enter the customer’s regular UUID.":"");
-    choice.setCustomValidity(uuid.value.trim()&&!choice.value?"Select a customer assignment.":"");
-    reset.disabled=!!(choice.value||uuid.value.trim());
-    if(reset.disabled)reset.value=""
-  };
-  choice.onchange=validate;
-  uuid.oninput=async()=>{
-    validate();
-    const value=uuid.value.trim().toLowerCase();
-    if(!value){match.textContent="Enter a UUID to check its current assignment.";return}
-    if(!uuid.validity.valid){match.textContent=uuid.validationMessage;return}
-    const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
-    const key=Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,"0")).join("");
-    if(value===uuid.value.trim().toLowerCase())
-      match.textContent="#"+key.slice(0,10)+" · "+({include:"Included",exclude:"Regular only"}[rules[key]]||"Follows rollout")
-  };
-  inputs.hybridAssignment=()=>choice.value?{uuid:uuid.value.trim(),choice:choice.value}:reset.value?{key:reset.value,choice:"auto"}:undefined;
-  panel.append(el("small","Legacy profile presets"),presets,el("p","These presets apply to optional profiles. Set VPS TCP above to route existing links automatically.","hint"),
-    el("p","Include overrides the legacy percentage when active. Regular only keeps that account on gateway forwarding after sign-in. Changes apply on reconnect.","hint"),
-    status,grid,match,list)
-}
 function editor(node,policy=false){
   dialog(policy?"Routing settings":node?"Edit "+node.name:"Add a VPS");
   const form=el("form",null,"stack"),fields=el("div",null,"fields");
@@ -242,22 +190,7 @@ function editor(node,policy=false){
     for(const [key,title] of Object.entries(modes))select.add(new Option(title,key));
     select.value=obj.mode;inputs.mode=()=>select.value;label.append(select);
     form.append(label,el("p","VPS only requires an available VPS for ordinary relayed sessions. Direct Worker TCP and DNS stay enabled. The payment setting in Games & payments applies in every mode."),fields);
-    const tcp=field("vpsTcpPercent","VPS TCP (%) · existing links",0,100);
-    const split=el("p",null,"hint");
-    const explain=()=>{split.textContent=select.value==="off"?"VPS routing paused":
-      "VPS "+tcp.value+"% / Worker "+(100-tcp.valueAsNumber)+"% of eligible new connections. During a retry burst, the Worker temporarily handles setup to avoid extra requests."};
-    tcp.oninput=explain;
-    section.append(split);
-    form.append(el("p","Trusted VPSs can see the regular VPN UUID during setup, before the Worker checks account rules. Choose only servers you control. New and reinstalled servers need approval.","hint"));
-    const servers=el("div",null,"fields"),trusted=[];
-    for(const n of data.nodes){
-      const key=n.id+":"+n.generation,box=el("input"),label=el("label",null,"row");
-      box.name="trustedTcp";box.type="checkbox";box.checked=obj.autoNodes.includes(key);
-      box.disabled=!box.checked&&(n.state!=="active"||!!n.reason||n.version!==data.release);
-      label.append(box,n.name+" · "+n.host);servers.append(label);trusted.push({key,box})
-    }
-    inputs.autoNodes=()=>trusted.filter(t=>t.box.checked).map(t=>t.key);
-    form.append(servers);
+    form.append(el("p","Standard TCP uses the Worker. Relay settings still apply to UDP, special routes and fallback.","hint"));
     const canary=field("canary","Relay rollout (% of accounts)",1,100);
     field("timeout","Upgrade timeout (ms)",500,6000);
     field("containerGB","Container budget (GB)",1,1000000);
@@ -265,12 +198,9 @@ function editor(node,policy=false){
     field("day","Container reset day (UTC)",1,31);
     field("drain","Stop new sessions at (%)",10,100);
     form.append(el("p","The transfer threshold applies to each server and the Container. Usage is sampled. Existing sessions may continue. If the Container is unavailable or over budget, ordinary sessions can use eligible VPSs.","hint"));
-    advanced("TCP performance & hybrid profiles");
+    advanced("Worker TCP performance");
     field("tcpRollout","Adaptive Worker TCP (%)",0,100);
-    const percent=field("directRollout","Legacy hybrid profiles (%)",0,100);
-    section.append(el("small","Adaptive reads adjust the Worker buffer. Legacy rollout keeps imported aliases working. Automatic VPS TCP hides extra links."));
-    const manual=toggle("hybridManual","Selected accounts only",obj.hybridManual);
-    hybridSettings(section,percent,manual,inputs);
+    section.append(el("small","Adaptive reads adjust the TCP buffer for the selected share of accounts."));
     advanced("Server load limits");
     for(const [k,l] of [["cpu","CPU"],["ram","Memory"],["sessions","Session capacity"],["bandwidth","Network speed"]])field(k,l+" (%)",10,100);
     advanced("Automatic provisioning");
@@ -280,7 +210,6 @@ function editor(node,policy=false){
     field("nodeCents","Max per VPS (USD)",0,10000,100);
     field("maxNodes","Maximum servers",0,100);
     select.onchange=()=>{
-      explain();
       canary.disabled=select.value==="vps-only"||select.value==="off";
       if(select.value==="off")auto.checked=false;
       auto.disabled=!data.provider||select.value==="off"
@@ -328,7 +257,6 @@ function server(n){
   const state=n.reason||(data.policy.mode==="off"?"ready · routing off":"ready");
   title.append(el("span",state,"badge "+(n.reason?"warn":"")));
   head.append(title,el("small",n.region+" · "+n.host));
-  if(n.joined)head.append(el("p",n.version!==data.release?"Hybrid requires an agent update":hybridReady(n)?"Ready for hybrid":"Hybrid waiting for a healthy heartbeat","hint"));
   const list=el("dl");
   for(const [k,v] of [["CPU",n.cpu==null?"—":n.cpu+"%"],["RAM",n.ram==null?"—":n.ram+"%"],
     ["Probe",n.rtt==null?"—":n.rtt+" ms"],["Live sessions",n.sessions+" / "+Math.min(n.max_sessions,n.installed_limit??n.max_sessions)],["Mbps",display(n.speed)+" / "+n.mbps],["Monthly",usd(n.cost)]]){
@@ -337,7 +265,6 @@ function server(n){
   const usage=el("div",null,"usage");
   usage.append(el("b",gb(n.used)+" of "+gb(n.allowance)),bar(n.used,n.allowance),
     el("small","Resets "+date(n.reset)+" · "+gb(n.settled)+" VPN payload this billing period"));
-  usage.append(el("strong","TCP offload this hour · "+size(n.tcpOffloaded||0)));
   box.append(head,list,usage);
   if(n.rtt>=750)box.append(el("small","Slow HTTPS health check. This measures the monitoring route. Check VPN Handoff in Workers Logs for customer setup times.","hint"));
   if(n.installed_limit&&n.installed_limit<n.max_sessions)
@@ -394,16 +321,7 @@ function render(){
   $("profileSummary").textContent=(original?"Games paused":"Gaming · "+({auto:"Automatic",manual:"Manual"}[p.games]||"Off"))+"  /  Payments · "+
     (p.paymentContainer!==false?"Container only":"Standard routing");
   $("mode").textContent=modes[p.mode]+(!original&&p.mode!=="vps-only"?" · "+p.canary+"% rollout":"");
-  const hybrid=p.hybridManual?"selected accounts only":(p.directRollout||0)+"%";
-  const tcp=original?0:p.vpsTcpPercent||0;
-  const capable=data.nodes.filter(n=>hybridReady(n)&&(p.autoNodes||[]).includes(n.id+":"+n.generation)).length;
-  $("profileSummary").textContent+="  /  VPS TCP target · "+tcp+"% / Worker · "+(100-tcp)+"%"+
-    (tcp?" · "+capable+" trusted ready":"  /  Legacy profiles · "+(original?"paused":hybrid))+"  /  Adaptive reads · "+(p.tcpRollout??5)+"%";
-  if(data.tcpHour){
-    const {offloaded,total}=data.tcpHour;
-    const details=total?display(offloaded*100/total)+"% · "+size(offloaded)+" of "+size(total)+" settled TCP":"Waiting for settled traffic";
-    $("profileSummary").append(el("br"),el("strong","VPS TCP offload this hour · "+details))
-  }
+  $("profileSummary").textContent+="  /  Standard TCP · Worker  /  Adaptive reads · "+(p.tcpRollout??5)+"%";
   $("updated").textContent="Updated "+date(data.now)+" · GMT+7";
   const stats=$("stats");stats.replaceChildren();
   function metric(name,value,caption,progress){

@@ -506,7 +506,7 @@ it("binds aliases to the node and generation, checks proof, meters direct traffi
   const {id,key,beat}=await activate();
   expect(await directOffer(db,config,uuid)).toBe(false);
   await manage(db,config,{...defaults,mode:"vps",action:"policy",revision:0,directRollout:100});
-  expect(await (await beat(10,Date.now()+3000)).json()).toMatchObject({accept:true,direct:true});
+  expect(await (await beat(10,Date.now()+3000)).json()).toMatchObject({accept:true});
   invalidate(db);
   expect(await directOffer(db,config,uuid)).toBe(true);
   const result=await issueDirect(db,config,uuid,"SIN");
@@ -555,7 +555,7 @@ it("binds aliases to the node and generation, checks proof, meters direct traffi
   await expect(directAccount(db,alias,access!)).rejects.toThrow("blocked");
   invalidate(db);expect(await directOffer(db,config,uuid)).toBe(false);
 });
-it("issues a second profile only for the signed-in member and rejects a blocked account",async()=>{
+it("refuses new hybrid profiles even with a legacy rollout",async()=>{
   const {beat}=await activate();
   await manage(db,config,{...defaults,mode:"vps",action:"policy",revision:0,directRollout:100});
   await beat(10,Date.now()+3000);invalidate(db);
@@ -567,10 +567,8 @@ it("issues a second profile only for the signed-in member and rejects a blocked 
   const post=(c:string)=>handlePortal(request(path,{uuid},c),{...config,GATEWAY_MODE:"managed"});
   expect((await post("")).status).toBe(401);
   const res=await post(cookie);
-  expect(res.status).toBe(200);
-  const profile=await res.json<{link:string}>();
-  expect(profile.link).not.toContain(own);
-  expect(await db.prepare("SELECT uuid FROM pn_direct_profiles WHERE alias=?").bind(new URL(profile.link).username).first("uuid")).toBe(own);
+  expect(res.status).toBe(409);
+  expect(await db.prepare("SELECT 1 FROM pn_direct_profiles WHERE uuid=?").bind(own).first()).toBeNull();
   await db.prepare("UPDATE portal_managed SET blocked=1 WHERE uuid=?").bind(own).run();
   expect((await post(cookie)).status).toBe(409);
 });
@@ -660,7 +658,7 @@ it("targets a customer with zero general rollout and rechecks exceptions on both
   await manage(db,config,manual);
   await expect(manage(db,config,manual)).rejects.toThrow(/Refresh/);
   const t=Date.now();
-  expect(await (await beat(10,t+3000)).json()).toMatchObject({direct:true});
+  expect(await (await beat(10,t+3000)).json()).not.toHaveProperty("direct");
   invalidate(db);
   const view=await overview(db,config);
   expect(view.policy).toMatchObject({hybridManual:true,directRollout:0,tcpRollout:79});
@@ -759,7 +757,7 @@ it("splits existing links independently of aliases and only redeems a handoff on
   for(const change of [{vpsTcpPercent:101},{vpsTcpPercent:-1},{vpsTcpPercent:0.5},{autoNodes:[]},{autoNodes:[id+":2"]}])
     await expect(manage(db,config,{...p,...change})).rejects.toThrow();
   await manage(db,config,p);
-  expect(await (await beat(10,Date.now()+3500)).json()).toMatchObject({direct:true});
+  expect(await (await beat(10,Date.now()+3500)).json()).not.toHaveProperty("direct");
   invalidate(db);
   const ip="2606:4700:4700::1111";
   let ticket="";

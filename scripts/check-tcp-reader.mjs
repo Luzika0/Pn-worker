@@ -31,7 +31,7 @@ export default {async fetch(req){
   await sock.opened;
   const reader=tcpReader(sock.readable,req.url.endsWith("/adaptive"));
   const writer=sock.writable.getWriter();
-  const tcp={read:reader.read,write:b=>writer.write(b),close(){
+  const tcp={nativeReader:reader.nativeReader,read:reader.read,write:b=>writer.write(b),close(){
     reader.release();void sock.close().catch(()=>{})
   }};
   const [peer,server]=Object.values(new WebSocketPair());

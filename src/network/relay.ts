@@ -5,6 +5,7 @@ import type { Lease, LeaseUsage, WorkerAdmissionClient } from "../security/admis
 export class PeerClosed extends Error {}
 
 export interface ByteChannel {
+  nativeReader?:ReadableStreamDefaultReader<Uint8Array>;
   read():Promise<Uint8Array|null>;
   write(data:Uint8Array):void|Promise<void>;
   close(code?:1000|1011):void|Promise<void>;
@@ -94,8 +95,17 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
     const upload=side==="uploadedBytes";
     try{
       while(!closed){
-        const chunk=await source.read();
-        if(chunk===null)break;
+        // Standard TCP can await the runtime read directly, avoiding an
+        // async wrapper and a second promise continuation per download chunk.
+        let chunk:Uint8Array|null;
+        if(source.nativeReader){
+          const result=await source.nativeReader.read();
+          if(result.done)break;
+          chunk=result.value;
+        }else{
+          chunk=await source.read();
+          if(chunk===null)break;
+        }
         // TCP reads are streams and can exceed the per-write bound.
         for(let i=0;!closed && i<chunk.byteLength;i+=MAX_CHUNK){
           const part=chunk.byteLength<=MAX_CHUNK?chunk:chunk.subarray(i,i+MAX_CHUNK);

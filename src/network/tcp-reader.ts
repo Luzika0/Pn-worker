@@ -9,6 +9,7 @@ export function tcpReader(stream:ReadableStream<Uint8Array>,enabled:boolean){
     const reader=stream.getReader();
     return {
       mode:enabled?"fallback":"standard",
+      nativeReader:reader,
       async read(){const r=await reader.read();return r.done?null:r.value},
       release(){}
     };
@@ -28,6 +29,7 @@ export function tcpReader(stream:ReadableStream<Uint8Array>,enabled:boolean){
   }
   return {
     mode:"adaptive",
+    nativeReader:undefined,
     async read(){
       if(released)return null;
       // No minimum fill, read-ahead or timer. A single byte can be a complete reply.
