@@ -14,13 +14,15 @@ export interface ByteChannel {
 type LeaseService=Pick<WorkerAdmissionClient,"renew"|"release">;
 const MAX_CHUNK=256*1024;
 
-export type RelayEnd="client_closed"|"upstream_closed"|"lease_deadline"|"relay_fault"|"renewal_failed";
+export type RelayEnd="client_closed"|"upstream_closed"|"idle_timeout"|"lease_deadline"|"relay_fault"|"renewal_failed";
 export interface RelayOptions {
   ended?:RelayEnd;
   now?:()=>number;
   deadlineMs?:number;
   signal?:AbortSignal;
   gameIdle?:boolean;
+  awaitPayload?:boolean;
+  dnsIdle?:boolean;
   bulkRead?:boolean;
 }
 function isClosedSocket(error: unknown): boolean {
@@ -45,17 +47,38 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
     ]);
   };
   let lastActivity=clock(),refresh:ReturnType<typeof setTimeout>|undefined;
+  // Activity is already recorded for quota accounting. Reuse the hard-stop
+  // timer rather than starting an interval or resetting a timer per packet.
+  const empty=()=>options.awaitPayload&&lease===initial&&usage.uploadedBytes===0&&usage.downloadedBytes<=2;
   function arm(){
     clearTimeout(timer??null);clearTimeout(refresh??null);
     const left=lease.expiresAt-clock();
-    timer=setTimeout(()=>{void abort(false,"lease_deadline")},Math.max(0,Math.min(timeout,left*1000)));
+    const hardStop=Math.max(0,Math.min(timeout,left*1000));
+    const expire=()=>{void abort(false,"lease_deadline")};
+    if(options.dnsIdle||empty()){
+      const deadline=Date.now()+hardStop,id=lease.id;
+      const check=()=>{
+        if(closed||id!==lease.id)return;
+        const remaining=deadline-Date.now();
+        if(remaining<=0||lease.expiresAt<=clock())return expire();
+        if(empty())return void abort(false,"idle_timeout");
+        if(options.dnsIdle){
+          const idleLeft=10-(clock()-lastActivity);
+          if(idleLeft<=0)return void abort(false,"idle_timeout");
+          timer=setTimeout(check,Math.min(remaining,idleLeft*1000));
+        }else timer=setTimeout(expire,remaining);
+      };
+      const first=options.dnsIdle?10000:12000;
+      timer=hardStop<=first?setTimeout(expire,hardStop):setTimeout(check,first);
+    }else timer=setTimeout(expire,hardStop);
     // A quiet lobby may have no packet in the final five seconds. Request
     // another normal lease, retaining the hard stop if D1 stalls or denies.
-    if(!options.gameIdle||left<=5)return;
+    if(!options.gameIdle||options.dnsIdle||left<=5)return;
     const current=lease.id;
     refresh=setTimeout(()=>{
       void locked(async()=>{
         if(closed||lease.id!==current||clock()-lastActivity>=120)return;
+        if(empty())return;
         if(clock()>=lease.expiresAt)throw Error("lease expired");
         await renew();
       }).catch(()=>{ /* locked() already aborts the stream on denial */ });
@@ -89,7 +112,7 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
         if(closed)return;
       }
       if(lease.expiresAt<=clock()||usage.uploadedBytes+usage.downloadedBytes+bytes>lease.byteBudget)throw new Error("lease exhausted");
-      if(options.gameIdle)lastActivity=clock();
+      if(options.gameIdle||options.dnsIdle)lastActivity=clock();
       usage[side]+=bytes;
     });
   }
@@ -116,7 +139,7 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
           // Both directions share one budget. A synchronous increment cannot
           // interleave with the other pump. Never overtake a pending renewal.
           if(!queued && lease.expiresAt-now>5 && usage.uploadedBytes+usage.downloadedBytes+bytes<=lease.byteBudget){
-            if(options.gameIdle)lastActivity=now;
+            if(options.gameIdle||options.dnsIdle)lastActivity=now;
             if(upload)usage.uploadedBytes+=bytes;
             else usage.downloadedBytes+=bytes;
           }else{

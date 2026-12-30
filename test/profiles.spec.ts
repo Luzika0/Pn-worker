@@ -63,3 +63,61 @@ it.each(["game","regular","blocked"])("enforces authorized quiet-game lease rene
   expect(release).toHaveBeenCalledTimes(1);
   expect(release).toHaveBeenCalledWith(expect.objectContaining({generation:mode==="game"?5:1}),{uploadedBytes:0,downloadedBytes:0});
 });
+
+function idleSession(options:import("../src/network/relay").RelayOptions,seconds=30){
+  vi.useFakeTimers();
+  const clock=()=>Math.floor(Date.now()/1000);
+  function peer(){
+    let pending=Promise.withResolvers<Uint8Array|null>();
+    return {read:()=>pending.promise,write:vi.fn(),close:vi.fn(()=>pending.resolve(null)),
+      send(n:number){pending.resolve(new Uint8Array(n));pending=Promise.withResolvers<Uint8Array|null>()}};
+  }
+  const client=peer(),upstream=peer();
+  const initial={id:"first",sessionId:"s",generation:1,expiresAt:clock()+seconds,byteBudget:1000};
+  const renew=vi.fn(async(l:typeof initial)=>({...l,id:"next"+l.generation,generation:l.generation+1,expiresAt:clock()+30}));
+  const release=vi.fn(async()=>{});
+  const task=relayTcp(client,upstream,initial,{renew,release},options);
+  return {task,renew,release,client,upstream,options};
+}
+it("drops an unused private relay after its acknowledgement without refreshing a game lease",async()=>{
+  const s=idleSession({awaitPayload:true,gameIdle:true});
+  s.upstream.send(2);
+  await vi.advanceTimersByTimeAsync(11999);
+  expect(s.release).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);await s.task;
+  expect(s.options.ended).toBe("idle_timeout");
+  expect(s.upstream.close).toHaveBeenCalledTimes(1);
+  expect(s.client.close).toHaveBeenCalledTimes(1);
+  expect(s.renew).not.toHaveBeenCalled();
+  expect(s.release).toHaveBeenCalledExactlyOnceWith(expect.anything(),{uploadedBytes:0,downloadedBytes:2});
+});
+it.each(["upload","download"])("keeps active one-way %s alive and releases on client network loss",async side=>{
+  const ctrl=new AbortController();
+  const s=idleSession({awaitPayload:true,signal:ctrl.signal,gameIdle:true});
+  await vi.advanceTimersByTimeAsync(11000);
+  if(side==="upload")s.client.send(1);else s.upstream.send(3);
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(s.renew).toHaveBeenCalledTimes(1);
+  expect(s.release).not.toHaveBeenCalled();
+  ctrl.abort();await s.task;
+  expect(s.release).toHaveBeenCalledTimes(1);
+  expect(s.upstream.close).toHaveBeenCalledTimes(1);
+  expect(s.options.ended).toBe("client_closed");
+});
+it("reaps quiet DNS only after the most recent response, with accurate settlement",async()=>{
+  const s=idleSession({dnsIdle:true});
+  s.client.send(18);
+  await vi.advanceTimersByTimeAsync(7000);
+  s.upstream.send(48);
+  await vi.advanceTimersByTimeAsync(9999);
+  expect(s.release).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);await s.task;
+  expect(s.release).toHaveBeenCalledExactlyOnceWith(expect.anything(),{uploadedBytes:18,downloadedBytes:48});
+});
+it("never extends a shorter hard deadline during idle cleanup",async()=>{
+  const s=idleSession({awaitPayload:true,deadlineMs:15000});
+  s.client.send(10);
+  await vi.advanceTimersByTimeAsync(15000);await s.task;
+  expect(s.options.ended).toBe("lease_deadline");
+  expect(s.release).toHaveBeenCalledTimes(1);
+});

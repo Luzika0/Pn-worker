@@ -589,7 +589,11 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             }
             started = true;
             stage = "relay";
-            stream={signal,gameIdle:profile==="game"};
+            stream={signal,gameIdle:profile==="game",
+                // A private VLESS relay sends a two-byte acknowledgement before data.
+                // Worker-native flows and payment sessions keep their existing deadlines.
+                awaitPayload:backend==="container"&&profile!=="payment"&&!v.payload.byteLength,
+                dnsIdle:v.command==="udp"&&v.port===53};
             await relayTcp(source,upstream,lease,ledger,stream);
             // Both pumps may be between reads when the client disappears.
             if(signal.reason instanceof SocketFault)throw signal.reason;
