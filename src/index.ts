@@ -27,6 +27,12 @@ function forPortal(env:Env,ctx?:ExecutionContext):PortalEnv{
 }
 const json=(data:object,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
 
+let hosts:{base:string;extra?:string;origins:Set<string>}|undefined;
+function allowedOrigin(base:string,extra:string|undefined,origin:string){
+  if(!hosts||hosts.base!==base||hosts.extra!==extra)
+    hosts={base,extra,origins:new Set(vpnHosts(base,extra).map(h=>"https://"+h))};
+  return hosts.origins.has(origin);
+}
 export default {
   async scheduled(_controller:ScheduledController,env:Env,ctx?:ExecutionContext):Promise<void>{
     await Promise.all([reconcilePortal(forPortal(env,ctx)),env.PORTAL_DB?monitor(env.PORTAL_DB,env).catch(()=>console.warn("[Fleet] monitor unavailable")):undefined])
@@ -70,7 +76,7 @@ export default {
     if(path.startsWith("/hybrid/"))return json({error:"Use your regular profile"},410);
     if(path==="/vless"||path==="/ws"){
       if(request.headers.get("upgrade")?.toLowerCase()!=="websocket")return json({error:"websocket_required"},426);
-      if(configured&&request.method==="GET"&&vpnHosts(env.PORTAL_ORIGIN!,env.VPN_CUSTOM_DOMAINS).some(host=>origin==="https://"+host)){
+      if(configured&&request.method==="GET"&&allowedOrigin(env.PORTAL_ORIGIN!,env.VPN_CUSTOM_DOMAINS,origin)){
         const ip=canonicalIp(request.headers.get("CF-Connecting-IP")??"");
         if(!ip)return json({error:"missing_ip"},403);
         const [client,server]=Object.values(new WebSocketPair());

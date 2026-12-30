@@ -21,8 +21,6 @@ export interface RelayOptions {
   deadlineMs?:number;
   signal?:AbortSignal;
   gameIdle?:boolean;
-  reuseIdle?:boolean;
-  idleRenewals?:number;
   bulkRead?:boolean;
 }
 function isClosedSocket(error: unknown): boolean {
@@ -47,32 +45,19 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
     ]);
   };
   let lastActivity=clock(),refresh:ReturnType<typeof setTimeout>|undefined;
-  function activity(now:number){
-    lastActivity=now;
-    // Short requests never allocate a refresh timer. Only a later packet
-    // within the current lease can qualify a normal session for reuse.
-    const left=lease.expiresAt-now;
-    if(options.reuseIdle&&!options.gameIdle&&refresh===undefined&&left>5&&left<=20) schedule(left);
-  }
   function arm(){
     clearTimeout(timer??null);clearTimeout(refresh??null);
-    refresh=undefined;
     const left=lease.expiresAt-clock();
     timer=setTimeout(()=>{void abort(false,"lease_deadline")},Math.max(0,Math.min(timeout,left*1000)));
     // A quiet lobby may have no packet in the final five seconds. Request
     // another normal lease, retaining the hard stop if D1 stalls or denies.
-    if(options.gameIdle&&left>5)schedule(left);
-  }
-  function schedule(left:number){
+    if(!options.gameIdle||left<=5)return;
     const current=lease.id;
     refresh=setTimeout(()=>{
       void locked(async()=>{
-        if(closed||lease.id!==current)return;
-        const quiet=clock()-lastActivity;
-        if(options.gameIdle?quiet>=120:quiet>15||!usage.uploadedBytes||usage.downloadedBytes<=2)return;
+        if(closed||lease.id!==current||clock()-lastActivity>=120)return;
         if(clock()>=lease.expiresAt)throw Error("lease expired");
         await renew();
-        options.idleRenewals=(options.idleRenewals??0)+1;
       }).catch(()=>{ /* locked() already aborts the stream on denial */ });
     },(left-5)*1000);
   }
@@ -104,7 +89,7 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
         if(closed)return;
       }
       if(lease.expiresAt<=clock()||usage.uploadedBytes+usage.downloadedBytes+bytes>lease.byteBudget)throw new Error("lease exhausted");
-      if(options.gameIdle||options.reuseIdle)activity(clock());
+      if(options.gameIdle)lastActivity=clock();
       usage[side]+=bytes;
     });
   }
@@ -131,7 +116,7 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
           // Both directions share one budget. A synchronous increment cannot
           // interleave with the other pump. Never overtake a pending renewal.
           if(!queued && lease.expiresAt-now>5 && usage.uploadedBytes+usage.downloadedBytes+bytes<=lease.byteBudget){
-            if(options.gameIdle||options.reuseIdle)activity(now);
+            if(options.gameIdle)lastActivity=now;
             if(upload)usage.uploadedBytes+=bytes;
             else usage.downloadedBytes+=bytes;
           }else{

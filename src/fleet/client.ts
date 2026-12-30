@@ -199,8 +199,8 @@ function editor(node,policy=false){
     field("drain","Stop new sessions at (%)",10,100);
     form.append(el("p","The transfer threshold applies to each server and the Container. Usage is sampled. Existing sessions may continue. If the Container is unavailable or over budget, ordinary sessions can use eligible VPSs.","hint"));
     advanced("Worker TCP performance");
-    field("tcpRollout","Adaptive Worker TCP (%)",0,100);
-    section.append(el("small","Adaptive reads adjust the TCP buffer for the selected share of accounts."));
+    field("tcpRollout","Early adaptive reads (%)",0,100);
+    section.append(el("small","0% uses native reads. Higher values enable adaptive buffering for the selected share of accounts. VPS TCP is reserved for fallback."));
     advanced("Server load limits");
     for(const [k,l] of [["cpu","CPU"],["ram","Memory"],["sessions","Session capacity"],["bandwidth","Network speed"]])field(k,l+" (%)",10,100);
     advanced("Automatic provisioning");

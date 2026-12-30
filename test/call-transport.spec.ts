@@ -332,3 +332,18 @@ it("packs a partial queued TCP tail into the same outgoing message",async()=>{
   expect(await channel.read()).toEqual(Uint8Array.of(1,2,3,4,5,6));
   channel.close();
 });
+
+import {queueStats} from "../src/network/channel";
+it("bounds total queued payload and releases credits on disconnect and drain",async()=>{
+  const before=queueStats();
+  const channels=Array.from({length:17},()=>socket());
+  const chunk=new Uint8Array(1024*1024);
+  try{
+    for(const s of channels)s.receive(chunk);
+    expect(queueStats().queued).toBeLessThanOrEqual(16*1024*1024);
+    expect(channels[16].channel.signal.aborted).toBe(true);
+    expect(queueStats().overflows).toBeGreaterThan(before.overflows);
+    expect((await channels[0].channel.read())?.length).toBe(chunk.length);
+  }finally{for(const s of channels)s.channel.close()}
+  expect(queueStats().queued).toBe(before.queued);
+});

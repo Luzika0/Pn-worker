@@ -63,36 +63,3 @@ it.each(["game","regular","blocked"])("enforces authorized quiet-game lease rene
   expect(release).toHaveBeenCalledTimes(1);
   expect(release).toHaveBeenCalledWith(expect.objectContaining({generation:mode==="game"?5:1}),{uploadedBytes:0,downloadedBytes:0});
 });
-
-it.each(["recent","early","one-way","blocked","cancel"])("limits ordinary idle renewals to recent two-way activity (%s)",async mode=>{
-  vi.useFakeTimers();
-  const clock=()=>Math.floor(Date.now()/1000);
-  const pending=Promise.withResolvers<null>(),abort=new AbortController();
-  function channel(size:number):ByteChannel{
-    let sent=false;
-    return {read(){
-      if(sent)return pending.promise;
-      sent=true;
-      return new Promise<Uint8Array>(resolve=>setTimeout(()=>resolve(new Uint8Array(size)),mode==="early"?2000:13000));
-    },close(){pending.resolve(null)},write(){}};
-  }
-  const first={id:"a",sessionId:"s",generation:1,expiresAt:clock()+30,byteBudget:1000};
-  const renew=vi.fn(async(l:typeof first)=>{
-    if(mode==="blocked")throw Error("blocked");
-    return {...l,id:"b",generation:l.generation+1,expiresAt:clock()+30};
-  });
-  const release=vi.fn(async()=>{});
-  const task=relayTcp(channel(10),channel(mode==="one-way"?2:12),first,{renew,release},{reuseIdle:true,signal:abort.signal});
-  await vi.advanceTimersByTimeAsync(20000);
-  if(mode==="cancel")abort.abort();
-  await vi.advanceTimersByTimeAsync(11000);
-  expect(renew).toHaveBeenCalledTimes(mode==="blocked"||mode==="recent"?1:0);
-  expect(release).toHaveBeenCalledTimes(mode==="recent"?0:1);
-  await vi.advanceTimersByTimeAsync(30000);
-  await task;
-  expect(release).toHaveBeenCalledTimes(1);
-  if(mode==="recent"){
-    expect(renew).toHaveBeenCalledWith(first,{uploadedBytes:10,downloadedBytes:12});
-    expect(release).toHaveBeenCalledWith(expect.objectContaining({generation:2}),{uploadedBytes:0,downloadedBytes:0});
-  }
-});
