@@ -3,7 +3,7 @@ import {fork} from "node:child_process";
 import {once} from "node:events";
 import assert from "node:assert/strict";
 const count=Number(process.argv[2]??5);
-assert.ok(Number.isInteger(count)&&count>=1&&count<=10);
+assert.ok(Number.isInteger(count)&&count>=1&&count<=12);
 const workers=Array.from({length:count},()=>fork(new URL("./serverless-loop.mjs",import.meta.url),["1000"],{stdio:["ignore","ignore","inherit","ipc"]}));
 try{
   const exits=workers.map(w=>once(w,"exit"));

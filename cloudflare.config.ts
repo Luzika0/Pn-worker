@@ -9,7 +9,7 @@ const relay = defineContainer({
   images:{base:{dockerfile:"./Dockerfile"}},
 });
 const flags=(globalThis as {process?:{env?:Record<string,string>}}).process?.env??{};
-const idle=flags.PN_RELAY_IDLE_SECONDS??"300";
+const idle=flags.PN_RELAY_IDLE_SECONDS??"900";
 if(!/^\d{3,5}$/.test(idle)||Number(idle)<300||Number(idle)>21600)throw Error("PN_RELAY_IDLE_SECONDS must be 300–21600");
 const shards=flags.PN_RELAY_SHARDS??"1";
 if(!/^(?:[1-9]|1[0-6])$/.test(shards))throw Error("PN_RELAY_SHARDS must be 1–16");

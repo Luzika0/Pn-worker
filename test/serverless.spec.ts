@@ -1,6 +1,6 @@
 import {env} from "cloudflare:workers";
 import {it,expect,beforeAll,vi} from "vite-plus/test";
-import {budget,config,guarded,initial,save,validate,RelayBusy} from "../src/network/serverless";
+import {budget,config,guarded,initial,save,validate,RelayBusy,readerModeFor} from "../src/network/serverless";
 import {lookupWire,storeWire,wireKey,cachedAnswer} from "../src/network/dns-cache";
 import {handlePortal} from "../src/portal/http";
 import {serve} from "../src/network/gateway";
@@ -129,4 +129,11 @@ it("forecasts UDP without including VPS TCP, DNS over HTTPS or an incomplete hou
   expect((await serverReport(db,{})).mix).toBeNull();
   await db.batch([add(end-86400,prefix+"udp-443",150),add(end-3600,prefix+"tcp",9000),add(end-3600,"xudp-443",50),add(end-3600,"doh",123)]);
   expect((await serverReport(db,{})).mix).toEqual({hours:24,udp:2500,port443:200});
+});
+
+it("enrolls delayed reads independently while preserving the previous reader at zero",()=>{
+  expect(readerModeFor(initial,false,true,false,false,443)).toEqual({adaptive:true,bulk:false,v3:false});
+  expect(readerModeFor(initial,true,true,false,true,443)).toEqual({adaptive:false,bulk:false,v3:true});
+  expect(readerModeFor({...initial,adaptive:1},false,true,true,false,443)).toEqual({adaptive:false,bulk:true,v3:true});
+  expect(readerModeFor({...initial,adaptive:1},true,false,true,false,53).bulk).toBe(false);
 });

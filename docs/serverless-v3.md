@@ -25,7 +25,7 @@ The repo uses the Cloudflare cf CLI and cloudflare.config.ts. A second Wrangler 
 | --- | --- |
 | PN_SERVERLESS=1 | Include SERVERLESS_V3, SERVERLESS_IDLE and RELAY_INSTANCE_COUNT |
 | PN_RELAY_SHARDS | 1 by default, up to 16 account-pinned instance names. Bucket zero keeps the payment instance. This is an operator-set upper bound. |
-| PN_RELAY_IDLE_SECONDS | 300 through 21600, default 300. Keep the deployed timeout until quiet WebSockets are verified. |
+| PN_RELAY_IDLE_SECONDS | 300 through 21600, default 900. Keep the deployed timeout until quiet WebSockets are verified. |
 | PN_FLEET=1 | Keep the existing secret binding for legacy routing during rollback. Preserve any other existing flags. |
 | PN_BATCHING | Keep the previous value. Benchmark AccountShard independently. |
 
@@ -116,3 +116,9 @@ The infrastructure screen separates active accounts, leases and account/IP slots
 With two or more configured shards, the gateway may choose one alternate private shard on a pre-upgrade 503 or open circuit. It requires at least five seconds of remaining lease time. No alternate is attempted for checkout, invalid credentials, ambiguous failures, cancellation or an established stream. Roll back this behavior by retaining one instance. Policy preloading overlaps admission only for recently admitted accounts and does not grant a lease.
 
 The revised test harness runs the locally installed workerd executable with a loopback-only outbound network and Node WebSocket clients. Each shard verifies distinct payloads before and after the common barrier, holds connections open for three seconds and reconciles every synthetic lease. Use the sharded harness for 10,000. A single loop process accepts at most 5,000. The 10-shard test passed locally. The earlier Miniflare harness timed out at 10,000. The harness change means this comparison cannot establish a production speedup. The aggregate process memory sample reached about 6.3 GiB for 10,000 local pairs including the clients. Distribute higher targets across additional authorized hosts with adequate headroom.
+
+## Independent activation
+
+In a managed deployment with a legacy fleet binding, zero for both V3 percentages preserves the existing reader policy and all legacy routing. The V3 bulk percentage uses its own stable hash. It can be enabled for ordinary TCP while VPS routing is retained. Enrollment replaces the older reader for that cohort only. Setting it back to zero returns non-V3 accounts to the pre-existing reader. V3 routed accounts without bulk enrollment use standard reads. DNS never upgrades to bulk mode. The default Container idle setting stays at 900 seconds for compatibility. Preserve production observability settings when uploading a version. Version traffic weights and account percentages must be checked independently.
+
+Run `node scripts/serverless-shards.mjs 12` for the local 12,000-session target only with sufficient test-host memory. A pass applies to local data-plane echoes and synthetic settlements. Validate live admission, payment and real UDP separately before a routing change.

@@ -4,6 +4,13 @@ import {HttpError} from "../portal/accounts";
 export const initial={rollout:0,adaptive:0,poolMiB:16,maxKiB:64,dns:true,cache:true,budgetGB:500,
   allowListedQuic:false,exceptionalTcp:true};
 export type Options=typeof initial;
+// Routing and the delayed reader have independent cohorts. Preserve the
+// existing fleet reader on untouched accounts, including at zero rollout.
+export function readerModeFor(options:Options|undefined,routed:boolean,legacy:boolean,delayed:boolean,legacyBulk:boolean,port:number){
+  const bulk=!!options&&delayed&&port!==53;
+  if(routed||bulk)return {v3:true,adaptive:false,bulk};
+  return {v3:false,adaptive:legacy,bulk:legacyBulk&&port!==53};
+}
 const stages=[0,1,5,10,25,50,100];
 export function validate(raw:unknown):Options{
   const invalid=()=>new HttpError(400,"Invalid serverless settings");

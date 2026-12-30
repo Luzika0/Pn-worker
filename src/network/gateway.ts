@@ -1,4 +1,5 @@
-import {config,guarded,RelayBusy,warmConfig,policyReady} from "./serverless";
+import {tracing} from "cloudflare:workers";
+import {config,readerModeFor,guarded,RelayBusy,warmConfig,policyReady} from "./serverless";
 import {metadata} from "./metadata.ts";
 import {reportQuality,sharedLoss} from "../fleet/quality";
 import {classifyHost,paymentHost,type Profile} from "../fleet/profiles";
@@ -228,6 +229,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
     let relayChannel:ReturnType<typeof webChannel>|undefined;
     let admittedLedger:Ledger|undefined,endReason:string|undefined,handback=false;
     const automatic=!!node&&isTicket(node.ip);
+    let admissionMs=-1,setupMs=-1,faultSide="none",readerMode="none",bulkEligible=false;
+    let readerConfig:Awaited<ReturnType<typeof config>>["options"]|undefined;
     let stream:RelayOptions|undefined,reports:Promise<void>[]|undefined;
     if(!/^[A-Z]{3}$/.test(colo))colo="unknown";
     try {
@@ -319,13 +322,21 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             }catch(e){channel.close();throw e}
         }
         const admitted = Date.now();
+        admissionMs=admitted-setupStart;
         let resolved = admitted,policyMs=0,lookupMs=0,policyHit=false;
         async function policyLookup(){
             const start=Date.now();
             if(preload)await preload;
             if(rollout){
                 policyHit=!preload&&policyReady(db);
-                const state=await config(db);
+                const state=await config(db).catch(error=>{
+                    // An unavailable optional configuration must not take
+                    // down a managed legacy deployment with a fleet binding.
+                    if(!configured(tuning))throw error;
+                    return undefined;
+                });
+                if(!state)return freshRoute(db)??await routingTable(db);
+                readerConfig=state.options;
                 if(inRollout("serverless",v.uuid,state.options.rollout)){
                     selected=state;
                     policyMs=Date.now()-start;
@@ -441,14 +452,11 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     signal.throwIfAborted();
                     const plan = planDial(v.address,v.port,ips,tuning);
                     const percent=fleet?(table?.policy.tcpRollout??0):readerPercent(tuning);
-                    const enrolled=inRollout("reader",v.uuid,percent);
-                    // V3 keeps the standard reader for short transfers. Only
-                    // sustained downloads can acquire a BYOB reservation.
-                    const adaptive=!selected&&enrolled;
-                    // The native dial already observes abort and has a hard
-                    // timeout. A single IP needs no extra race or controllers.
-                    const bulk=(selected?enrolled:tuning.VPN_BULK_READS==="true")&&!profile&&v.port!==53;
-                    const memory=selected?{deferShrink:true,poolLimit:selected.options.poolMiB*1048576,maximum:selected.options.maxKiB*1024}:tuning.VPN_MEMORY_PROFILE||tuning.VPN_TCP_MAX_KIB?
+                    const {adaptive,bulk,v3}=readerModeFor(readerConfig,!!selected,
+                        inRollout("reader",v.uuid,percent),inRollout("v3bulk",v.uuid,readerConfig?.adaptive??0),
+                        tuning.VPN_BULK_READS==="true",v.port);
+                    bulkEligible=v3&&bulk;
+                    const memory=v3&&readerConfig?{deferShrink:true,poolLimit:readerConfig.poolMiB*1048576,maximum:readerConfig.maxKiB*1024}:tuning.VPN_MEMORY_PROFILE||tuning.VPN_TCP_MAX_KIB?
                         memoryPlan(tuning.VPN_MEMORY_PROFILE,tuning.VPN_TCP_MAX_KIB):undefined;
                     const channel = ips.length===1
                         ? await tcp(ips[0],v.port,signal,adaptive,bulk,memory)
@@ -541,6 +549,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             signal.throwIfAborted();
             if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
             const opened = Date.now();
+            setupMs=opened-setupStart;
+            readerMode="readerMode" in channel&&typeof channel.readerMode==="string"?channel.readerMode:"none";
             const slow=opened-setupStart>=1000;
             const timing=slow?sampleDiagnostic("slow:"+colo+":"+backend+":"+transport):
                 (fleet||direct)&&Math.random()<0.01?0:undefined;
@@ -597,6 +607,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             return;
         }
         if (error instanceof SocketFault) {
+            faultSide=error.side;
             const relayPayload=relayChannel?relayChannel.receivedBytes>2:undefined;
             const suppressed=sampleDiagnostic(signature+":"+error.side+":"+error.code+":"+relayPayload);
             const disconnected=error.side==="client"&&error.code===1006;
@@ -622,6 +633,24 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         clearTimeout(timeout);client.close();
         const ended=Date.now();
         if(reports)await Promise.allSettled(reports);
+        // Attach bounded operational fields to the existing sampled trace.
+        // Never record a URL, peer address, raw exception, credential or close reason.
+        try{
+            const span=tracing.getActiveSpan();
+            if(span?.isTraced){
+                const c=client.diagnostics(),r=relayChannel?.diagnostics();
+                span.setAttributes({
+                    "vpn.serverless":!!selected,"vpn.v3_bulk":bulkEligible,"vpn.stage":stage,"vpn.transport":transport,"vpn.backend":backend==="worker"||backend==="container"?backend:"vps",
+                    "vpn.end":endReason??stream?.ended??"closed","vpn.side":faultSide,
+                    "vpn.client_code":c.peerCode,"vpn.relay_code":r?.peerCode??0,
+                    "vpn.client_queue":c.queuedPeak,"vpn.relay_queue":r?.queuedPeak??0,
+                    "vpn.drains":c.drains+(r?.drains??0),"vpn.backlog":Math.max(c.peakBacklog,r?.peakBacklog??0),
+                    "vpn.reader":readerMode,"vpn.admission_ms":admissionMs,"vpn.setup_ms":setupMs,
+                    "vpn.settled":admittedLedger?.finished??false,"vpn.up":admittedLedger?.uploaded??0,
+                    "vpn.down":admittedLedger?.downloaded??0
+                });
+            }
+        }catch{/* Diagnostics must not alter transport or settlement. */}
         if(admittedLedger){
             const {uploaded,downloaded,finished}=admittedLedger;
             const durationMs=ended-began;
