@@ -3,6 +3,8 @@ import type { TrafficOptions } from "./traffic";
 
 export interface NetworkOptions extends TrafficOptions,FleetEnv {
     VPN_BULK_READS?:string;
+    VPN_IPV6_RETRY?:string;
+    VPN_PRECONNECT_FALLBACK?:string;
     VPN_MEMORY_PROFILE?:string;
     VPN_TCP_MAX_KIB?:string;
     WORKER_DNS_ENABLED?: string;

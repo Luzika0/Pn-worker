@@ -112,3 +112,20 @@ it("reads standard TCP directly and bills each downloaded byte once",async()=>{
   },{now:()=>1});
   expect(sent).toEqual([1,2,3]);expect(bytes).toBe(3);
 });
+
+it("enrolls a long TCP transfer in bulk reads across lease renewals without changing accounting",async()=>{
+  const end=Promise.withResolvers<null>(),sizes=[65536,65536,3],sent:number[]=[];
+  const client:ByteChannel={read:()=>end.promise,write(b){sent.push(b.length)},close(){end.resolve(null)}};
+  let calls=0,bytes=0,renewals=0;
+  const upstream:ByteChannel={
+    tryBulk(){calls++;return undefined},
+    async read(){const n=sizes.shift();return n===undefined?null:new Uint8Array(n)},write(){},close(){}
+  };
+  const options={now:()=>1,bulkRead:false};
+  await relayTcp(client,upstream,{id:"a",sessionId:"s",generation:1,expiresAt:99,byteBudget:65536},{
+    async renew(l,u){bytes+=u.downloadedBytes;renewals++;return {...l,id:String(renewals),generation:l.generation+1}},
+    async release(_,u){bytes+=u.downloadedBytes}
+  },options);
+  expect(calls).toBe(1);expect(options.bulkRead).toBe(true);
+  expect(sent).toEqual([65536,65536,3]);expect(bytes).toBe(131075);expect(renewals).toBe(2);
+});

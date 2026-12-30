@@ -1,4 +1,4 @@
-import {inspectCommand,parseCounters,pressure,type Counters} from "./fleet/pressure";
+import {inspectCommand,parseCounters,pressure,runtimeMetrics,type Counters} from "./fleet/pressure";
 import { RelayListener } from "./network/upgrade";
 import { DurableObject } from "cloudflare:workers";
 import {agentRequest,checkAgent,type AgentRequest} from "./portal/payment-agent";
@@ -38,10 +38,14 @@ export function relayLimits(maxConnections:number, env:RelayRuntimeEnv) {
 }
 
 export class PnRelay extends DurableObject<RelayRuntimeEnv> {
-  async runtimeStatus(){return {running:!!this.ctx.container?.running,idleSeconds:this.idleMs()/1000}}
+  async runtimeStatus(){
+    const running=!!this.ctx.container?.running;
+    return {running,idleSeconds:this.idleMs()/1000,metrics:runtimeMetrics(running,this.counters,this.load,this.cpuMeasured,Date.now())};
+  }
   private readonly listener = new RelayListener();
   private counters?:Counters;
   private sampleAt=0;
+  private cpuMeasured=false;
   private checkingPayment?:Promise<boolean>;
   private paymentReadyUntil=0;
   private load=[0,0,0];
@@ -58,6 +62,7 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
           const out=await child.output();
           const sample=parseCounters(new TextDecoder().decode(out.stdout),Date.now());
           if(!sample||out.exitCode)return;
+          this.cpuMeasured=!!this.counters&&sample.at>this.counters.at&&sample.cpuUs>=this.counters.cpuUs;
           this.load=pressure(sample,this.counters,
             numberSetting(this.env.RELAY_VCPU,.25,.0625,8),
             numberSetting(this.env.RELAY_MEMORY_MIB,512,256,24576,true),
@@ -92,6 +97,7 @@ export class PnRelay extends DurableObject<RelayRuntimeEnv> {
     // a live instance here would drop unrelated UDP and payment sessions.
     if(!container.running){
       this.paymentReadyUntil=0;
+      this.counters=undefined;this.cpuMeasured=false;this.sampleAt=0;
       let key=await this.ctx.storage.get<string>("service-uuid");
       if(!key){
         key=crypto.randomUUID();

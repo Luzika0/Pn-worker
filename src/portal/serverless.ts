@@ -51,16 +51,23 @@ function render(s){
   const u=s.usage,t=s.plan,h=s.history,b=s.buffers,q=s.queues,w=h?.ws,total=u.worker+u.container+u.vps;
   cards("live",[["Open leases",s.live],["Active accounts",s.accounts],["Public IP slots",s.slots],["Running Containers",s.instances?.some(x=>!x)?null:s.instances?.filter(x=>x.running).length],
     ["Idle timeout · s",s.instances?.find(x=>x)?.idleSeconds],["Worker payload",pct(u.worker,total)],["Container payload",pct(u.container,total)]]);
+  cards("containerMetrics",(s.instances||[]).flatMap((instance,i)=>{
+    const label="Container "+(i+1),m=instance?.metrics;
+    return [[label+" · CPU",m?.cpuPercent==null?"—":m.cpuPercent+"%"],
+      [label+" · Memory",m?rounded(m.memoryMiB)+" MiB ("+m.memoryPercent+"%)":"—"],
+      [label+" · Listener sockets",m?.listenerSockets??null],
+      [label+" · Sample",m?new Date(m.sampledAt).toLocaleTimeString():"Unavailable"]];
+  }));
   by("notice").textContent=t?t.mode+" · Soft budget. Essential UDP and mandatory routes remain available. "+(t.forecast>u.budget?"Forecast exceeds budget. Review UDP/443 demand.":""):"Settlement data unavailable";
   cards("cost",[["Today · UTC",gb(s.daily)],["Billing period",gb(u.container)],["Remaining",gb(t?.remaining)],["Projected usage",gb(t?.forecast)]]);
   const estimate=s.mix?s.mix.udp*30:null;
   by("forecast").textContent=!s.mix?"Waiting for 24 recorded hours.":(estimate>u.budget?"UDP alone would exceed the budget. ":"")+"Assumes the last 24 hours repeat for 30 days. Excludes TCP fallback and provider overhead.";
   cards("migration",[["All UDP · 24 h",gb(s.mix?.udp)],["UDP/443 · 24 h",gb(s.mix?.port443)],["30-day UDP estimate",gb(estimate)]]);
   cards("routes",(u.routes||[]).map(r=>[r.label+" · up / down",gb(r.uploaded)+" / "+gb(r.downloaded)]));
-  by("when").textContent=h?"24 hours ending "+new Date(h.end*1000).toLocaleString()+" · /ws except CPU per MiB, which covers all measured VPN paths.":"No published performance report yet.";
+  by("when").textContent=h?"24 hours ending "+new Date(h.end*1000).toLocaleString()+" · /ws CPU is invocation CPU; setup is elapsed time, not Container RTT. Request colo is not proof of Container location. CPU per MiB covers all measured VPN paths.":"No published performance report yet.";
   cards("cpu",w?[["CPU P50 / P95 / P99 · ms",[w.median,w.p95,w.p99].map(rounded).join(" / ")],["Mean CPU · ms",rounded(w.cpuMs/w.count)],["VPN CPU · ms/MiB",rounded(s.cpuMiB)],["Requests/s",rounded(w.count/86400)],
    ["Exception, CPU or load shed",pct(h.outcomes.exception+h.outcomes.exceededCpu+h.outcomes.loadShed,w.count)],["Stream disconnects",h.outcomes.responseStreamDisconnected],
-   ...h.edges.map(r=>[r.name+" · CPU P99",rounded(r.p99)+" ms"])]:[]);
+   ...h.edges.flatMap(r=>[[r.name+" · Requests",r.count],[r.name+" · CPU P50 / P95 / P99 · ms",[r.median,r.p95,r.p99].map(rounded).join(" / ")],[r.name+" · Sampled setup · ms",rounded(r.timing?.totalMs)]])]:[]);
   cards("memory",[["Reserved / peak · KiB",b.reserved/1024+" / "+b.peak/1024],["Buffer reuse",pct(b.reuses,b.reuses+b.allocations)],["Pressure events",b.pressure],
     ["Queued / peak · bytes",q.queued+" / "+q.high],["DNS cache hits",pct(s.dns.hits,s.dns.hits+s.dns.misses)],["Policy cache hits",pct(s.routing.hits,s.routing.hits+s.routing.misses)],["Open circuits",s.circuits],["Recent account hints",s.hints?pct(s.hints.hits,s.hints.hits+s.hints.misses):null],
     ["Active buffers · KiB × count",Object.entries(b.classes).filter(x=>x[1]).map(([k,v])=>k/1024+" × "+v).join(", ")||"None"]]);
@@ -99,6 +106,7 @@ label{display:grid;gap:6px}label:has(input[type=checkbox]){display:flex;align-it
 <div class="stats" id="live"></div><p>Each account uses one slot per distinct live public IP. Multiple devices may share a slot.</p><section><h2>Container budget</h2><p id="notice"></p><div class="stats" id="cost"></div>
 <p>Settled payload in both directions. Provider billing can differ. Legacy traffic stays in the share denominator.</p><div class="stats" id="routes"></div></section>
 <section><h2>UDP after migration</h2><p id="forecast"></p><div class="stats" id="migration"></div></section>
+<section><h2>Container health</h2><p>Already-collected warm samples only; no new probe or cold start. Listener sockets are not active customer accounts. Actual Container location and network RTT require provider or controlled probe evidence.</p><div class="stats" id="containerMetrics"></div></section>
 <section><h2>Worker performance</h2><p id="when"></p><div class="stats" id="cpu"></div></section>
 <section><h2>Memory and routing</h2><p>Snapshot of this isolate only. Counters reset on eviction.</p><div class="stats" id="memory"></div></section>
 <section><h2>New connections</h2><p>Advance one stage after validating performance, accounting and calls. Set rollout to zero to revert.</p>

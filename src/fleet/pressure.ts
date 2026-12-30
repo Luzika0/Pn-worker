@@ -16,3 +16,11 @@ export function pressure(value:Counters,prev:Counters|undefined,vcpu:number,mem:
     (value.cpuUs-prev.cpuUs)/((value.at-prev.at)*1000*vcpu):0;
   return [cpu,value.ram/(mem*1048576),value.connections/max].map(n=>Math.min(100,Math.round(100*n)))
 }
+
+// Return only fresh, already-collected measurements. A status refresh must
+// not start the Container, run exec, or extend its idle lifetime.
+export function runtimeMetrics(running:boolean,value:Counters|undefined,load:number[],cpuMeasured:boolean,now:number){
+  if(!running||!value||now<value.at||now-value.at>=45000)return null;
+  return {sampledAt:value.at,cpuPercent:cpuMeasured?load[0]:null,memoryMiB:value.ram/1048576,
+    memoryPercent:load[1],listenerSockets:value.connections};
+}

@@ -73,7 +73,11 @@ export async function cachedAnswer(key:string,q:Uint8Array,signal:AbortSignal,lo
     try{await Promise.race([current,new Promise<void>(resolve=>{timer=setTimeout(resolve,150)})])}
     finally{if(timer!==undefined)clearTimeout(timer)}
     signal.throwIfAborted();
-    return lookupWire(key,q)??load();
+    const answer=lookupWire(key,q);
+    if(answer)return answer;
+    // A joined lookup that cannot reuse the completed response makes an
+    // independent resolver request; count it as a miss, not a cache hit.
+    misses++;return load();
   }
   misses++;
   if(pending.size>=64)return load();

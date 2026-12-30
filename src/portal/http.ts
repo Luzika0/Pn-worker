@@ -32,7 +32,7 @@ import { hybridGatewayReady } from "../vless/hybrid";
 import { PAID_IP_LIMIT, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
 export interface PortalEnv extends ProvisionEnv, CheckoutEnv, TrafficOptions, NotificationEnv,FleetEnv {
-  relayStatus?:()=>Promise<({running:boolean;idleSeconds:number}|null)[]>;
+  relayStatus?:()=>Promise<({running:boolean;idleSeconds:number;metrics?:{sampledAt:number;cpuPercent:number|null;memoryMiB:number;memoryPercent:number;listenerSockets:number}|null}|null)[]>;
   GATEWAY_MODE?:string;
   VPN_CUSTOM_DOMAINS?:string;
   PORTAL_DB?:D1Database;

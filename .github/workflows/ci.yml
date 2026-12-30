@@ -21,9 +21,11 @@ jobs:
       - run: BROWSER_PATH="$(command -v google-chrome)" node scripts/check-fleet.mjs
       - run: BROWSER_PATH="$(command -v google-chrome)" node scripts/check-resellers.mjs
       - run: BROWSER_PATH="$(command -v google-chrome)" node scripts/check-admin.mjs --admin-only
+      - run: BROWSER_PATH="$(command -v google-chrome)" node scripts/check-serverless.mjs
       - run: npm run test
-      - run: node --test scripts/subscriptions-sqlite.mjs
+      - run: node --test scripts/subscriptions-sqlite.mjs scripts/check-placement-gate.mjs
       - run: node --experimental-transform-types scripts/gateway-sqlite.mjs
+      - run: node --experimental-transform-types scripts/serverless-member-load.mjs
       - run: node --experimental-transform-types scripts/fleet-ledger.mjs
       - run: npm run build
   relay:

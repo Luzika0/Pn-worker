@@ -19,7 +19,7 @@ import { ProtocolError } from "../vless/protocol";
 import { preferTcp, relayName, readerPercent, type NetworkOptions } from "./tuning";
 import { dnsChannel, dohEndpoint } from "./worker-dns";
 import { routeFor, type Transport } from "./traffic";
-import { addresses, NegativeAnswer, planDial, type DialPlan } from "./dns";
+import { addresses, NegativeAnswer, planDial, safePreconnectRetry, type DialPlan } from "./dns";
 export { addresses } from "./dns";
 import { databaseReason } from "./database";
 import { SocketFault, webChannel, queueStats } from "./channel";
@@ -458,10 +458,23 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     bulkEligible=v3&&bulk;
                     const memory=v3&&readerConfig?{deferShrink:true,poolLimit:readerConfig.poolMiB*1048576,maximum:readerConfig.maxKiB*1024}:tuning.VPN_MEMORY_PROFILE||tuning.VPN_TCP_MAX_KIB?
                         memoryPlan(tuning.VPN_MEMORY_PROFILE,tuning.VPN_TCP_MAX_KIB):undefined;
-                    const channel = ips.length===1
-                        ? await tcp(ips[0],v.port,signal,adaptive,bulk,memory)
-                        : await connectTcp(plan?.ips ?? ips,v.port,signal,
-                            (host,port,abort)=>tcp(host,port,abort,adaptive,bulk,memory),plan);
+                    let channel:ByteChannel;
+                    try {
+                        channel=ips.length===1
+                          ? await tcp(ips[0],v.port,signal,adaptive,bulk,memory)
+                          : await connectTcp(plan?.ips ?? ips,v.port,signal,
+                              (host,port,abort)=>tcp(host,port,abort,adaptive,bulk,memory),plan);
+                    } catch(first) {
+                        if(!selected||tuning.VPN_IPV6_RETRY!=="true"||v.port===53||
+                           !safePreconnectRetry(v.address,ips,gatewayReason(first))||lease.expiresAt*1000-Date.now()<15000)throw first;
+                        signal.throwIfAborted();
+                        // Only look up the other family after a known failed initial
+                        // dial. Never substitute an address for an accepted stream.
+                        const alternatives=await addresses(v.address,v.port,undefined,"ipv6").catch(()=>[]);
+                        signal.throwIfAborted();
+                        if(!alternatives.length||lease.expiresAt*1000-Date.now()<10000)throw first;
+                        channel=await tcp(alternatives[0],v.port,signal,adaptive,bulk,memory);
+                    }
                     if(known&&token)void recovered(db,token).catch(()=>{});
                     direct = true;
                     routeTraffic("tcp");
@@ -478,17 +491,20 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                         if(token)await recordTimeout(db,token).catch(()=>{});
                     }
                     if(selected){
-                        // A provider denial is terminal. Only a documented unsupported
-                        // transport can opt into the private fallback. Never retry
-                        // ambiguous network errors or replay customer bytes.
-                        if(!selected.options.exceptionalTcp||!(error instanceof Error)||
-                           error.name!=="NotSupportedError"||gatewayReason(error)==="egress_restricted")throw error;
+                        // A provider denial is terminal. Opt-in fallback is allowed only
+                        // before customer bytes, with a known initial dial failure
+                        // or documented unsupported transport.
+                        const reason=gatewayReason(error);
+                        const unsupported=error instanceof Error&&error.name==="NotSupportedError"&&reason!=="egress_restricted";
+                        const knownFailedDial=tuning.VPN_PRECONNECT_FALLBACK==="true"&&v.port!==53&&
+                          safePreconnectRetry(v.address,ips,reason)&&lease.expiresAt*1000-Date.now()>=15000;
+                        if(!selected.options.exceptionalTcp||(!unsupported&&!knownFailedDial))throw error;
                     }else if(!isWorkerEgressBlocked(error))throw error;
                     stage = "tcp-fallback";
                     routeTraffic("tcp-fallback");
                     // Routine fallback also has full byte counters in D1.
                     const suppressed=sampleDiagnostic("restricted:"+colo);
-                    if(suppressed!==undefined)console.info("[VPN Gateway] tcp-fallback",selected?"unsupported_transport":"egress_restricted",colo,{suppressed});
+                    if(suppressed!==undefined)console.info("[VPN Gateway] tcp-fallback",selected?(gatewayReason(error)==="egress_restricted"?"egress_restricted":error instanceof Error&&error.name==="NotSupportedError"?"unsupported_transport":"preconnect_failure"):"egress_restricted",colo,{suppressed});
                     return openRelay(ips[0],1,"tcp-fallback");
                 }finally{
                     if(permit)void releasePending(db,permit,lease.id).catch(()=>{});

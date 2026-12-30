@@ -1,7 +1,7 @@
 import {env} from "cloudflare:workers";
 import {it,expect,beforeAll,vi} from "vite-plus/test";
 import {budget,config,guarded,initial,save,validate,RelayBusy,readerModeFor} from "../src/network/serverless";
-import {lookupWire,storeWire,wireKey,cachedAnswer} from "../src/network/dns-cache";
+import {lookupWire,storeWire,wireKey,cachedAnswer,dnsStats} from "../src/network/dns-cache";
 import {handlePortal} from "../src/portal/http";
 import {serve} from "../src/network/gateway";
 import {defaults} from "../src/fleet/model";
@@ -136,4 +136,17 @@ it("enrolls delayed reads independently while preserving the previous reader at 
   expect(readerModeFor(initial,true,true,false,true,443)).toEqual({adaptive:false,bulk:false,v3:true});
   expect(readerModeFor({...initial,adaptive:1},false,true,true,false,443)).toEqual({adaptive:false,bulk:true,v3:true});
   expect(readerModeFor({...initial,adaptive:1},true,false,true,false,53).bulk).toBe(false);
+});
+
+
+it("counts independent requests after a joined DNS miss without caching an invalid answer",async()=>{
+  const key="count-joined-miss",q=Uint8Array.of(0,1),signal=new AbortController().signal;
+  const stats=dnsStats();
+  const delayed=Promise.withResolvers<Uint8Array|undefined>();
+  const first=cachedAnswer(key,q,signal,()=>delayed.promise);
+  const second=cachedAnswer(key,q,signal,async()=>undefined);
+  delayed.resolve(undefined);
+  expect(await first).toBeUndefined();expect(await second).toBeUndefined();
+  expect(dnsStats().misses-stats.misses).toBe(2);
+  expect(dnsStats().hits-stats.hits).toBe(0);
 });

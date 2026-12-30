@@ -42,14 +42,17 @@ function negativeLifetime(data:DnsReply, headers:Headers) {
 }
 
 export async function addresses(host: string, port: number,
-    lookup: typeof fetch = (input, init) => fetch(input, init)): Promise<string[]> {
+    lookup: typeof fetch = (input, init) => fetch(input, init), family?: "ipv6"): Promise<string[]> {
     const denied = destinationDenial(host, port);
     if (denied) throw Error(denied);
     const ip = canonicalIp(host);
-    if (ip) return [ip];
+    if (ip) {
+        if (family === "ipv6" && !ip.includes(":")) throw new NegativeAnswer("dns_no_address");
+        return [ip];
+    }
     // Exact keys here have passed URL validation on insertion. Keep the
     // per-port checks even on hits, without rebuilding a URL on every dial.
-    const name=host.toLowerCase();
+    const name=host.toLowerCase()+(family === "ipv6" ? "\0ipv6" : "");
     const saved=cache.get(name);
     if(saved){
         if(saved.until>Date.now()&&saved.ips.every(value=>isAllowedDestination(value,port))){
@@ -70,7 +73,7 @@ export async function addresses(host: string, port: number,
     }
     let reason:NegativeReason="dns_no_address", validUntil=Infinity;
     // Keep IPv4 first, and use AAAA only for names without A records.
-    for (const type of [1,28]) {
+    for (const type of family === "ipv6" ? [28] : [1,28]) {
         const started = Date.now();
         const r = await lookup("https://cloudflare-dns.com/dns-query?type=" +
             (type === 1 ? "A" : "AAAA") + "&name=" + encodeURIComponent(host), {
@@ -109,6 +112,14 @@ export async function addresses(host: string, port: number,
         negatives.set(name,{until:validUntil,reason});
     }
     throw new NegativeAnswer(reason);
+}
+
+// A single public IPv4 dial failed before any customer bytes were sent.
+// Do not turn provider restrictions, security denials or multi-address
+// ambiguous outcomes into a second-family or Container retry.
+export function safePreconnectRetry(host:string,ips:string[],reason:string){
+    return !canonicalIp(host) && ips.length===1 && !ips[0].includes(":") &&
+      (reason==="timeout"||reason==="connection_refused"||reason==="connection_lost");
 }
 
 export type DialPlan = { ips:string[]; delay:number; won(ip:string,ms:number):void };

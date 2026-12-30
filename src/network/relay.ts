@@ -95,7 +95,7 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
   }
   const pump=async(source:ByteChannel,target:ByteChannel,side:keyof LeaseUsage)=>{
     const upload=side==="uploadedBytes";
-    let native=source.nativeReader,probe=upload?undefined:source.tryBulk;
+    let native=source.nativeReader,probe=upload?undefined:source.tryBulk,downloadedBeforeProbe=0;
     try{
       while(!closed){
         // Standard TCP can await the runtime read directly, avoiding an
@@ -126,9 +126,14 @@ export async function relayTcp(client:ByteChannel,upstream:ByteChannel,initial:L
           const write=target.write(part);
           if(write)await write;
         }
-        if(probe&&!closed&&usage.downloadedBytes>=128*1024){
-          native=probe();probe=undefined;
-          options.bulkRead=!native;
+        // Lease renewals reset usage, but bulk enrollment is a stream property.
+        // Count only while the optional probe is pending; do not touch billing.
+        if(probe&&!closed){
+          downloadedBeforeProbe+=chunk.byteLength;
+          if(downloadedBeforeProbe>=128*1024){
+            native=probe();probe=undefined;
+            options.bulkRead=!native;
+          }
         }
       }
     }

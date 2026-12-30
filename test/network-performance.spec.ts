@@ -228,3 +228,16 @@ it("retires hybrid aliases before any admission, routing or upgrade",async()=>{
   expect((await worker.fetch(req("/api/portal/nodes/"+id+"/direct"),env,ctx)).status).toBe(403);
   expect(prepare).not.toHaveBeenCalled();expect(batch).not.toHaveBeenCalled();
 });
+
+it("keeps a secondary IPv6 DNS answer isolated from the regular IPv4 cache",async()=>{
+  const lookup=vi.fn(async(input:RequestInfo|URL)=>Response.json({Answer:String(input).includes("type=AAAA")?
+    [{type:28,TTL:30,data:"2606:4700:4700::1111"}]:[{type:1,TTL:30,data:"8.8.8.8"}]}));
+  const name="dual-fallback.example.org";
+  expect(await addresses(name,443,lookup)).toEqual(["8.8.8.8"]);
+  expect(await addresses(name,443,lookup,"ipv6")).toEqual(["2606:4700:4700::1111"]);
+  expect(await addresses(name,443,lookup)).toEqual(["8.8.8.8"]);
+  expect(await addresses(name,443,lookup,"ipv6")).toEqual(["2606:4700:4700::1111"]);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  await expect(addresses(name,25,lookup,"ipv6")).rejects.toThrow("blocked_port");
+  await expect(addresses("8.8.8.8",443,lookup,"ipv6")).rejects.toThrow("dns_no_address");
+});

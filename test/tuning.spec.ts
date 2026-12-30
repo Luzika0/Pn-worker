@@ -148,3 +148,23 @@ it("deduplicates speculative route loads and rejects late cache fills after inva
   await warmRoute(db);
   expect(freshRoute(db)).toBeDefined();
 });
+
+import {safePreconnectRetry} from "../src/network/dns";
+it("never retries an explicit restriction, ambiguous multi-address outcome or literal IP",()=>{
+  for(const why of ["timeout","connection_refused","connection_lost"])
+    expect(safePreconnectRetry("example.org",["8.8.8.8"],why)).toBe(true);
+  for(const why of ["egress_restricted","blocked","type_error","unexpected"])
+    expect(safePreconnectRetry("example.org",["8.8.8.8"],why)).toBe(false);
+  expect(safePreconnectRetry("example.org",["8.8.8.8","1.1.1.1"],"timeout")).toBe(false);
+  expect(safePreconnectRetry("8.8.8.8",["8.8.8.8"],"timeout")).toBe(false);
+  expect(safePreconnectRetry("example.org",["2606:4700:4700::1111"],"timeout")).toBe(false);
+});
+
+import {runtimeMetrics} from "../src/fleet/pressure";
+it("reports only recent warm Container samples and never labels the first CPU sample as measured",()=>{
+  const sample={at:1000,cpuUs:200000,ram:8388608,connections:12};
+  expect(runtimeMetrics(false,sample,[20,10,2],true,1001)).toBeNull();
+  expect(runtimeMetrics(true,sample,[20,10,2],true,46000)).toBeNull();
+  expect(runtimeMetrics(true,sample,[20,10,2],false,1001)).toEqual({sampledAt:1000,cpuPercent:null,memoryMiB:8,memoryPercent:10,listenerSockets:12});
+  expect(runtimeMetrics(true,sample,[20,10,2],true,1001)?.cpuPercent).toBe(20);
+});
