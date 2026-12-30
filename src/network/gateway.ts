@@ -1,3 +1,4 @@
+import {tracing} from "cloudflare:workers";
 import {reportQuality,sharedLoss} from "../fleet/quality";
 import {classifyHost,paymentHost,type Profile} from "../fleet/profiles";
 import {consumeTicket,isTicket,autoAllowed,hybridAccount,type HybridFallback} from "../fleet/hybrid";
@@ -238,8 +239,13 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         const setupStart = Date.now();
         if(node&&!automatic)v.uuid=await directAccount(db,v.uuid,node);
         else if(hybrid)v.uuid=await hybridAccount(db,v.uuid,hybrid);
-        const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),await shard?.(v.uuid));
+        const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),shard?await shard(v.uuid):undefined);
         const lease = await ledger.admit(signal);
+        // No identifiers or per-packet events. Tracing must not own the lease.
+        if(shard)try{
+            tracing.getActiveSpan()?.setAttributes({"vpn.admission_ms":Date.now()-setupStart,
+                "vpn.batch":ledger.reservationBatch});
+        }catch{/* best effort */}
         admittedLedger=ledger;
         function routeTraffic(kind:Transport){
             transport=kind;
@@ -484,6 +490,9 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             signal.throwIfAborted();
             if (lease.expiresAt*1000 <= Date.now()) throw Error("lease expired");
             const opened = Date.now();
+            if(shard)try{
+                tracing.getActiveSpan()?.setAttributes({"vpn.setup_ms":opened-setupStart,"vpn.transport":transport});
+            }catch{/* best effort */}
             const slow=opened-setupStart>=1000;
             const timing=slow?sampleDiagnostic("slow:"+colo+":"+backend+":"+transport):
                 (fleet||direct)&&Math.random()<0.01?0:undefined;

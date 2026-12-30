@@ -1049,3 +1049,37 @@ it("checks sequential timeout hints only for the same account, network, hostname
   expect(timeoutHint(u,ip,host,80,110)).toBe(false);
   expect(timeoutHint(u,ip,host,443,130)).toBe(false)
 });
+
+import {Ledger} from "../src/network/ledger";
+it("coordinates only the initial lease and settles directly with concurrent quota enforcement",async()=>{
+  const stub=exports.AccountShard.getByName(await sha256(uuid),{locationHint:"apac-se"});
+  const reserve=vi.fn((u:string,ip:string,id:string)=>stub.reserve(u,ip,id));
+  const create=(ip="8.8.8.8")=>new Ledger(db,uuid,ip,crypto.randomUUID(),{reserve});
+  await db.prepare("UPDATE vpn_manual SET quota_bytes=4194314").run();
+  const ledgers=Array.from({length:3},()=>create());
+  const results=await Promise.allSettled(ledgers.map(l=>l.issue()));
+  const grants=results.flatMap((r,i)=>r.status==="fulfilled"?[{ledger:ledgers[i],lease:r.value}]:[]);
+  expect(grants.map(g=>g.lease.byteBudget).sort((a,b)=>a-b)).toEqual([10,4194304]);
+  expect(grants.every(g=>g.ledger.reservationBatch>=1)).toBe(true);
+  await expect(create("8.8.4.4").issue()).rejects.toThrow("ip_mismatch");
+  for(const {ledger,lease} of grants){
+    ledger.transport="tcp";
+    await ledger.release(lease,{uploadedBytes:1,downloadedBytes:2});
+  }
+  expect(await db.prepare("SELECT used,ip FROM vpn_meter").first()).toMatchObject({used:6,ip:""});
+  const next=create("8.8.4.4"),lease=await next.issue();
+  await db.prepare("UPDATE vpn_manual SET blocked=1,revision=revision+1").run();
+  const count=reserve.mock.calls.length;
+  await expect(next.renew(lease,{uploadedBytes:0,downloadedBytes:0})).rejects.toThrow("blocked");
+  expect(reserve).toHaveBeenCalledTimes(count);
+  await expect(create().issue()).rejects.toThrow("blocked");
+  await db.prepare("UPDATE vpn_manual SET blocked=0,validity_days=1,first_used=unixepoch()-90000").run();
+  await expect(create().issue()).rejects.toThrow("expired");
+});
+it("does not issue a second reservation on an ambiguous coordinator error",async()=>{
+  const reserve=vi.fn(async()=>{throw Error("RPC lost")});
+  const ledger=new Ledger(db,uuid,"8.8.8.8",crypto.randomUUID(),{reserve});
+  await expect(ledger.admit(new AbortController().signal)).rejects.toThrow("RPC lost");
+  expect(reserve).toHaveBeenCalledTimes(1);
+  expect(await db.prepare("SELECT count(*) AS n FROM vpn_leases").first("n")).toBe(0);
+});

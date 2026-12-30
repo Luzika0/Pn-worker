@@ -74,11 +74,18 @@ export default {
         const ip=canonicalIp(request.headers.get("CF-Connecting-IP")??"");
         if(!ip)return json({error:"missing_ip"},403);
         const [client,server]=Object.values(new WebSocketPair());
-        const shard=env.ACCOUNT_BATCHING==="true"?async(uuid:string)=>{
+        const colo=String(request.cf?.colo??"");
+        const admissionOnly=env.ACCOUNT_BATCHING==="pnh-admission"&&colo==="PNH";
+        const shard=env.ACCOUNT_BATCHING==="true"||admissionOnly?async(uuid:string)=>{
           const ns=(ctx!.exports as unknown as {AccountShard:DurableObjectNamespace<import("./network/shard").AccountShard>}).AccountShard;
-          return ns.getByName(await sha256(uuid));
+          const name=await sha256(uuid);
+          if(!admissionOnly)return ns.getByName(name);
+          // No settlement RPC on the regional trial. Use the existing direct
+          // atomic close, including when the Worker version changes mid-session.
+          const stub=ns.getByName(name,{locationHint:"apac-se"});
+          return {reserve:(account:string,ip:string,id:string)=>stub.reserve(account,ip,id)};
         }:undefined;
-        ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay,request.headers.get("Sec-WebSocket-Protocol"),env,String(request.cf?.colo??""),shard).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
+        ctx!.waitUntil(serve(server,env.PORTAL_DB!,ip,relay,request.headers.get("Sec-WebSocket-Protocol"),env,colo,shard).catch(()=>{try{server.close(1011,"Unavailable");}catch{}}));
         return new Response(null,{status:101,webSocket:client});
       }
       const colo=String(request.cf?.colo??"");

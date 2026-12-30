@@ -296,3 +296,24 @@ python3 scripts/performance-report.py --profile pn-worker-deploy --publish-db "$
 ```
 
 The import uses the last 24 completed UTC hours. The tab keeps the same displayed time range for settled bytes and observed CPU until the next import. CPU per GB divides total recorded CPU on VPN routes (including historical callback traffic) by settled bidirectional payload in decimal GB. This is an estimate because sessions may cross boundaries, Cloudflare can sample observations, and the two measurements occur at different times. The per-request CPU metrics cover `/ws`. The historical report can span releases. The regional timing sample only includes connections set up in under one second. Session duration and zero-byte figures use the random completed session sample, excluding additional diagnostic entries. A close does not identify an app reconnect. No CPU attribution by customer or garbage-collection breakdown is inferred from bytes or session length.
+
+### Regional admission experiment
+
+Build with PN_BATCHING=pnh-admission for a separate canary version. Only
+new PNH VPN sessions use AccountShard with the Southeast Asia placement
+hint. This hint applies when the object is created and does not guarantee a
+city. Other locations keep direct D1. No migration or credential change.
+Keep PN_BATCHING unset on the control. PN_BATCHING=1 is the older separate
+experiment that also batches settlement.
+
+The coordinator groups at most 48 simultaneous reservations per account
+and IP for 4 ms, with 512 outstanding calls per queue type per account.
+D1 checks account state, IP usage, remaining quota and expiry at reservation.
+Renewals and close use the direct D1 path. Do not retry ambiguous writes.
+The trial sends no VPN payload to the coordinator and does not cache grants.
+
+Inspect vpn.batch, vpn.admission_ms and vpn.setup_ms in sampled PNH traces.
+Compare direct reservation spans with the complete admission wait including
+the RPC. Count the additional Durable Object requests in the cost decision.
+A low merge rate or slower admissions is reason to return the control to
+100%. Roll back through Workers Deployments without deleting objects.

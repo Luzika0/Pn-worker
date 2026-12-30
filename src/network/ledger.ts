@@ -8,10 +8,11 @@ const fastMissing=new WeakMap<D1Database,number>();
 const legacyCloseUntil=new WeakMap<D1Database,number>();
 export type Settlement={id:string;up:number;down:number;route?:string};
 export interface Shard {
-  reserve(uuid:string,ip:string,id:string):Promise<{deadline:number;budget:number}|null>;
-  settle(uuid:string,item:Settlement):Promise<void>
+  reserve(uuid:string,ip:string,id:string):Promise<{deadline:number;budget:number;batchSize?:number}|null>;
+  settle?(uuid:string,item:Settlement):Promise<void>
 }
 export class Ledger {
+  reservationBatch=0;
   transport?:Transport|`vps:${string}:${Transport}`;
   private async settled<T>(action:(monitored:boolean)=>Promise<T>){
     const monitor=!!this.transport && (missingUntil.get(this.db)??0)<=Date.now();
@@ -52,7 +53,7 @@ export class Ledger {
     this.finished=true;
   }
   private async closeLease(l:Lease,u:LeaseUsage){
-    if(this.shard){
+    if(this.shard?.settle){
       this.total(l,u);
       await this.shard.settle(this.uuid,{id:l.id,up:u.uploadedBytes,down:u.downloadedBytes,route:this.transport});
       return
@@ -128,6 +129,7 @@ export class Ledger {
     if(!previous&&this.shard){
       const row=await this.shard.reserve(this.uuid,this.ip,id);
       if(!row)throw Error(await this.denial());
+      this.reservationBatch=row.batchSize??1;
       return {id,sessionId:this.session,generation:1,expiresAt:row.deadline,byteBudget:row.budget}
     }
     // UUIDs are bound as text. Cast the parameter, keeping the indexed column

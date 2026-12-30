@@ -35,9 +35,14 @@ export async function settleMany(db:D1Database,uuid:string,items:Settlement[]){
   await db.batch(statements)
 }
 
+// The queue and in-flight D1 operations share a ceiling per account.
+// Never replay a request that might already have committed.
 class BufferGroup<T,R>{
+  private outstanding=0;
   pending=new Map<string,{input:T;result:PromiseWithResolvers<R>}[]>();
   async add(key:string,input:T,apply:(entries:T[])=>Promise<R[]>){
+    if(this.outstanding>=512)throw Error("account queue full");
+    this.outstanding++;
     const queue=this.pending.get(key)??[];
     const result=Promise.withResolvers<R>();
     queue.push({input,result});
@@ -49,6 +54,7 @@ class BufferGroup<T,R>{
           const out=await apply(queue.map(x=>x.input));
           queue.forEach((x,i)=>x.result.resolve(out[i]))
         }catch(e){queue.forEach(x=>x.result.reject(e))}
+        finally{this.outstanding-=queue.length}
       };
       setTimeout(()=>{void run()},4)
     }
@@ -57,12 +63,15 @@ class BufferGroup<T,R>{
   }
 }
 export class AccountShard extends DurableObject<{PORTAL_DB:D1Database}>{
-  private reservations=new BufferGroup<string,{deadline:number;budget:number}|null>();
+  private reservations=new BufferGroup<string,{deadline:number;budget:number;batchSize:number}|null>();
   private settlements=new BufferGroup<Settlement,void>();
   async reserve(uuid:string,ip:string,id:string){
     return this.reservations.add(uuid+"/"+ip,id,async ids=>{
       const rows=await reserveMany(this.env.PORTAL_DB,uuid,ip,ids);
-      return ids.map(k=>rows.get(k)??null)
+      return ids.map(k=>{
+        const row=rows.get(k);
+        return row?{deadline:row.deadline,budget:row.budget,batchSize:ids.length}:null;
+      })
     })
   }
   async settle(uuid:string,item:Settlement){
