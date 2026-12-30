@@ -12,6 +12,11 @@ const fixture={tcpHour:{offloaded:4000000,total:5000000},now:1800000000,observed
   capacity:{load:150,usable:6000,projected:1600e9,sessions:100,spend:3500,headroom:4050},hours:[{hour:1800000000,mbps:120}],forecast:{peak:120,projected:140},
   nodes:Array.from({length:7},(_,i)=>({...node,id:String(i).repeat(24),name:node.name+" "+i})),alerts:[],orders:[],release:node.version,
   policy:{mode:"vps",canary:5,cpu:75,ram:80,sessions:85,bandwidth:85,drain:90,containerGB:500,day:1,marginGB:0,timeout:2200,monthlyCents:0,nodeCents:0,maxNodes:0,automatic:false}};
+fixture.quality={since:fixture.now-840,rows:[
+  {node:fixture.nodes[0].id,generation:1,samples:48,upgradeMs:151,dnsEarly:0,failed:1,early:6,switches:0},
+  {node:fixture.nodes[1].id,generation:1,samples:36,upgradeMs:167,dnsEarly:0,failed:0,early:0,switches:4},
+  {node:fixture.nodes[2].id,generation:0,samples:137,upgradeMs:599,dnsEarly:1,failed:3,early:8,switches:12}
+]};
 const submitted=[],errors=[];
 const browser=await chromium.launch({executablePath:process.env.BROWSER_PATH});
 try{
@@ -38,6 +43,13 @@ try{
     const fit=async()=>assert.ok(await page.evaluate(()=>[document.documentElement,...document.querySelectorAll("dialog[open]")].every(e=>e.scrollWidth<=e.clientWidth+1)),"Overflow at "+width);
     await fit();
     assert.match(await page.innerText("#profileSummary"),/Standard TCP · Worker/);
+    assert.match(await page.innerText("#qualitySummary"),/84 setup samples/);
+    const rows=page.locator("#qualityRows .qualityRow");
+    assert.match(await rows.first().innerText(),/151 ms/);
+    assert.equal(await rows.first().locator(".qualityIssue").count(),2);
+    assert.equal(await rows.nth(1).locator(".qualityCell b").last().innerText(),"4");
+    assert.match(await rows.nth(2).innerText(),/No samples/);
+    assert.doesNotMatch(await rows.nth(2).innerText(),/599 ms/);
     await click("Next");assert.equal(await page.locator("article").count(),1);
     await page.fill("#search","Singapore 2");assert.equal(await page.locator("article").count(),1);
     await click("Edit");await fit();await click("Save server");await page.locator("dialog").waitFor({state:"hidden"});

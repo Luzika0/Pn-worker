@@ -1,3 +1,4 @@
+import {loadHints,routeBatch,type SharedLoss} from "./quality";
 import {baseProfiles,readProfiles} from "./profiles";
 import {billingPeriod} from "../network/traffic";
 import {randomHex,hex} from "../portal/crypto";
@@ -134,7 +135,7 @@ export function snapshotPolicy(row:{settings:string;revision:number;updated?:num
 // address or an account identifier in a dashboard snapshot or diagnostic.
 export type RetryObserver=(s:Snapshot,rows:{ip:string;uuid:string;severe:number}[])=>void;
 export async function snapshot(db:D1Database,observe?:RetryObserver):Promise<Snapshot>{
-  const [p,n,r]=await db.batch([
+  const reads=[
     db.prepare("SELECT settings,revision,updated,observed,start,bytes FROM pn_policy WHERE id=1"),
     db.prepare(`SELECT id,name,host,region,state,generation,joined,max_sessions,cost,allowance,billing_day,
       mbps,weight,revision,ready,beat_ms,checked,rtt,cpu,ram,sessions,cycle,used,speed,version,
@@ -148,8 +149,10 @@ export async function snapshot(db:D1Database,observe?:RetryObserver):Promise<Sna
       LIMIT 1 OFFSET 95) AS severe FROM vpn_meter m WHERE ip<>'' AND EXISTS(
       SELECT 1 FROM vpn_leases l WHERE l.uuid=m.uuid AND l.spent=0 AND l.deadline>unixepoch()+5
       LIMIT 1 OFFSET 15) LIMIT 256`)]:[])
-  ]);
+  ];
+  const [p,n,r,h]=await (observe?routeBatch(db,reads):db.batch(reads));
   const s=snapshotPolicy(p.results[0] as Parameters<typeof snapshotPolicy>[0],n.results as unknown as RelayNode[]);
+  if(h)loadHints(s,h.results as SharedLoss[]);
   if(observe&&r)observe(s,r.results as {ip:string;uuid:string;severe:number}[]);
   return s
 }

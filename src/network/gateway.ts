@@ -1,10 +1,11 @@
+import {reportQuality,sharedLoss} from "../fleet/quality";
 import {classifyHost,paymentHost,type Profile} from "../fleet/profiles";
 import {consumeTicket,isTicket,autoAllowed,hybridAccount,type HybridFallback} from "../fleet/hybrid";
 import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../fleet/direct";
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
 import {acquirePending,pendingScope,releasePending,checkRetry,recordTimeout,recovered,retryToken,waitForRetry} from "./tcp-retry";
-import {rememberEmptyTcp,severeBurst,retryBurst,hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,udp443Preference,RelayUnavailable,inRollout} from "../fleet/routing";
+import {timeoutHint,rememberEmptyTcp,severeBurst,retryBurst,hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,udp443Preference,RelayUnavailable,inRollout} from "../fleet/routing";
 import {sampleDiagnostic} from "./diagnostics";
 import {tcpReader} from "./tcp-reader";
 import {configured,type Policy} from "../fleet/model";
@@ -116,7 +117,7 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
     const result = Promise.withResolvers<ByteChannel>();
     const limit = Math.min(ips.length,3);
     const attempts: AbortController[] = [];
-    let done = false, started = 0, failed = 0, restricted = false;
+    let done = false, started = 0, failed = 0, restricted = false, timedOut=false;
     let stagger: ReturnType<typeof setTimeout> | null = null;
     let lastChance: ReturnType<typeof setTimeout> | null = null;
     function finish(winner?:number) {
@@ -145,22 +146,23 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
         } catch(error) {
             if (done) return;
             restricted ||= isWorkerEgressBlocked(error);
+            timedOut ||= gatewayReason(error)==="timeout";
             failed++;
             if (started===1 && ips.length>1) {
                 clearTimeout(stagger);
                 void start();
-            } else if (failed===2 && restricted && limit===3) {
+            } else if (failed===2 && (restricted||timedOut) && limit===3) {
                 // A third public DNS answer can avoid a full relay session.
                 // Only after both primary dials failed, before sending any bytes.
                 lastChance=setTimeout(()=>{
                     if(done)return;
                     finish();
-                    result.reject(Error("Worker egress restricted"));
+                    result.reject(Error(restricted?"Worker egress restricted":"TCP connect timeout"));
                 },750);
                 void start();
             } else if (failed===started) {
                 finish();
-                result.reject(restricted ? Error("Worker egress restricted") : error);
+                result.reject(restricted ? Error("Worker egress restricted") : timedOut ? Error("TCP connect timeout") : error);
             }
         }
     }
@@ -221,7 +223,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
     let relayChannel:ReturnType<typeof webChannel>|undefined;
     let admittedLedger:Ledger|undefined,endReason:string|undefined,handback=false;
     const automatic=!!node&&isTicket(node.ip);
-    let stream:RelayOptions|undefined;
+    let stream:RelayOptions|undefined,reports:Promise<void>[]|undefined;
     if(!/^[A-Z]{3}$/.test(colo))colo="unknown";
     try {
         if(node){
@@ -253,21 +255,37 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             signal.throwIfAborted();
             const primary=profile==="payment";
             const containerKey=relayName(v.uuid,primary?undefined:tuning.RELAY_INSTANCE_COUNT);
+            const dns=kind==="udp-dns",tracked=cmd===2&&(kind==="udp-443"||dns);
+            const udpHint=tracked&&!profile&&table&&tuning.FLEET_KEY?
+                await sharedLoss(table,tuning.FLEET_KEY,v.uuid,colo,dns).catch(()=>undefined):undefined;
             const preference=cmd===1&&table?tcpPreference(table,v.uuid,colo,containerKey,profile):
-                cmd===2&&kind==="udp-443"&&table?udp443Preference(table,v.uuid,colo,containerKey,profile):undefined;
+                tracked&&table?udp443Preference(table,v.uuid,colo,containerKey,profile,udpHint,dns):undefined;
             const {target,value}=table&&table.policy.mode!=="off"
               ?await choose(table,v.uuid,colo,signal,(node,attempt)=>node
-                ?signedOpen(tuning,node,"relay",attempt)
+                ?(async()=>{
+                    const start=Date.now();
+                    try{
+                        const result=await signedOpen(tuning,node,"relay",attempt);
+                        if(Math.random()<0.01)(reports??=[]).push(reportQuality(db,node,{kind:"setup",upgradeMs:Date.now()-start}));
+                        return result;
+                    }catch(error){
+                        if(!signal.aborted)(reports??=[]).push(reportQuality(db,node,{kind:"failed"}));
+                        throw error;
+                    }
+                })()
                 :privateUpgrade(relay(v.uuid,primary),attempt,table.policy),undefined,containerKey,profile,preference)
               :{target:null,value:await privateUpgrade(relay(v.uuid,primary),signal,primary?table?.policy:undefined)};
             const channel=webChannel(value.res.webSocket!,true,target?"vps":"container");
             relayChannel=channel;
             if(preference){
                 const opened=Date.now();
+                if(target&&preference.switched(target))(reports??=[]).push(reportQuality(db,target,{kind:"switch"}));
                 channel.signal.addEventListener("abort",()=>{
                     const fault=channel.signal.reason;
-                    if(!signal.aborted && fault instanceof SocketFault && fault.side!=="client")
-                        preference.observe(target,fault.code,channel.receivedBytes,Date.now()-opened);
+                    if(signal.aborted||!(fault instanceof SocketFault)||fault.side==="client")return;
+                    const early=preference.observe(target,fault.code,channel.receivedBytes,Date.now()-opened);
+                    if(early&&tracked&&target&&table&&tuning.FLEET_KEY)
+                        (reports??=[]).push(reportQuality(db,target,{kind:"early",table,key:tuning.FLEET_KEY,account:v.uuid,colo,dns}));
                 },{once:true});
             }
             try{
@@ -340,7 +358,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 }
                 stage = "tcp-connect";
                 let token:string|undefined,permit:string|undefined,known=false;
-                if(burst&&tuning.FLEET_KEY&&v.port!==53&&!paymentHost(v.address)&&!classifyHost(table!.policy,v.address)){
+                if((burst||table&&timeoutHint(v.uuid,ip,v.address,v.port))&&tuning.FLEET_KEY&&v.port!==53&&!paymentHost(v.address)&&!classifyHost(table!.policy,v.address)){
                     token=await retryToken(tuning.FLEET_KEY,v.uuid,ip,v.address,v.port,ips);
                     const state=await checkRetry(db,token).catch(()=>null);
                     signal.throwIfAborted();
@@ -392,7 +410,14 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 }
                 catch (error) {
                     signal.throwIfAborted();
-                    if(token&&gatewayReason(error)==="timeout")await recordTimeout(db,token).catch(()=>{});
+                    if(table&&tuning.FLEET_KEY&&gatewayReason(error)==="timeout"&&v.port!==53&&
+                       !paymentHost(v.address)&&!classifyHost(table.policy,v.address)){
+                        timeoutHint(v.uuid,ip,v.address,v.port,undefined,true);
+                        // No DB writes on healthy dials. Record a timeout only
+                        // after every permitted address has failed.
+                        token??=await retryToken(tuning.FLEET_KEY,v.uuid,ip,v.address,v.port,ips).catch(()=>undefined);
+                        if(token)await recordTimeout(db,token).catch(()=>{});
+                    }
                     if (!isWorkerEgressBlocked(error)) throw error;
                     stage = "tcp-fallback";
                     routeTraffic("tcp-fallback");
@@ -535,9 +560,11 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         throw error;
     } finally {
         clearTimeout(timeout);client.close();
+        const ended=Date.now();
+        if(reports)await Promise.allSettled(reports);
         if(admittedLedger){
             const {uploaded,downloaded,finished}=admittedLedger;
-            const durationMs=Date.now()-began;
+            const durationMs=ended-began;
             const empty=finished&&uploaded+downloaded===0;
             if(automatic&&transport==="tcp"&&finished&&(handback||stage==="direct")&&
                (!empty||durationMs<=5000))rememberEmptyTcp(ip,empty);

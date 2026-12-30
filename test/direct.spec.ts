@@ -9,17 +9,17 @@ it("grows for bulk transfers, reuses each buffer and shrinks again for interacti
     expect(options.mode).toBe("byob");
     return {async read(view:Uint8Array){
       buffers.push(view.buffer);sizes.push(view.length);
-      return {done:false,value:view.subarray(0,buffers.length<=8?view.length:1)}
+      return {done:false,value:view.subarray(0,buffers.length<=6?view.length:1)}
     }}
   }} as unknown as ReadableStream<Uint8Array>;
   const reader=tcpReader(stream,true);
   try{
     for(let i=0;i<25;i++){
       const bytes=await reader.read();
-      if(i>=8)expect(bytes?.length).toBe(1)
+      if(i>=6)expect(bytes?.length).toBe(1)
     }
-    expect(sizes).toEqual([...[8,16,32,16,8].flatMap((k,i)=>Array([4,4,8,8,1][i]).fill(k*1024))]);
-    expect(buffers[0]).toBe(buffers[1]);expect(buffers[7]).not.toBe(buffers[8]);
+    expect(sizes).toEqual([...[8,16,32,64,32,16].flatMap((k,i)=>Array([2,2,2,8,8,3][i]).fill(k*1024))]);
+    expect(buffers[0]).toBe(buffers[1]);expect(buffers[5]).not.toBe(buffers[6]);
   }finally{reader.release();reader.release()}
 });
 it("keeps the normal reader for excluded accounts and unsupported streams",async()=>{
@@ -63,7 +63,7 @@ it("reuses full returned views, caps bulk reads at 64 KiB and shrinks after a bu
       const bytes=await reader.read();
       if(i>=16)expect(bytes?.length).toBe(1);
     }
-    expect(sizes).toEqual([8,16,32,64,32,16,8].flatMap((k,i)=>Array([4,4,4,12,8,8,1][i]).fill(k*1024)));
+    expect(sizes).toEqual([8,16,32,64,32,16,8].flatMap((k,i)=>Array([2,2,2,18,8,8,1][i]).fill(k*1024)));
   }finally{reader.release()}
 });
 

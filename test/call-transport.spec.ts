@@ -324,3 +324,11 @@ it("settles a queued TCP burst once and stops before an over-budget download",as
   expect(renew).toHaveBeenCalledExactlyOnceWith(initial,{uploadedBytes:0,downloadedBytes:3});
   expect(release).toHaveBeenCalledExactlyOnceWith(initial,{uploadedBytes:0,downloadedBytes:3});
 });
+
+it("packs a partial queued TCP tail into the same outgoing message",async()=>{
+  const {channel,receive}=socket(true);
+  channel.packQueuedTcp();
+  for(let i=1;i<=6;i++)receive(Uint8Array.of(i));
+  expect(await channel.read()).toEqual(Uint8Array.of(1,2,3,4,5,6));
+  channel.close();
+});

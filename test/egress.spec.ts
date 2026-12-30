@@ -194,3 +194,17 @@ it("keeps the existing gateway available during an upgrade with the original D1 
   expect(await db.prepare("SELECT used FROM vpn_meter").first("used")).toBe(13);
   await migrate(upgrade);
 });
+
+it("fast close is atomic, keeps the other active IP, and ignores duplicates and wrong owners",async()=>{
+  const a=new Ledger(db,uuid,"8.8.8.8","a"),b=new Ledger(db,uuid,"8.8.8.8","b");
+  a.transport="tcp";
+  const l=await a.issue(),other=await b.issue();
+  await db.prepare("INSERT INTO vpn_close_fast VALUES(?,?,'tcp',3,4)").bind(l.id,crypto.randomUUID()).run();
+  expect(await db.prepare("SELECT spent FROM vpn_leases WHERE id=?").bind(l.id).first("spent")).toBeNull();
+  await a.release(l,{uploadedBytes:2,downloadedBytes:5});
+  await a.release(l,{uploadedBytes:2,downloadedBytes:5});
+  expect(await db.prepare("SELECT uploaded,downloaded FROM vpn_traffic_hourly").first()).toEqual({uploaded:2,downloaded:5});
+  expect(await db.prepare("SELECT ip FROM vpn_meter").first("ip")).toBe("8.8.8.8");
+  await b.release(other,{uploadedBytes:0,downloadedBytes:0});
+  expect(await db.prepare("SELECT used,ip FROM vpn_meter").first()).toEqual({used:7,ip:""});
+});

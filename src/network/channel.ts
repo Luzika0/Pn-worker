@@ -59,6 +59,9 @@ class ReceiveQueue {
         // Only pack TCP bytes already waiting behind a write. No timer,
         // speculative read, or extra copy for a single or a large message.
         if (pack && this.blocks.length > 1 && this.blocks[0].length < BLOCK) {
+            // The tail can be partially filled. Seal only when it fits
+            // together with the preceding queued blocks in one TCP write.
+            if(this.tail&&this.size<=BLOCK)this.seal();
             const blocks = this.blocks;
             let count = 1, length = blocks[0].length;
             while (count < blocks.length && length + blocks[count].length <= BLOCK) {

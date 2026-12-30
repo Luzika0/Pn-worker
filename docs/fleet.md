@@ -222,8 +222,23 @@ Use Workers Logs to compare the following observations.
 - `[VPN Session]` records duration in milliseconds, confirmed upload and download totals across grants, transport, final stage, fallback and end reason. Use `sample=true` for the random 1% sample. Additional rate-limited events highlight empty sessions, handbacks and incomplete settlements. A missing final receipt is marked `finished=false`. The current VPS agent reports a final receipt without a client close reason, so `vps_receipt` only confirms settlement.
 - `[Fleet] HTTPS probe` measures the signed monitoring request, including its HTTP round trip. It runs independently of the customer path.
 
-Two abnormal VPS closes (1006) within 15 seconds, each within one second of opening and before any UDP reply on port 443, favor the other eligible VPS for the next ordinary UDP 443 connections for up to 15 seconds. This decision applies per account, Worker isolate, location and policy revision. It preserves the Container order and excludes game and payment profiles. Traffic is never replayed. Look for `[VPN Relay] UDP 443 alternate`.
+### Connection quality and CPU
 
+On an existing fleet, apply `upgrade-relay-quality.sql` and `upgrade-fast-close.sql` to the portal D1 database before deploying. Both are additive and safe to run again. Keep the existing ledger and egress schema. The fast close view checks the unsettled lease once and atomically updates usage, the traffic counters and the display IP. Missing views fall back to the existing code. Rollback only requires restoring the previous Worker.
+
+**Infrastructure → Connection quality** shows the current and previous 14 minute buckets for each relay enrollment. Setup time is a 1% sample of successful VPS WebSocket upgrades. It excludes admission and client latency. The panel counts failed upgrades separately from abnormal early closures (1006) within one second with at most the two acknowledgement bytes received. These are event counts, not failure rates. The panel uses the existing refresh. Data older than one hour is removed on the next scheduled cleanup.
+
+Two early closes at the same VPS can favor the next eligible VPS for new ordinary UDP connections. DNS and UDP 443 have separate histories. The local window lasts 15 seconds. A keyed digest scoped to the account, policy revision, traffic class and Cloudflare location lets different Worker instances share a 30-second signal. The existing routing cache refreshes every ten seconds and reads at most 256 active signals. An enrollment change invalidates the old signal. The router keeps pinned games, payments, XUDP, Container order and active sessions unchanged. It never replays payload. A switch counts an alternate upgrade and does not prove a successful reply.
+
+With an authenticated Cloudflare CLI profile, run the following from the repository to compare matching windows. This command uses Workers Observability and requires no dashboard API token in the Worker.
+
+```bash
+python3 scripts/worker-health.py --profile pn-worker-deploy --seconds 900
+```
+
+Use `--version` with a full Worker version ID to isolate one release. Use `--end` with Unix seconds to repeat an earlier interval. The report groups CPU milliseconds, exceptions, CPU limit outcomes and diagnostic log counts for the standard WebSocket routes. Compare similar volumes and session lengths. Completion timing and log sampling can skew short windows. Log counts do not equal unique failed sessions.
+
+Ordinary fleet TCP reuses the last successful IP within a validated DNS answer and port. Set `FASTEST_IP_ENABLED` to `false` to disable preference. For IPv6-only names, reuse also requires an unexpired A NODATA proof. A third validated address gets at most 750 ms after two unsuccessful attempts including a timeout or egress restriction. Recent timeouts on one isolate can trigger a destination-specific retry check even when no active meter IP remains. Delays still require the exact keyed D1 match. The local hint alone cannot deny a dial.
 
 ### Adaptive Worker reads
 
@@ -231,7 +246,7 @@ Open **Infrastructure → Routing settings → Worker TCP performance**. Adaptiv
 
 Without a fleet, the same 5% default applies. To change it, add `TCP_READER_PERCENT: bindings.text("25")` to the Worker env in your managed configuration and redeploy. Use an integer from 0 through 100. An invalid value disables the adaptive reader. `ADAPTIVE_TCP_ENABLED` controls handshake timing separately.
 
-Each selected download starts with an 8 KiB buffer. Four consecutive large reads double the capacity up to 64 KiB. Eight small reads halve it. The reader immediately returns whatever is available, including a single byte. An isolate reserves at most 16 MiB for these buffers. Each connection reuses its own views after the previous write completes. Unsupported streams and overflow use the ordinary reader.
+Each selected download starts with an 8 KiB buffer. Two consecutive large reads double the capacity up to 64 KiB. Eight small reads halve it. The reader immediately returns whatever is available, including a single byte. An isolate reserves at most 16 MiB for these buffers. Each connection reuses its own views after the previous write completes. Unsupported streams and overflow use the ordinary reader.
 
 For ordinary TCP the gateway also combines small messages already queued behind a write, up to 16 KiB. This happens with either reader and adds no flush timer. UDP, XUDP, DNS on port 53, and matched game and payment profiles skip this additional packing. To revert changes shared by both readers, roll back to the previous Worker version.
 

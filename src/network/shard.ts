@@ -9,8 +9,10 @@ export async function reserveMany(db:D1Database,uuid:string,ip:string,ids:string
     SELECT m.uuid,m.quota_epoch,m.revision,m.expires_at,m.quota_bytes-coalesce(q.used,0) AS remaining,
       m.quota_bytes AS quota FROM vpn_access m LEFT JOIN vpn_meter q ON m.uuid=q.uuid AND m.quota_epoch=q.epoch
     WHERE m.uuid=CAST(?1 AS TEXT) AND m.blocked=0 AND m.expires_at>unixepoch()
-    AND (m.ip_limit=0 OR (SELECT count(DISTINCT a.ip) FROM vpn_leases a
-      WHERE a.uuid=m.uuid AND a.spent IS NULL AND a.deadline>unixepoch() AND a.ip<>?2)<m.ip_limit)
+    AND CASE m.ip_limit WHEN 0 THEN 1 WHEN 1 THEN NOT EXISTS(
+      SELECT 1 FROM vpn_leases a WHERE a.uuid=m.uuid AND a.spent IS NULL AND a.deadline>unixepoch() AND a.ip<>?2)
+      ELSE (SELECT count(DISTINCT a.ip) FROM vpn_leases a
+      WHERE a.uuid=m.uuid AND a.spent IS NULL AND a.deadline>unixepoch() AND a.ip<>?2)<m.ip_limit END
   )
   INSERT INTO vpn_leases(id,uuid,epoch,revision,ip,deadline,budget)
     SELECT j.value,m.uuid,m.quota_epoch,m.revision,?2,min(unixepoch()+30,m.expires_at),

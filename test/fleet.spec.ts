@@ -29,7 +29,7 @@ const run=async(text:string)=>{await db.batch(text.replace(/^--.*$/gm,"").trim()
 beforeAll(async()=>{await run(schema);await run(upgrade);await run(upgrade);await run(directUpgrade);await run(directUpgrade)});
 beforeEach(async()=>{
   invalidate(db);
-  for(const name of ["pn_tcp_pending","pn_tcp_retries","pn_tcp_handoffs","pn_requests","pn_events","pn_nodes","pn_capacity","pn_policy","vpn_traffic_hourly","vpn_leases","vpn_meter","vpn_manual"])
+  for(const name of ["pn_udp_retries","pn_relay_quality","pn_tcp_pending","pn_tcp_retries","pn_tcp_handoffs","pn_requests","pn_events","pn_nodes","pn_capacity","pn_policy","vpn_traffic_hourly","vpn_leases","vpn_meter","vpn_manual"])
     await db.prepare("DELETE FROM "+name).run();
   await db.prepare("INSERT INTO vpn_manual(uuid,name,created_at,connection_limit,ip_limit,validity_days,quota_bytes) VALUES(?,'Demo',1,1,1,0,0)").bind(uuid).run()
 });
@@ -817,7 +817,7 @@ it("hides extra profiles during automatic routing, keeps old aliases and honors 
   expect(send).not.toHaveBeenCalled()
 });
 
-import {severeBurst,retryBurst,routingTable} from "../src/fleet/routing";
+import {timeoutHint,severeBurst,retryBurst,routingTable} from "../src/fleet/routing";
 import {acquirePending,releasePending,pendingScope,retryToken,checkRetry,recordTimeout,recovered,waitForRetry} from "../src/network/tcp-retry";
 
 it("routes a reconnect burst locally without exposing client hints or changing the target",async()=>{
@@ -961,4 +961,91 @@ it("changes only the next ordinary UDP 443 relay after repeated immediate abnorm
   expect(pref.order(ranked,now+15)).toEqual(ranked);
   expect(pref.order([first,other],now)).toEqual([other,first]);
   expect(udp443Preference({...s,revision:s.revision+1},account,colo,shard)!.order(ranked,now)).toEqual(ranked);
+});
+
+import {reportQuality,readQuality,sharedLoss} from "../src/fleet/quality";
+import qualityUpgrade from "../upgrade-relay-quality.sql?raw";
+it("shares short UDP loss hints across routing snapshots without exposing identities or affecting TCP",async()=>{
+  await run(qualityUpgrade);await run(qualityUpgrade);
+  await activate();await activate("second.example.org");await enable("vps-only");
+  const initial=await routingTable(db),[a,b]=initial.nodes;
+  const event={kind:"early" as const,table:initial,key:config.FLEET_KEY,account:uuid,colo:"SIN"};
+  const fresh=async()=>{invalidate(db);return routingTable(db)};
+  const lookup=(s:Snapshot)=>sharedLoss(s,config.FLEET_KEY,uuid,"SIN");
+  await reportQuality(db,a,event);
+  expect(await lookup(await fresh())).toBeUndefined();
+  await reportQuality(db,a,event);
+  const s=await fresh(),hint=await lookup(s);
+  expect(hint).toMatchObject({node:a.id,generation:a.generation});
+  expect(await sharedLoss(s,config.FLEET_KEY,uuid,"PNH")).toBeUndefined();
+  expect(await sharedLoss(s,config.FLEET_KEY,crypto.randomUUID(),"SIN")).toBeUndefined();
+  expect(await sharedLoss(s,"b".repeat(64),uuid,"SIN")).toBeUndefined();
+  const pref=udp443Preference(s,uuid,"SIN","private",undefined,hint)!;
+  expect(pref.order([a,b,null])).toEqual([b,a,null]);
+  expect(pref.switched(b)).toBe(true);expect(pref.switched(a)).toBe(false);
+  expect(pref.order([a,null])).toEqual([a,null]);
+  const rotated={...a,generation:a.generation+1};
+  expect(pref.order([rotated,b])).toEqual([rotated,b]);
+  expect(pref.order([a,b],hint!.expires)).toEqual([a,b]);
+  expect(tcpPreference(s,uuid,"SIN","private")!.order([a,b])).toEqual([a,b]);
+  expect(udp443Preference(s,uuid,"SIN","private","game",hint)).toBeUndefined();
+  expect(udp443Preference(s,uuid,"SIN","private","payment",hint)).toBeUndefined();
+  const token=await db.prepare("SELECT token FROM pn_udp_retries").first<string>("token");
+  expect(token).toMatch(/^[a-f0-9]{64}$/);
+  for(const x of [s,await overview(db,config)]){
+    expect(JSON.stringify(x)).not.toContain(uuid);expect(JSON.stringify(x)).not.toContain(token)
+  }
+  await db.prepare("UPDATE pn_policy SET revision=revision+1").run();
+  expect(await lookup(await fresh())).toBeUndefined();
+  await reportQuality(db,b,event);
+  expect(await db.prepare("SELECT hits FROM pn_udp_retries").first("hits")).toBe(1);
+  await db.prepare("UPDATE pn_udp_retries SET expires=unixepoch()-1").run();
+  await reportQuality(db,b,event);
+  expect(await db.prepare("SELECT hits FROM pn_udp_retries").first("hits")).toBe(1)
+});
+it("keeps DNS loss hints separate from UDP 443 and counts both on the same relay",async()=>{
+  await activate();await activate("dns-second.example.org");await enable("vps-only");
+  const s=await routingTable(db),[a,b]=s.nodes;
+  const loss={kind:"early" as const,table:s,key:config.FLEET_KEY,account:uuid,colo:"SIN",dns:true};
+  await reportQuality(db,a,loss);await reportQuality(db,a,loss);invalidate(db);
+  const fresh=await routingTable(db);
+  expect(await sharedLoss(fresh,config.FLEET_KEY,uuid,"SIN")).toBeUndefined();
+  const hint=await sharedLoss(fresh,config.FLEET_KEY,uuid,"SIN",true);
+  expect(udp443Preference(fresh,uuid,"SIN","private",undefined,hint,true)!.order([a,b])).toEqual([b,a]);
+  expect((await readQuality(db,time()))?.rows.find(r=>r.node===a.id)).toMatchObject({dnsEarly:2,early:0});
+});
+it("keeps dashboard samples distinct from failures and aggregates only recent minutes",async()=>{
+  const {id}=await activate(),n={id,generation:1};
+  await reportQuality(db,n,{kind:"setup",upgradeMs:120});
+  await reportQuality(db,n,{kind:"setup",upgradeMs:180});
+  await reportQuality(db,n,{kind:"switch"});await reportQuality(db,n,{kind:"failed"});
+  await db.prepare("INSERT INTO pn_relay_quality(minute,node,generation,failed) VALUES(unixepoch()-900,?,1,10)").bind(id).run();
+  await reportQuality(db,{...n,generation:2},{kind:"failed"});
+  const result=await overview(db,config);
+  expect(result.quality?.rows.find(r=>r.generation===1)).toEqual({
+    node:id,generation:1,samples:2,upgradeMs:150,dnsEarly:0,failed:1,switches:1,early:0});
+  expect(result.quality?.rows.find(r=>r.generation===2)).toMatchObject({samples:0,upgradeMs:null,dnsEarly:0});
+  expect((await readQuality(db,time()+1000))?.rows).toHaveLength(0);
+  expect(await db.prepare("SELECT count(*) n FROM vpn_traffic_hourly").first("n")).toBe(0)
+});
+it("retains the original routing and dashboard on a database awaiting the optional upgrade",async()=>{
+  await activate();await enable();
+  await db.prepare("DROP TABLE pn_udp_retries").run();
+  await db.prepare("DROP TABLE pn_relay_quality").run();
+  try{
+    invalidate(db);
+    expect((await routingTable(db)).nodes).toHaveLength(1);
+    expect((await overview(db,config)).quality).toBeNull();
+  }finally{await run(qualityUpgrade)}
+});
+
+it("checks sequential timeout hints only for the same account, network, hostname and port",()=>{
+  const ip="8.8.4.4",host="example.org",u=crypto.randomUUID();
+  expect(timeoutHint(u,ip,host,443,100,true)).toBe(false);
+  expect(timeoutHint(u,ip,host.toUpperCase(),443,129)).toBe(true);
+  expect(timeoutHint(uuid,ip,host,443,110)).toBe(false);
+  expect(timeoutHint(u,"1.1.1.1",host,443,110)).toBe(false);
+  expect(timeoutHint(u,ip,"other.example.org",443,110)).toBe(false);
+  expect(timeoutHint(u,ip,host,80,110)).toBe(false);
+  expect(timeoutHint(u,ip,host,443,130)).toBe(false)
 });

@@ -175,3 +175,45 @@ it("opens the third address only after both previous dials failed and one was re
   expect(answer).toBe(winner);
   expect(attempts).toEqual([...ips,"9.9.9.9"]);
 });
+
+it("bounds IPv6 reuse by both A NODATA and AAAA lifetimes",async()=>{
+  vi.useFakeTimers({toFake:["Date"]});
+  vi.setSystemTime(100000);
+  const name="aaaa-only.example.org",ip="2606:4700:4700::1111";
+  const lookup=vi.fn(async(input:RequestInfo|URL)=>Response.json(String(input).includes("type=AAAA")?
+    {Status:0,Answer:[{type:28,data:ip,TTL:60}]}:
+    {Status:0,Authority:[{type:6,data:"a b 1 2 3 4 3",TTL:10}]}));
+  expect(await addresses(name,443,lookup)).toEqual([ip]);
+  vi.setSystemTime(102999);
+  expect(await addresses(name,80,lookup)).toEqual([ip]);
+  await expect(addresses(name,25,lookup)).rejects.toThrow("blocked_port");
+  expect(lookup).toHaveBeenCalledTimes(2);
+  vi.setSystemTime(103000);
+  await addresses(name,443,lookup);
+  expect(lookup).toHaveBeenCalledTimes(4);
+});
+
+it("can recover on the third validated IP after TCP timeouts without relaying payload",async()=>{
+  const winner=channel();
+  const dial=vi.fn(async(ip:string)=>{
+    if(ip==="9.9.9.9")return winner;
+    throw Error("TCP connect timeout")
+  });
+  expect(await connectTcp([...ips,"9.9.9.9"],443,new AbortController().signal,dial)).toBe(winner);
+  expect(dial).toHaveBeenCalledTimes(3);
+  expect(winner.write).not.toHaveBeenCalled()
+});
+
+it("bounds a final timeout probe and closes a late winner",async()=>{
+  vi.useFakeTimers();
+  const delayed=Promise.withResolvers<ByteChannel>(),late=channel();
+  const dial=vi.fn(async(ip:string)=>{
+    if(ip==="9.9.9.9")return delayed.promise;
+    throw Error("TCP connect timeout")
+  });
+  const result=expect(connectTcp([...ips,"9.9.9.9"],443,new AbortController().signal,dial)).rejects.toThrow("TCP connect timeout");
+  await vi.advanceTimersByTimeAsync(750);
+  await result;
+  delayed.resolve(late);await vi.advanceTimersByTimeAsync(1);
+  expect(late.close).toHaveBeenCalledOnce()
+});

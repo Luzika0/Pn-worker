@@ -29,6 +29,8 @@ it("remembers only the winning TCP handshake in the current DNS lifetime, per po
     const next=planDial(name,443,ips,flags)!;
     expect(next.ips).toEqual([...ips].reverse());
     expect(next.delay).toBe(150);
+    expect(planDial(name,443,ips,{FLEET_KEY:"fixture"})?.ips).toEqual(next.ips);
+    expect(planDial(name,443,ips,{FLEET_KEY:"fixture",FASTEST_IP_ENABLED:"false"})).toBeUndefined();
     expect(planDial(name,80,ips,flags)?.ips).toEqual(ips);
     expect(planDial(name,443,ips,{ADAPTIVE_TCP_ENABLED:"true"})?.ips).toEqual(ips);
     expect(planDial(name,443,ips,{FASTEST_IP_ENABLED:"true"})?.delay).toBe(250);
@@ -99,4 +101,19 @@ it("keeps non-fleet TCP reader rollout independent of the TCP dial policy",()=>{
     expect(readerPercent({ADAPTIVE_TCP_ENABLED:"true",TCP_READER_PERCENT:"0"})).toBe(0);
     for(const value of ["1","25","100"])expect(readerPercent({TCP_READER_PERCENT:value})).toBe(Number(value));
     for(const value of ["","1.1","101","-1","bad"])expect(readerPercent({TCP_READER_PERCENT:value})).toBe(0);
+});
+
+it("falls back only for a missing fast view and never replays a timed out close",async()=>{
+  for(const absent of [true,false]){
+    const run=vi.fn().mockRejectedValueOnce(Error(absent?"no such table: vpn_close_fast":"D1 timeout")).mockResolvedValueOnce({});
+    const prepare=vi.fn((_query:string)=>({bind:()=>({run})}));
+    const ledger=new Ledger({prepare} as unknown as D1Database,"sample","8.8.8.8","s");
+    const closing=ledger.release({id:"id",sessionId:"s",generation:1,expiresAt:99,byteBudget:9},{uploadedBytes:1,downloadedBytes:1});
+    if(absent){
+      await closing;
+      expect(prepare.mock.calls[1][0]).toMatch(/^INSERT INTO vpn_close\(/);
+    }else await expect(closing).rejects.toThrow("D1 timeout");
+    expect(run).toHaveBeenCalledTimes(absent?2:1);
+    expect(ledger.finished).toBe(absent)
+  }
 });

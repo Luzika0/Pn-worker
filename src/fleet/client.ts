@@ -266,7 +266,7 @@ function server(n){
   usage.append(el("b",gb(n.used)+" of "+gb(n.allowance)),bar(n.used,n.allowance),
     el("small","Resets "+date(n.reset)+" · "+gb(n.settled)+" VPN payload this billing period"));
   box.append(head,list,usage);
-  if(n.rtt>=750)box.append(el("small","Slow HTTPS health check. This measures the monitoring route. Check VPN Handoff in Workers Logs for customer setup times.","hint"));
+  if(n.rtt>=750)box.append(el("small","Slow HTTPS health check. This measures the monitoring route. Compare with VPS setup in Connection quality.","hint"));
   if(n.installed_limit&&n.installed_limit<n.max_sessions)
     box.append(el("p","Installed limit "+n.installed_limit+". The dashboard allows "+n.max_sessions+". Drain and sync capacity on the host to raise the limit.","warn"));
   const more=el("details",null,"rule"),buttons=el("div",null,"controls");
@@ -313,6 +313,37 @@ function servers(){
   nav.append(row);
   for(const b of $("nodes").querySelectorAll("button"))b.disabled=!data.configured
 }
+// Use the existing fleet refresh. Keep the measurement separate from the
+// scheduled probe and never render an absent latency as a fast connection.
+function renderQuality(){
+  const report=data.quality,rows=$("qualityRows"),header=$("qualityHeader");
+  const entries=report?.rows??[];
+  rows.replaceChildren();
+  const nodes=data.nodes.filter(n=>n.joined&&n.state!=="pending"&&n.state!=="revoked");
+  const visible=nodes.map(n=>({n,r:entries.find(r=>r.node===n.id&&r.generation===n.generation)}));
+  const samples=visible.reduce((a,x)=>a+(x.r?.samples||0),0);
+  const summary=$("qualitySummary");
+  summary.textContent=!report?"Metrics unavailable":!nodes.length?"No enrolled servers":
+    samples?display(samples)+(samples===1?" setup sample":" setup samples"):"Waiting for samples";
+  header.hidden=$("qualityNote").hidden=!report||!nodes.length;
+  if(!report||!nodes.length)return;
+  for(const {n,r} of visible){
+    const row=el("div",null,"qualityRow");
+    const name=el("div",null,"qualityName");
+    name.append(el("strong",n.name),el("small",n.region+" · "+(r?.samples?display(r.samples)+(r.samples===1?" sample":" samples"):"No samples")));
+    row.append(name);
+    const metric=(label,value,issue=false)=>{
+      const cell=el("div",null,"qualityCell");
+      cell.append(el("small",label),el("b",value,issue?"qualityIssue":undefined));row.append(cell)
+    };
+    metric("VPS setup",r?.samples?display(r.upgradeMs)+" ms":"—");
+    metric("Early DNS closes",display(r?.dnsEarly??0),!!r?.dnsEarly);
+    metric("Setup failures",display(r?.failed??0),!!r?.failed);
+    metric("Early UDP 443 closes",display(r?.early??0),!!r?.early);
+    metric("Switched here",display(r?.switches??0));
+    rows.append(row)
+  }
+}
 function render(){
   const {policy:p,capacity:c,forecast:f}=data,original=p.mode==="off",ready=data.nodes.filter(n=>!n.reason).length;
   $("problem").textContent=!data.configured?"Configure the FLEET_KEY Worker secret to enable server registration.":
@@ -333,7 +364,7 @@ function render(){
   metric("VPS availability",ready+" / "+data.nodes.length,c.sessions+" live relay sessions");
   metric("VPS traffic",display(c.load)+" Mbps",display(c.headroom)+" Mbps to 70% load");
   metric("VPS costs",usd(c.spend),"Listed monthly cost");
-  servers();
+  renderQuality();servers();
   const alerts=$("alerts");alerts.replaceChildren();
   if(!data.alerts.length)alerts.append(el("p","No recent alerts."));
   for(const a of data.alerts){

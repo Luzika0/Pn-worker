@@ -42,7 +42,7 @@ export function tcpReader(stream:ReadableStream<Uint8Array>,enabled:boolean){
       else view=bytes.byteLength===capacity?bytes:new Uint8Array(bytes.buffer);
       if(bytes.byteLength>=capacity*3/4){
         small=0;
-        if(capacity<maximum && ++full===4)resize(capacity*2);
+        if(capacity<maximum && ++full===2)resize(capacity*2);
       }else{
         full=0;
         if(bytes.byteLength>capacity/4)small=0;

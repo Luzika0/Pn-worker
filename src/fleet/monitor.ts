@@ -68,6 +68,10 @@ export async function monitor(db:D1Database,env:FleetEnv,now=time()){
   await db.prepare("DELETE FROM pn_tcp_handoffs WHERE expires<=unixepoch()").run().catch(()=>{});
   await db.prepare("DELETE FROM pn_tcp_retries WHERE expires<=unixepoch()").run().catch(()=>{});
   await db.prepare("DELETE FROM pn_tcp_pending WHERE expires<=unixepoch()").run().catch(()=>{});
+  await db.batch([
+    db.prepare("DELETE FROM pn_udp_retries WHERE expires<=unixepoch()"),
+    db.prepare("DELETE FROM pn_relay_quality WHERE minute<unixepoch()-3600")
+  ]).catch(()=>{});
   if(s.revision)s=await measureContainer(db,s,now);
   const p=s.policy,hour=Math.floor(now/3600)*3600;
   // Bound scheduled requests. Prioritize the oldest checks. Nodes without

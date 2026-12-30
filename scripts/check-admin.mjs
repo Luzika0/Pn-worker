@@ -138,6 +138,10 @@ async function checkPortal(){
   await p.evaluate(()=>Promise.all([window.directoryTimers[0].fn(),window.directoryTimers[0].fn()]));
   assert.deepEqual(directoryReads,["admin/live"]);
   directoryReads.length=0;
+  for(let i=0;i<2;i++){
+    await p.evaluate(()=>window.directoryTimers[0].fn());
+    assert.deepEqual(directoryReads,["admin/live"]);directoryReads.length=0;
+  }
   await p.evaluate(()=>window.directoryTimers[0].fn());
   assert.deepEqual(directoryReads.sort(),["admin/accounts","admin/live","admin/members"]);
   directoryReads.length=0;

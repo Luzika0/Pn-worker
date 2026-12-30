@@ -1,3 +1,4 @@
+import type {UdpHint} from "./quality";
 import {classifyHost,type Profile} from "./profiles";
 import {sampleDiagnostic} from "../network/diagnostics";
 import {billingPeriod} from "../network/traffic";
@@ -167,26 +168,33 @@ const losses=new Map<number,{name:string;until:number;repeated:boolean}>();
 export function tcpPreference(s:Snapshot,caller:string,colo:string,containerKey:string,profile?:Profile){
   return relayPreference(s,caller,colo,containerKey,profile,false)
 }
-export function udp443Preference(s:Snapshot,caller:string,colo:string,containerKey:string,profile?:Profile){
-  if(profile||s.nodes.length<2)return;
-  return relayPreference(s,caller,colo,containerKey,profile,true)
+export function udp443Preference(s:Snapshot,caller:string,colo:string,containerKey:string,profile?:Profile,shared?:UdpHint,dns=false){
+  if(profile)return;
+  return relayPreference(s,caller,colo,containerKey,profile,true,shared,dns)
 }
-function relayPreference(s:Snapshot,caller:string,colo:string,containerKey:string,profile:Profile|undefined,udp:boolean){
+function relayPreference(s:Snapshot,caller:string,colo:string,containerKey:string,profile:Profile|undefined,udp:boolean,shared?:UdpHint,dns=false){
   const p=s.policy;
   if(p.mode==="off"||profile==="payment"||profile==="game"&&p.gameTarget!=="auto"||
     p.mode!=="vps-only"&&hash("canary:"+caller)*100>=p.canary)return;
-  const key=hash((udp?"udp443:":"loss:")+s.revision+":"+colo+":"+caller);
-  const backend=(target:Target)=>target?.id??containerKey;
+  const key=hash((dns?"dns:":udp?"udp443:":"loss:")+s.revision+":"+colo+":"+caller);
+  const backend=(target:Target)=>target?(udp?target.id+":"+target.generation:target.id):containerKey;
+  let alternate:string|undefined;
   return {
+    switched(target:Target){return !!target&&target.id===alternate},
     order(order:Target[],now=time()){
       const last=losses.get(key);
-      if(order.length>1&&last?.repeated&&last.until>now&&last.name===backend(order[0])){
+      alternate=undefined;
+      const first=order[0];
+      const local=(!!first||!udp)&&last?.repeated&&last.until>now&&last.name===backend(first);
+      const recent=shared&&first&&shared.expires>now&&shared.node===first.id&&shared.generation===first.generation;
+      if(order.length>1&&(local||recent)){
         if(udp){
           // Never turn a UDP failure into an extra Container attempt or
           // route around a pinned choice. Only swap two eligible VPSs.
           if(!order[0]||!order[1])return order;
-          const suppressed=sampleDiagnostic("udp443-switch:"+last.name+":"+colo);
-          if(suppressed!==undefined)console.info("[VPN Relay] UDP 443 alternate",{colo,suppressed});
+          alternate=order[1].id;
+          const suppressed=sampleDiagnostic((dns?"dns-switch:":"udp443-switch:")+order[0].id+":"+colo);
+          if(suppressed!==undefined)console.info(dns?"[VPN Relay] DNS alternate":"[VPN Relay] UDP 443 alternate",{colo,suppressed});
           return [order[1],order[0],...order.slice(2)]
         }
         return [...order.slice(1),order[0]];
@@ -200,6 +208,7 @@ function relayPreference(s:Snapshot,caller:string,colo:string,containerKey:strin
       const repeated=!!last&&last.name===name&&last.until>now;
       if(losses.size>=2048&&!last)losses.delete(losses.keys().next().value!);
       losses.set(key,{name,until:now+15,repeated});
+      return true
     }
   };
 }
@@ -301,4 +310,19 @@ export function learnedRoute(db:D1Database,s:Snapshot,caller:string,ip:string){
   const entry=hints.get(db)?.get(hintKey(caller,ip));
   if(entry&&entry.revision===s.revision&&entry.until>time()&&
     (entry.profile==="payment"?s.policy.paymentContainer:s.policy.mode!=="off"))return entry.profile
+}
+
+// A customer who retries sequentially can have no open meter IP at each
+// snapshot. A recent timeout only requests an exact D1 check. The local
+// hash cannot reject a connection or authorize a different destination.
+const recentTimeouts=new Map<number,number>();
+export function timeoutHint(uuid:string,ip:string,host:string,port:number,now=time(),observed=false){
+  if(!observed&&!recentTimeouts.size)return false;
+  const key=hash("timeout:"+uuid+":"+ip+":"+port+":"+host.toLowerCase());
+  const until=recentTimeouts.get(key)??0;
+  if(observed){
+    if(!until&&recentTimeouts.size>=512)recentTimeouts.delete(recentTimeouts.keys().next().value!);
+    recentTimeouts.set(key,now+30)
+  }else if(until&&until<=now)recentTimeouts.delete(key);
+  return until>now
 }

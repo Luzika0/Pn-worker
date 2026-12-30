@@ -492,14 +492,14 @@ $("createForm").onsubmit=action(async()=>{
 });
 $("refresh").onclick=action(()=>view==="business"?loadReport():Promise.all([load(),loadTraffic()]));
 // Full directory loads already include live IPs. Keep only one poll clock.
-let fullRefresh=false;
+let ticks=0;
 function pollDirectory(full){
   if(!active||loading||polling||document.hidden||$("directory").hidden)return;
-  fullRefresh=!full;
+  ticks=full?0:ticks+1;
   if(full)return load().catch(error);
   return refreshLive();
 }
 document.addEventListener("visibilitychange",()=>pollDirectory(true));
-setInterval(()=>pollDirectory(fullRefresh),15000);
+setInterval(()=>pollDirectory(ticks>=3),15000);
 boot().catch(e=>{if(e.status!==401){if(!active)signOut();notice(e.message)}});
 `;

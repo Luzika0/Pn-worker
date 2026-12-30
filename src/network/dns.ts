@@ -47,16 +47,21 @@ export async function addresses(host: string, port: number,
     if (denied) throw Error(denied);
     const ip = canonicalIp(host);
     if (ip) return [ip];
+    // Exact keys here have passed URL validation on insertion. Keep the
+    // per-port checks even on hits, without rebuilding a URL on every dial.
+    const name=host.toLowerCase();
+    const saved=cache.get(name);
+    if(saved){
+        if(saved.until>Date.now()&&saved.ips.every(value=>isAllowedDestination(value,port))){
+            if(cache.size>=MAX_NAMES){cache.delete(name);cache.set(name,saved)}
+            return saved.ips.slice();
+        }
+        cache.delete(name);
+    }
     try {
         if (new URL("https://" + host).hostname !== host.toLowerCase()) throw Error();
     } catch { throw Error("Ambiguous destination"); }
 
-    const name = host.toLowerCase();
-    const saved = cache.get(name);
-    if (saved) {
-        if (saved.until > Date.now() && saved.ips.every(value=>isAllowedDestination(value,port))) return [...saved.ips];
-        cache.delete(name);
-    }
 
     const negative=negatives.get(name);
     if (negative) {
@@ -90,9 +95,9 @@ export async function addresses(host: string, port: number,
         if (!ips.size) throw Error("Blocked DNS result");
         const selected = [...ips].slice(0,3);
         negatives.delete(name);
-        // An IPv6 fallback depends on the preceding empty A reply. Avoid
-        // persisting that negative result beyond this request.
-        const until = started + (type===1 ? lifetime(data.Answer!,r.headers) : 0);
+        // An IPv6 answer also depends on the earlier A NODATA proof.
+        // Missing SOA, no-store, or an expired chain precludes reuse.
+        const until = Math.min(validUntil,started+lifetime(data.Answer!,r.headers));
         if (until > Date.now()) {
             if (cache.size >= MAX_NAMES) cache.delete(cache.keys().next().value!);
             cache.set(name,{until,ips:[...selected]});
@@ -111,7 +116,7 @@ export type DialPlan = { ips:string[]; delay:number; won(ip:string,ms:number):vo
 // Learn from the first successful handshake. A delayed loser or a late
 // completion for an expired/replaced DNS answer must never update the next one.
 export function planDial(host:string,port:number,ips:string[],options:NetworkOptions):DialPlan|undefined {
-    const prefer = options.FASTEST_IP_ENABLED === "true";
+    const prefer = options.FASTEST_IP_ENABLED === "true" || (options.FASTEST_IP_ENABLED===undefined && !!options.FLEET_KEY);
     const adaptive = options.ADAPTIVE_TCP_ENABLED === "true";
     if ((!prefer && !adaptive) || ips.length < 2) return;
     const name = host.toLowerCase();

@@ -51,6 +51,32 @@ details[open] summary{margin-bottom:12px}.rule{padding-top:13px;border-top:1px s
 #alerts{max-height:310px;overflow:auto}
 #alerts>div{border-bottom:1px solid var(--edge);padding:9px 0}
 #alerts time{display:block;color:var(--sub)}
+#quality{display:grid;gap:12px}
+#quality .line h2{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#quality h2 span{font-size:12px;letter-spacing:0}
+#qualityHeader,.qualityRow{display:grid;grid-template-columns:minmax(130px,1.6fr) repeat(5,minmax(0,1fr));gap:12px;align-items:center}
+#qualityHeader{font-size:13px;color:var(--sub);font-weight:700}
+.qualityRow{border-top:1px solid var(--edge);padding:12px 0}
+.qualityRow:last-child{padding-bottom:0}
+.qualityName small{display:block}.qualityCell{font-variant-numeric:tabular-nums}
+.qualityCell small{display:none}
+.qualityIssue{color:#93460c;background:#fff2dc;border-radius:8px;padding:2px 8px}
+#qualityNote{border-top:1px solid var(--edge);padding-top:10px}
+@media(max-width:860px){
+ #qualityHeader{display:none}
+ .qualityRow{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 8px;align-items:start}
+ .qualityName{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px}
+ .qualityCell small{display:block;font-size:12px;margin-bottom:3px}
+}
+@media(max-width:480px){
+ .qualityRow{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .qualityCell{grid-column:span 2}
+ .qualityCell:nth-child(2),.qualityCell:nth-child(3){grid-column:span 3}
+}
+@media(max-width:340px){
+ .qualityRow{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .qualityRow .qualityCell:nth-child(n){grid-column:span 1}
+}
 #bars{display:flex;align-items:flex-end;height:95px;border-bottom:1px solid var(--edge);gap:3px}
 #bars svg{height:100%;width:100%}
 label{display:grid;gap:5px;min-width:0;font-weight:650;font-size:14px}
@@ -81,6 +107,12 @@ export function fleetPage(){
 <div class="line"><div class="row"><span class="badge" id="mode">Loading…</span><span id="updated" class="hint"></span></div>
 <div class="row"><label class="row"><input id="live" type="checkbox" checked>Refresh every 30s</label><button id="refresh">Refresh</button></div></div>
 <p class="hint" id="profileSummary"></p><div class="stats" id="stats"></div>
+<section id="quality" aria-labelledby="qualityTitle">
+<div class="line"><h2 id="qualityTitle">Connection quality <span class="badge neutral">Last 15 min</span></h2><small id="qualitySummary">Loading…</small></div>
+<div id="qualityHeader" hidden><span>Server</span><span>VPS setup</span><span>Early DNS closes</span><span>Setup failures</span><span>Early UDP 443 closes</span><span>Switched here</span></div>
+<div id="qualityRows"></div>
+<small id="qualityNote" hidden>Setup averages a 1% sample of successful relay upgrades. Early closes count abnormal VPS disconnects before a reply in the first second on DNS or UDP 443. Switches count new connections received after repeated losses.</small>
+</section>
 <section class="stack"><div class="line"><h2>Relay servers</h2>
 <div class="controls"><input type="search" id="search" placeholder="Name, host or region" aria-label="Find servers">
 <select id="filter" aria-label="Filter servers"><option value="">All servers</option><option value="ok">Ready</option><option value="issue">Needs attention</option><option value="pending">Pending</option><option value="standby">Standby</option><option value="drain">Draining</option></select></div></div>

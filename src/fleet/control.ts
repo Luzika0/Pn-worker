@@ -1,3 +1,4 @@
+import {readQuality} from "./quality";
 import {UUID} from "../portal/plans";
 import {billingPeriod} from "../network/traffic";
 import {canonicalIp,isAllowedDestination} from "../security/destination";
@@ -152,7 +153,7 @@ export function capacity(s:Snapshot,now:number){
 export async function overview(db:D1Database,env:FleetEnv){
   const now=time();
   const s=await snapshot(db);
-  const [events,hours,totals,orders,tcp]=await db.batch([
+  const [[events,hours,totals,orders,tcp],quality]=await Promise.all([db.batch([
     db.prepare("SELECT at,kind,message FROM pn_events WHERE kind!='sample' ORDER BY at DESC LIMIT 25"),
     db.prepare("SELECT * FROM pn_capacity WHERE hour>=? ORDER BY hour").bind(now-7*86400),
     db.prepare(`SELECT substr(route,5,24) id,sum(uploaded+downloaded) AS bytes,
@@ -166,13 +167,13 @@ export async function overview(db:D1Database,env:FleetEnv){
       coalesce(sum(uploaded+downloaded),0) AS total FROM vpn_traffic_hourly
       WHERE hour=? AND (route IN ('tcp','tcp-fallback') OR route LIKE 'vps:%:tcp' OR route LIKE 'vps:%:tcp-fallback')`)
       .bind(Math.floor(now/3600)*3600)
-  ]);
+  ]),readQuality(db,now)]);
   const usage=new Map((totals.results as {id:string;bytes:number;tcp:number}[]).map(r=>[r.id,r]));
   const nodes=s.nodes.map(n=>({...n,used:cycleUsage(n,now),reason:unavailable(n,s.policy,now),
     settled:usage.get(n.id)?.bytes??0,tcpOffloaded:usage.get(n.id)?.tcp??0,reset:billingPeriod(now,n.billing_day).end}));
   // Keep exceptions out of the policy echoed on every dashboard save.
   const {hybridRules,...policy}=s.policy;
-  return {...s,tcpHour:tcp.results[0],policy,hybridRules,maxHybridRules,nodes,now,release,alerts:events.results,hours:hours.results,orders:orders.results,
+  return {...s,quality,tcpHour:tcp.results[0],policy,hybridRules,maxHybridRules,nodes,now,release,alerts:events.results,hours:hours.results,orders:orders.results,
     capacity:capacity(s,now),containerDrain:exhausted(s,now),dns:dnsReady(env),provider:providerReady(env),configured:configured(env)}
 }
 async function updateHybridRule(db:D1Database,rules:HybridRules,input:unknown){
