@@ -505,3 +505,55 @@ it("limits background verification concurrency and keeps processing after indivi
   expect(failed).toBe(5);
   expect(visits).toEqual([0,1,2,3,4,5,6,7,8,9]);
 });
+
+// Dashboard timestamped webhooks must authenticate before ignoring synthetic
+// events. Use only a synthetic secret and keep real merchant data out of tests.
+async function timestamped(raw:string, timestamp:number, signRaw=false){
+  const enc=new TextEncoder();
+  const key=await crypto.subtle.importKey("raw",enc.encode(config.KHPAY_WEBHOOK_SECRET),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  const digest=hex(new Uint8Array(await crypto.subtle.sign("HMAC",key,enc.encode(signRaw?raw:timestamp+"."+raw))));
+  return "t="+timestamp+",v1="+digest;
+}
+function timestampedRequest(raw:string,signature:string){
+  return handlePortal(new Request(origin+webhookPath,{method:"POST",headers:{"Content-Type":"application/json","X-KHPAY-Signature":signature},body:raw}),config);
+}
+it("authenticates dashboard test.ping without requesting KHPAY or granting an entitlement",async()=>{
+  const t=Math.floor(Date.now()/1000);
+  const raw=JSON.stringify({event:"test.ping",data:{test:true,transaction_id:"TEST_FIXTURE",amount:"1.00",currency:"USD"},timestamp:t});
+  for(const signRaw of [false,true]){
+    const signature=await timestamped(raw,t,signRaw);
+    expect((await timestampedRequest(raw,signature)).status).toBe(200);
+    expect((await timestampedRequest(raw+" ",signature)).status).toBe(401);
+  }
+  expect(calls).toEqual([]);
+  expect(await managed()).toBeNull();
+  expect(await db.prepare("SELECT count(*) n FROM portal_checkouts").first("n")).toBe(0);
+});
+it("rejects stale, future, malformed and unsigned timestamp envelopes",async()=>{
+  const t=Math.floor(Date.now()/1000);
+  const raw=JSON.stringify({event:"test.ping",timestamp:t});
+  const valid=await timestamped(raw,t);
+  for(const sig of ["t="+t+",v1="+"0".repeat(64),valid+",v1="+"0".repeat(64),valid.replace("t="+t,"t="+(t+1)),await timestamped(raw,t-301),await timestamped(raw,t+301), "t="+t]){
+    expect((await timestampedRequest(raw,sig)).status).toBe(401);
+  }
+  const noTime=JSON.stringify({event:"test.ping"});
+  expect((await timestampedRequest(noTime,await timestamped(noTime,t,true))).status).toBe(401);
+  expect((await timestampedRequest(raw,await timestamped(raw,t+1,true))).status).toBe(401);
+  expect(calls).toEqual([]);
+  expect(await managed()).toBeNull();
+});
+it("verifies timestamped paid events server-side, checks amount, and settles only once",async()=>{
+  const {id}=await start();
+  const t=Math.floor(Date.now()/1000);
+  const payload=(amount:number)=>JSON.stringify({event:"payment.paid",data:{transaction_id:tx,amount,currency:"USD",metadata:{order_id:id},status:"paid"},timestamp:t});
+  const wrong=payload(1.50);
+  expect((await timestampedRequest(wrong,await timestamped(wrong,t))).status).toBe(409);
+  const raw=payload(0.89),sig=await timestamped(raw,t);
+  status={...statuses,paid:false,action:"scanned",status:"pending"};
+  expect((await timestampedRequest(raw,sig)).status).toBe(503);
+  expect(await managed()).toBeNull();
+  status=statuses;
+  expect((await timestampedRequest(raw,sig)).status).toBe(200);
+  expect((await timestampedRequest(raw,await timestamped(raw,t,true))).status).toBe(200);
+  expect(await managed()).toMatchObject({revision:1});
+});

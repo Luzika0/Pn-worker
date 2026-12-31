@@ -164,17 +164,38 @@ export async function expire(merchant:Merchant,tx:string){
   if(result.success!==true && result.status!=="expired" && result.expired!==true)throw invalid();
 }
 
-// Both the flat callback and registered webhook sign the exact request bytes.
+// Keep the documented raw-body signatures. The dashboard also sends
+// a timestamped t=...,v1=... envelope. Never trust an unsigned timestamp.
+const signatureWindowSeconds=300;
 export async function signedEvent(headers:Headers,raw:Uint8Array<ArrayBuffer>,secret:string){
   const signature=headers.get("X-KHPAY-Signature")??headers.get("X-Webhook-Signature")?.replace(/^sha256=/,"");
   const reject=()=>new HttpError(401,"Invalid KHPAY signature");
-  if(!secret||!signature||!/^[a-f0-9]{64}$/i.test(signature))throw reject();
+  if(!secret||!signature)throw reject();
+  const envelope=/^t=([1-9][0-9]{9}),[ \t]*v1=([a-f0-9]{64})$/i.exec(signature);
+  const digest=envelope?.[2]??signature;
+  if(!/^[a-f0-9]{64}$/i.test(digest))throw reject();
   const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
-  const bytes=Uint8Array.from(signature.match(/../g)!,pair=>parseInt(pair,16));
-  if(!await crypto.subtle.verify("HMAC",key,bytes,raw))throw reject();
+  const bytes=Uint8Array.from(digest.match(/../g)!,pair=>parseInt(pair,16));
+  const verify=(payload:Uint8Array<ArrayBuffer>)=>crypto.subtle.verify("HMAC",key,bytes,payload);
+  let bodyTimestampRequired=false;
+  if(envelope){
+    const timestamp=Number(envelope[1]);
+    if(Math.abs(Math.floor(Date.now()/1000)-timestamp)>signatureWindowSeconds)throw reject();
+    const prefix=new TextEncoder().encode(envelope[1]+".");
+    const payload=new Uint8Array(prefix.length+raw.length);
+    payload.set(prefix);payload.set(raw,prefix.length);
+    if(!await verify(payload)){
+      // The public KHPAY docs also describe signing raw bytes only. This
+      // variant is safe inside an envelope only if the signed JSON itself
+      // contains the same timestamp, so it cannot be rewritten to replay it.
+      if(!await verify(raw))throw reject();
+      bodyTimestampRequired=true;
+    }
+  }else if(!await verify(raw))throw reject();
   let body:unknown;
   try{body=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw));}
   catch{throw new HttpError(400,"Invalid webhook JSON");}
+  if(bodyTimestampRequired&&(!object(body)||body.timestamp!==Number(envelope![1])))throw reject();
   if(!object(body)||typeof body.event!=="string")throw new HttpError(400,"Missing event");
   if(body.event!=="payment.paid" && body.event!=="payment.expired")return null;
   const data=object(body.data)?body.data:body;
