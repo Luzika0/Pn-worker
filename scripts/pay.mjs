@@ -33,7 +33,13 @@ function setup(t) {
     globalThis.fetch = originFetch;
     sql.close();
   });
-  for (const file of ["schema.sql", "upgrade-pncam-pay.sql", "upgrade-pncam-pay.sql"])
+  for (const file of [
+    "schema.sql",
+    "upgrade-pncam-pay.sql",
+    "upgrade-pncam-pay.sql",
+    "upgrade-pncam-pay-v2.sql",
+    "upgrade-pncam-pay-v2.sql",
+  ])
     sql.exec(readFileSync(file, "utf8"));
   sql.exec(`INSERT INTO portal_members(telegram_sub,display_name,created_at) VALUES('42','customer',1),('43','other',1);
  INSERT INTO portal_resellers VALUES('42',1,1);INSERT INTO reseller_price_overrides VALUES('42',22,'a',1);`);
@@ -75,6 +81,7 @@ function setup(t) {
     PORTAL_ORIGIN: base,
     GATEWAY_MODE: "managed",
     PAY_MODE: "live",
+    PAY_AUTO_FULFILL: "true",
     PAY_ABA_KEYS: JSON.stringify({ live: { shop: "fixture" }, sandbox: { shop: "fixture" } }),
     PAY_DESTINATIONS: hook,
     PAY_WRAP_KEY: Buffer.alloc(32, 5).toString("base64"),
@@ -147,8 +154,8 @@ function setup(t) {
   };
   const admin = (p, b, key) => send("/api/portal/admin/pay/" + p, b, key);
   const user = (p, b, key, owner, headers) => send("/api/portal/pay/" + p, b, key, owner, headers);
-  const merchant = (provider = "aba") =>
-    admin("merchants", {
+  const merchant = async (provider = "aba") => {
+    const created = await admin("merchants", {
       name: "Shop",
       account: "shop",
       provider,
@@ -158,6 +165,9 @@ function setup(t) {
           ? { qr: "0002010102121234567890" }
           : {}),
     });
+    if (provider === "aba") env.PAY_VERIFIED_MERCHANTS = created.id;
+    return created;
+  };
   const buy = (product = "1m", quantity = 1, key = "order-1", manual = false) =>
     user("quote", { product, quantity }).then((q) =>
       user("checkout", { product, quantity, manual, expected_minor: q.amount }, key),
@@ -215,7 +225,7 @@ test("signed QR request uses exact decimal amount, unique reference, base64 call
   assert(!one("SELECT * FROM portal_managed"));
 });
 test("activation and renewal, duplicate hints and concurrent fulfillment", async (t) => {
-  const { merchant, buy, check, db, user, one, calls, sql } = setup(t);
+  const { merchant, buy, check, db, user, one, calls, sql, env } = setup(t);
   await merchant();
   const o = await buy();
   assert.equal((await buy()).id, o.id);
@@ -227,7 +237,7 @@ test("activation and renewal, duplicate hints and concurrent fulfillment", async
   assert.equal(calls.length, 2);
   const first = one("SELECT * FROM portal_managed");
   assert(first);
-  await Promise.all([pay.fulfill(db, o.id), pay.fulfill(db, o.id)]);
+  await Promise.all([pay.fulfill(db, o.id, env), pay.fulfill(db, o.id, env)]);
   assert.equal(one("SELECT quota_epoch n FROM portal_managed").n, 1);
   const renewal = await buy("14d", 1, "order-2");
   await check(renewal.id);
@@ -416,6 +426,7 @@ test(
     t.after(() => browser.close());
     const { send, merchant } = setup(t);
     await merchant("manual");
+    await merchant("link");
     const errors = [];
     for (const width of [360, 1280]) {
       const page = await browser.newPage({ viewport: { width, height: 800 } });
@@ -446,6 +457,17 @@ test(
       await page.getByText("Show manual payment").click();
       await page.getByAltText("Payment QR").waitFor();
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.goto(base + "/pay");
+      await page.getByLabel("Payment method").selectOption("link");
+      await page.getByLabel("Product").selectOption("14d");
+      await page.getByText("Review price").click();
+      await page.getByText("Continue with PayWay").click();
+      await page.getByRole("button", { name: "Copy amount" }).waitFor();
+      assert.equal(
+        await page.getByRole("link", { name: "Open payment page" }).getAttribute("href"),
+        "https://link.payway.com.kh/abcdef",
+      );
+      assert.equal(await page.getByAltText("Payment QR").count(), 0);
       await page.goto(base + "/admin/pay");
       for (const [tab, heading] of [
         ["Overview", "Revenue"],
@@ -511,4 +533,132 @@ test("external orders are unique per key across idempotency keys and cannot gran
   assert.equal(paid.status, "paid");
   assert.equal(paid.product, "api");
   assert(!one("SELECT 1 FROM pay_ip_allocations"));
+});
+
+test("link checkout has a separate observed capability, exact USD amount and no provider requests", async (t) => {
+  const { merchant, admin, user, one, upload, env, calls } = setup(t);
+  const m = await merchant("link");
+  const path = "merchants/" + m.id + "/test";
+  const inspect = () => admin("merchants").then((rows) => rows[0]);
+  assert.equal((await inspect()).checks.reachability, "Unconfirmed");
+  assert.equal((await admin(path, {})).network_tested, false);
+  assert.equal((await inspect()).checks.reachability, "Unconfirmed");
+  await admin(path, { kind: "observation", reachable: false, amount_entry: false });
+  assert.deepEqual(await user("methods"), []);
+  const b = { product: "1m", quantity: 1, method: "link", expected_minor: 149 };
+  await assert.rejects(user("checkout", b), /eligible/);
+  await admin(path, { kind: "observation", reachable: true, amount_entry: true, currency: "USD" });
+  const observation = await inspect();
+  assert.equal(observation.checks.verification, "Manual only");
+  assert.equal(observation.checks.amount, "Observed by admin · USD");
+  assert.deepEqual(await user("methods"), ["link"]);
+  const o = await user("checkout", b);
+  assert.equal(o.amount_to_enter, "1.49");
+  assert.equal(o.payment_id, o.id);
+  assert.equal(o.transaction_id, null);
+  assert.equal(o.qr_code, null);
+  assert.equal(o.qr_image, null);
+  assert.equal(o.expires_scope, "local_order");
+  assert.equal(o.payment_url, "https://link.payway.com.kh/abcdef");
+  await user("callback/aba", { tran_id: o.id, paid: true });
+  await upload(o.id);
+  assert.equal((await user("orders/" + o.id)).status, "requires_review");
+  assert(!one("SELECT * FROM portal_managed"));
+  env.PAY_AUTO_FULFILL = "false";
+  const result = await admin("orders/" + o.id + "/approve", {
+    confirm: true,
+    merchant_id: m.id,
+    reference: "bank12345",
+    reason: "Bank statement verified",
+    amount_minor: 149,
+    currency: "USD",
+  });
+  assert.equal(result.fulfillment, "fulfilled");
+  assert.equal(calls.length, 0);
+  assert.equal((await inspect()).generation, null);
+});
+for (const gate of ["off", "wrong merchant", "disabled merchant"]) {
+  test("payment stays on hold when release gate is " + gate, async (t) => {
+    const { merchant, env, buy, check, one, sql, db, admin } = setup(t);
+    const m = await merchant();
+    const o = await buy();
+    if (gate === "off") delete env.PAY_AUTO_FULFILL;
+    if (gate === "wrong merchant") env.PAY_VERIFIED_MERCHANTS = "different";
+    if (gate === "disabled merchant") sql.exec("UPDATE pay_merchants SET enabled=0");
+    const verified = await check(o.id);
+    assert.equal(verified.status, "paid");
+    assert.equal(verified.fulfillment, "requires_review");
+    assert(!one("SELECT 1 FROM portal_managed"));
+    sql.exec("UPDATE pay_orders SET fulfillment='not_fulfilled'");
+    await pay.reconcilePay(db, env);
+    assert.equal(one("SELECT fulfillment FROM pay_orders").fulfillment, "requires_review");
+    assert(!one("SELECT 1 FROM portal_managed"));
+    env.PAY_AUTO_FULFILL = "true";
+    env.PAY_VERIFIED_MERCHANTS = m.id;
+    await pay.reconcilePay(db, env);
+    assert(!one("SELECT 1 FROM portal_managed"));
+    const confirmed = await admin("orders/" + o.id + "/retry", {
+      reason: "Operator verified standalone payment record",
+      confirm: true,
+    });
+    assert.equal(confirmed.fulfillment, "fulfilled");
+  });
+}
+test("no merchant echo means no paid event or automatic access", async (t) => {
+  const { merchant, sim, check, buy, one } = setup(t);
+  await merchant();
+  sim.change.merchant_id = undefined;
+  const o = await check((await buy()).id);
+  assert.equal(o.status, "requires_review");
+  assert(!one("SELECT 1 FROM portal_managed"));
+  assert(!one("SELECT 1 FROM pay_events WHERE kind='payment.paid'"));
+});
+test("isolated sandbox QR and status tests reject production and unrelated references", async (t) => {
+  const { admin, env, merchant, calls, sql, one } = setup(t);
+  const m = await merchant(),
+    path = "merchants/" + m.id + "/test";
+  await assert.rejects(admin(path, { kind: "qr" }), /sandbox/);
+  assert.equal(calls.length, 0);
+  env.PAY_MODE = "sandbox";
+  const o = await admin(path, { kind: "qr" });
+  assert.equal(o.status, "pending");
+  assert.equal(o.verified, false);
+  assert(o.qr_image);
+  await assert.rejects(admin(path, { kind: "qr" }, "fresh-key"), /open sandbox/);
+  await assert.rejects(
+    admin(path, { kind: "verify", order_id: "01234567890123456789" }),
+    /not found/,
+  );
+  sql.exec("UPDATE pay_orders SET next_check=0");
+  const v = await admin(path, { kind: "verify", order_id: o.id });
+  assert.equal(v.verified, true);
+  assert.equal(v.fulfillment, "not_fulfilled");
+  assert(calls.every((c) => c.url.startsWith("https://checkout-sandbox.payway.com.kh/")));
+  assert(!one("SELECT 1 FROM portal_managed"));
+});
+test("payment method selection prevents silent replacement and skips disabled fallback", async (t) => {
+  const { env, user, merchant, calls } = setup(t);
+  await merchant("manual");
+  await merchant("link");
+  await merchant("aba");
+  assert.deepEqual(new Set(await user("methods")), new Set(["auto", "manual", "link"]));
+  env.PAY_MANUAL_ENABLED = "false";
+  assert.deepEqual(await user("methods"), ["auto"]);
+  await assert.rejects(
+    user("checkout", { product: "14d", method: "link", expected_minor: 89 }),
+    /eligible/,
+  );
+  assert.equal(calls.length, 0);
+});
+test("earlier provider deadline shortens the visible QR lifetime", async (t) => {
+  const { merchant, buy, sim, user, sql } = setup(t);
+  await merchant();
+  sim.qr = { expires_in: 90 };
+  const o = await buy();
+  assert.equal(o.expires_at - o.created_at, 90);
+  sql.exec("UPDATE pay_orders SET expires=unixepoch()-1");
+  const old = await user("orders/" + o.id);
+  assert.equal(old.status, "expired");
+  assert(!old.qr_code);
+  assert(!old.qr_image);
 });

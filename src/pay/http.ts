@@ -12,7 +12,7 @@ import { sha256 } from "../portal/crypto";
 import { HttpError } from "../portal/accounts";
 import { sweep } from "../portal/reconciliation";
 import { keyAuth, ping, deliver } from "./developer";
-import { create, quote, find, refresh, present, fulfill } from "./orders";
+import { methods, create, quote, find, refresh, present, fulfill } from "./orders";
 import { admin } from "./admin";
 import { cleanup, upload } from "./evidence";
 import { provider } from "./providers";
@@ -117,6 +117,7 @@ async function route(db: D1Database, env: PayEnv, r: Request, auth: Auth) {
   }
   if (api && path === "webhooks/test" && post)
     return reply(await ping(db, owner, str((await auth.read()).hook)));
+  if (!api && get && path === "methods") return reply(await methods(db, env));
   if (!api && path === "quote" && post) return reply(await quote(db, owner, await auth.read()));
   if (post && path === (api ? "payments" : "checkout")) {
     const b = await auth.read();
@@ -177,7 +178,7 @@ export async function reconcilePay(db: D1Database, env: PayEnv) {
     deliver(db, env),
     sweep(due.results, async ({ id }) => {
       const o = await find(db, id);
-      if (o.state === "paid") await fulfill(db, id);
+      if (o.state === "paid") await fulfill(db, id, env);
       else await refresh(db, env, o);
     }),
   ]);

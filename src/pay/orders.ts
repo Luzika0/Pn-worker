@@ -14,7 +14,8 @@ import {
   audit,
   delay,
 } from "./core";
-import { provider, capabilities, tracked, Busy } from "./providers";
+import { mayRelease } from "./release";
+import { provider, capabilities, tracked, Busy, merchantLink } from "./providers";
 
 export async function quote(db: D1Database, owner: string, b: Body, grant = false) {
   if (owner.startsWith("key:")) {
@@ -79,6 +80,15 @@ export function present(o: Order, show = true) {
   const pending = o.state === "pending" && o.expires > now();
   return {
     id: o.id,
+    payment_id: o.id,
+    verification_method: ["link", "manual"].includes(o.provider)
+      ? "bank_review"
+      : o.provider === "grant"
+        ? "admin"
+        : "provider_check",
+    ...(o.provider === "link"
+      ? { amount_to_enter: money(o.amount, o.currency), expires_scope: "local_order" }
+      : {}),
     order_id: o.client_order ?? o.id,
     transaction_id: o.tx,
     product: o.product,
@@ -91,16 +101,44 @@ export function present(o: Order, show = true) {
     currency: o.currency,
     provider: o.provider,
     merchant_id: o.merchant,
-    status: o.state,
+    status: o.state === "pending" && !pending ? "expired" : o.state,
     fulfillment: o.fulfillment,
     created_at: o.created,
     expires_at: o.expires,
     paid_at: o.paid,
     completed_at: o.completed,
     mode: o.mode,
-    ...(show && pending ? { qr_image: o.image, qr_code: o.payload, payment_url: o.href } : {}),
+    ...(show && pending
+      ? {
+          qr_image: o.image,
+          qr_code: o.payload,
+          payment_url: o.provider === "link" && o.href ? merchantLink(o.href) : o.href,
+        }
+      : {}),
     ...(o.state === "paid" && o.provider !== "grant" ? { receipt: "PN-" + o.id } : {}),
   };
+}
+export async function methods(db: D1Database, env: PayEnv) {
+  const rows = await db
+    .prepare(`SELECT * FROM pay_merchants WHERE enabled=1 AND retry_at<=unixepoch()
+ AND NOT EXISTS(SELECT 1 FROM pay_link_checks c WHERE c.merchant=pay_merchants.id AND c.observed>unixepoch()-86400 AND (c.reachable=0 OR c.amount_entry=0))
+ ORDER BY preferred DESC,priority,id`)
+    .all<Merchant>();
+  return [
+    ...new Set(
+      rows.results
+        .filter((m) => eligible(env, m, "USD"))
+        .map((m) => (m.provider === "link" || m.provider === "manual" ? m.provider : "auto")),
+    ),
+  ];
+}
+function eligible(env: PayEnv, m: Merchant, currency: string) {
+  return (
+    m.currencies.split(",").includes(currency) &&
+    capabilities(env, m).configured &&
+    (m.provider !== "khpay" || env.PAY_KHPAY_FALLBACK === "true") &&
+    (!["manual", "link"].includes(m.provider) || env.PAY_MANUAL_ENABLED !== "false")
+  );
 }
 export async function choose(
   db: D1Database,
@@ -109,22 +147,25 @@ export async function choose(
   currency: string,
   want: unknown,
   manual: boolean,
+  method?: string,
 ) {
   const merchants = await db
     .prepare(`SELECT * FROM pay_merchants WHERE enabled=1 AND retry_at<=unixepoch()
+ AND NOT EXISTS (SELECT 1 FROM pay_link_checks c WHERE c.merchant=pay_merchants.id AND c.observed>unixepoch()-86400 AND (c.reachable=0 OR c.amount_entry=0))
  AND ? BETWEEN min_minor AND max_minor ORDER BY preferred DESC,priority,id`)
     .bind(amount)
     .all<Merchant>();
   const match = merchants.results.filter(
-    (m) =>
-      m.currencies.split(",").includes(currency) &&
-      capabilities(env, m).configured &&
-      (!want || want === "default" || m.id === want),
+    (m) => eligible(env, m, currency) && (!want || want === "default" || m.id === want),
   );
-  const m = match.find((m) => manual !== capabilities(env, m).automatic);
+  const m = match.find((m) =>
+    method === "link" || method === "manual"
+      ? m.provider === method
+      : manual !== capabilities(env, m).automatic,
+  );
   ensure(
     m,
-    !manual && match.length
+    !manual && match.some((m) => !capabilities(env, m).automatic)
       ? "Automatic checkout unavailable. Select manual payment."
       : "No eligible merchant available",
     503,
@@ -154,6 +195,7 @@ export async function create(
       b.merchant_id,
       b.description,
       b.manual,
+      b.method,
       b.reason,
       b.expected_minor,
       admin,
@@ -175,7 +217,7 @@ export async function create(
   const old = await lookup();
   if (old) return replay(old);
   const q = await quote(db, owner, b, !!admin);
-  if (q.product !== "api" && !admin) {
+  if ((q.product !== "api" || owner.startsWith("key:probe:")) && !admin) {
     await db
       .prepare(
         "UPDATE pay_orders SET state='expired',image=NULL,payload=NULL,href=NULL WHERE owner=? AND product=? AND expires<=unixepoch() AND state='pending'",
@@ -186,9 +228,23 @@ export async function create(
   if (!admin && q.product !== "api")
     ensure(b.expected_minor === q.amount, "Price changed. Review the current quote", 409);
   const reason = admin ? str(b.reason, 250) : null;
+  const method = b.method === undefined ? undefined : str(b.method, 8, /^(link|manual|auto)$/);
+  if (b.manual !== undefined)
+    ensure(
+      typeof b.manual === "boolean" && (!method || b.manual === (method !== "auto")),
+      "Conflicting payment method",
+    );
   const m = admin
     ? null
-    : await choose(db, env, q.amount, q.currency, b.merchant_id, b.manual === true);
+    : await choose(
+        db,
+        env,
+        q.amount,
+        q.currency,
+        b.merchant_id,
+        method ? method !== "auto" : b.manual === true,
+        method,
+      );
   const id = randomHex(10),
     created = now();
   const description = q.product === "api" ? str(b.description ?? "Payment", 100) : q.product;
@@ -235,7 +291,7 @@ export async function create(
         )
         .bind("grant:" + id, id),
     ]);
-    await fulfill(db, id);
+    await fulfill(db, id, env);
     return find(db, id);
   }
   try {
@@ -272,7 +328,27 @@ export async function create(
   }
   return find(db, id);
 }
-export async function fulfill(db: D1Database, id: string, retry = false) {
+export async function fulfill(db: D1Database, id: string, env: PayEnv, retry = false) {
+  if (env.PAY_MODE !== "live") return;
+  // Repeat the deployment gate for deferred grants, including V1 rows in flight.
+  if (!retry) {
+    const row = await db
+      .prepare(
+        "SELECT o.provider,m.id,m.enabled FROM pay_orders o LEFT JOIN pay_merchants m ON o.merchant=m.id WHERE o.id=? AND o.state='paid' AND o.fulfillment='not_fulfilled'",
+      )
+      .bind(id)
+      .first<Merchant>();
+    if (!row) return;
+    if (!["grant", "manual", "link"].includes(row.provider) && !mayRelease(env, row)) {
+      await db
+        .prepare(
+          "UPDATE pay_orders SET fulfillment='requires_review' WHERE id=? AND state='paid' AND fulfillment='not_fulfilled'",
+        )
+        .bind(id)
+        .run();
+      return;
+    }
+  }
   try {
     await db
       .prepare(`UPDATE pay_orders SET fulfillment='processing' WHERE id=? AND state='paid' AND mode='live'
@@ -332,11 +408,11 @@ export async function refresh(db: D1Database, env: PayEnv, o: Order) {
     const ref = (o.tx || o.id).toUpperCase();
     const changed = await db
       .prepare(`UPDATE pay_orders SET state='paid',bank_ref=?,paid=unixepoch(),tx=coalesce(tx,id),
- fulfillment=CASE WHEN expires<=unixepoch() OR state!='pending' THEN 'requires_review' ELSE 'not_fulfilled' END,
+ fulfillment=CASE WHEN mode='sandbox' THEN 'not_fulfilled' WHEN ?=0 OR expires<=unixepoch() OR state!='pending' THEN 'requires_review' ELSE 'not_fulfilled' END,
  image=NULL,payload=NULL,href=NULL,next_check=0 WHERE id=? AND state!='paid' RETURNING id`)
-      .bind(ref, o.id)
+      .bind(ref, Number(mayRelease(env, m)), o.id)
       .first();
-    if (changed && o.mode === "live") await fulfill(db, o.id);
+    if (changed && o.mode === "live") await fulfill(db, o.id, env);
   } else if (status !== "pending") {
     await db
       .prepare(
@@ -367,7 +443,7 @@ export async function review(
       409,
     );
     await audit(db, actor, "retry", o.id, reason).run();
-    await fulfill(db, o.id, true);
+    await fulfill(db, o.id, env, true);
     return find(db, o.id);
   }
   const approve = action === "approve";
@@ -415,6 +491,6 @@ export async function review(
     "Already reviewed, missing evidence or duplicate bank reference",
     409,
   );
-  if (approve && o.mode === "live") await fulfill(db, o.id);
+  if (approve && o.mode === "live") await fulfill(db, o.id, env);
   return find(db, o.id);
 }

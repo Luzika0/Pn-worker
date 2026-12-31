@@ -106,16 +106,20 @@ async function checkout(){
  const grid=el(root,'div',null,'grid'),s=card(grid,'Choose a purchase');
  const product=input(s,'Product',[['14 days','14d'],['1 month','1m'],['3 months','3m'],['Extra customer IPs','ips'],['Monthly reseller IPs','reseller']],location.search.includes('reseller')?'reseller':'1m');
  const qty=input(s,'IP quantity','number',1);qty.min=1;qty.max=10000;
- const method=input(s,'Payment method',[['Automatic QR','auto'],['Manual KHQR or payment link','manual']]);
+ const options=await call('methods');
+ const method=input(s,'Payment method',options.map(k=>[{link:'ABA PayWay link · bank review',manual:'Static KHQR · bank review',auto:'Automatic QR'}[k],k]));
+ if(!options.length)el(s,'p','No payment method is available. Check payment history before retrying.');
  const box=el(s,'div');
  function reset(){qty.parentElement.hidden=!['reseller','ips'].includes(product.value);box.replaceChildren()}
  product.onchange=qty.oninput=method.onchange=reset;reset();
  btn(s,'Review price',async()=>{
- const b={product:product.value,quantity:qty.parentElement.hidden?1:Number(qty.value),manual:method.value==='manual'};
+ if(!method.value)throw Error('No payment method available. Contact support.');
+ const b={product:product.value,quantity:qty.parentElement.hidden?1:Number(qty.value),method:method.value};
  const q=await call('quote',b);box.replaceChildren();el(box,'p',q.quantity+' × '+money(q.unit)+' − '+money(q.discount)+' discount');
  if(q.product==='reseller')el(box,'p','Includes '+Math.floor(q.quantity/10)+' bonus IPs. Valid until the first of next month in Cambodia.');
  el(box,'div',money(q.amount),'total');const id=crypto.randomUUID();
- btn(box,b.manual?'Show manual payment':'Create payment QR',async()=>{
+ if(b.method==='link')el(box,'p','Open ABA, enter the exact USD amount, then return here to upload your receipt. Staff will verify your transfer.');
+ btn(box,b.method==='link'?'Continue with PayWay':b.method==='manual'?'Show manual payment':'Create payment QR',async()=>{
  const o=await call('checkout',{...b,expected_minor:q.amount},'POST',{'Idempotency-Key':id});await show(o.id,o);
  },'active')
  });
@@ -128,12 +132,18 @@ async function show(id,o,attempt=0){
  el(s,'p',o.product+' · '+o.quantity+' × '+money(o.unit,o.currency)+' − '+money(o.discount,o.currency)+' discount');
  el(s,'div',o.amount+' '+o.currency,'total');el(s,'p',o.status+' / '+o.fulfillment.replaceAll('_',' '));
  el(s,'small','Reference '+(o.transaction_id||id)+' · '+date(o.created_at));
- if(o.paid_at){el(s,'p','Paid '+date(o.paid_at));btn(s,'Print receipt',()=>print())}
+ if(o.status==='paid'&&o.fulfillment==='requires_review')el(s,'p','Funds confirmed. An administrator must review activation. Please do not pay again.');
+ if(o.paid_at){el(s,'p',(o.provider==='grant'?'Assigned ':'Paid ')+date(o.paid_at));btn(s,'Print receipt',()=>print())}
  const manual=['link','manual'].includes(o.provider);
  if(o.status==='failed')el(s,'p','Payment failed. Review your bank history before starting a new checkout.');
  if(o.status==='requires_review'||o.status==='created')el(s,'p','Awaiting review. Do not pay again. Check your history or contact support.');
  if(o.status==='pending'){
- const clock=el(s,'p');const update=()=>{const left=Math.max(0,o.expires_at-Math.floor(Date.now()/1000));clock.textContent='Expires in '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0');if(!left){s.querySelectorAll('img,.link').forEach(n=>n.remove());clock.textContent='Expired. Refresh to confirm.';clearInterval(tick)}};
+ const clock=el(s,'p');const update=()=>{const left=Math.max(0,o.expires_at-Math.floor(Date.now()/1000));clock.textContent=(o.provider==='link'?'Local order expires in ':'Expires in ')+Math.floor(left/60)+':'+String(left%60).padStart(2,'0');if(!left){s.querySelectorAll('img,.link').forEach(n=>n.remove());clock.textContent='Expired. Refresh to confirm.';clearInterval(tick)}};
+ if(o.provider==='link'){
+ el(s,'p','1. Copy '+o.amount+' and enter it as USD on the ABA page. Check the recipient and exact total before continuing.');
+ btn(s,'Copy amount',async()=>{await navigator.clipboard.writeText(o.amount_to_enter);note.textContent='Amount copied'});
+ el(s,'p','2. Complete payment in ABA. Return here with your bank reference and screenshot.');
+ }
  if(manual)el(s,'p','Verify the merchant and exact amount before paying. Submit the screenshot below for bank review.');
  if(o.qr_image){const img=el(s,'img');img.alt='Payment QR';img.src=o.qr_image}
  if(o.payment_url){const a=el(s,'a','Open payment page','link');a.href=o.payment_url;a.target='_blank';a.rel='noopener noreferrer'}
@@ -151,34 +161,72 @@ async function show(id,o,attempt=0){
  btn(s,'Back to payments',checkout)
 }
 async function openTab(name){
- clear();for(const b of document.querySelectorAll('nav button'))b.classList.toggle('active',b.textContent===name);
+ clear();$('#secret').textContent='';for(const b of document.querySelectorAll('nav button'))b.classList.toggle('active',b.textContent===name);
  if(name==='Transactions')return history(card(root,'Recent payments'));
  if(name==='Overview'){
  const d=await call('metrics');const s=card(root,'Revenue · Cambodia time');
  el(s,'p','Amounts are in minor units. USD uses cents.');table(s,d.sales);
  table(card(root,'By merchant'),d.merchants);
+ el(s,'p','Automatic fulfillment '+(d.auto_fulfill?'restricted to verified merchants':'off')+' · Browser sessions '+d.browser_sessions+' · Payment Container calls '+d.container_requests);
  const a=card(root,'Operations · last 24 hours');table(a,d.last24h.map(x=>({...x,success:Math.round(100*x.succeeded/x.requests)+'%'})));el(a,'p','Worker CPU available in Cloudflare telemetry only. Payment Container calls, duration and fallback are zero by design.');
  const c=card(root,'Needs attention');el(c,'p',(d.backlog.review||0)+' awaiting review · '+(d.backlog.pending||0)+' pending fulfillment');
  btn(c,'Review transactions',()=>openTab('Transactions'));return
  }
  const grid=el(root,'div',null,'grid');
  const change=async(path,b,method='POST',headers={})=>{
- const d=await call(path,b,method,headers);if(d.secret)$('#secret').textContent='Copy this secret now. It is shown once.\n'+d.secret;
- await openTab(name);note.textContent=d.fulfillment?'Order '+d.id+' · '+d.fulfillment.replaceAll('_',' '):'Saved'
+ const d=await call(path,b,method,headers);
+ try{await openTab(name)}finally{if(d.secret)$('#secret').textContent='Copy this secret now. It is shown once.\n'+d.secret}
+ note.textContent=d.fulfillment?'Order '+d.id+' · '+d.fulfillment.replaceAll('_',' '):'Saved'
  };
  if(name==='Merchants'){
  const s=card(grid,'Add a merchant');
  el(s,'p','ABA keys belong in Cloudflare Secrets. A link alone requires manual verification.');
- const fields=[['name','Display name'],['provider','Provider',['aba','link','manual','khpay']],['account','ABA merchant ID'],['link','PayWay link'],['qr','Static KHQR text']];
+ const fields=[['name','Display name'],['provider','Provider',['link','aba','manual','khpay']],['account','ABA merchant ID'],['link','PayWay link'],['qr','Static KHQR text']];
  const limits=[['currencies','Currency',['USD','KHR','USD,KHR']],['priority','Priority (lowest first)','number',10],['min_minor','Minimum in minor units','number',1],['max_minor','Maximum in minor units','number',100000000]];
- form(s,fields.concat(limits),'Add merchant',b=>change('merchants',b));
+ const editor=form(s,fields.concat(limits),'Add merchant',(b,inputs)=>{
+ if(b.provider!=='link')delete b.link;
+ if(b.provider!=='manual')delete b.qr;
+ if(b.provider!=='aba')delete b.account;
+ return change('merchants',b)
+ });
+ const controls=editor.querySelectorAll('input,select');
+ function updateFields(){
+ const k=controls[1].value;
+ for(const [i,v] of [[2,'aba'],[3,'link'],[4,'manual']])controls[i].parentElement.hidden=k!==v;
+ controls[5].disabled=k!=='aba';if(k!=='aba')controls[5].value='USD';
+ }
+ controls[1].onchange=updateFields;updateFields();
  const list=card(grid,'Merchant health');
  for(const m of await call('merchants')){
  const a=el(list,'article');el(a,'b',m.name+' · '+m.provider+(m.preferred?' · Default':''));el(a,'p',m.status+' · '+m.id);
  el(a,'p','QR '+date(m.generation)+' · Check '+date(m.verification)+' · Callback hint '+date(m.callbackHint));
  el(a,'p','Last success '+date(m.last_ok)+' · Average '+(m.requests?Math.round(m.elapsed/m.requests)+' ms':'—'));
  if(m.last_error)el(a,'p',m.last_error);
- const path='merchants/'+m.id;btn(a,'Test',()=>change(path+'/test',{}));btn(a,m.enabled?'Disable':'Enable',()=>change(path,{enabled:!m.enabled},'PATCH'));btn(a,'Make default',()=>change(path,{preferred:true},'PATCH'));
+ const path='merchants/'+m.id;
+ const checks=el(a,'div');
+ for(const [key,value] of Object.entries(m.checks))el(checks,'p',key.charAt(0).toUpperCase()+key.slice(1)+' · '+value);
+ if(m.link){
+ const link=el(a,'a','Inspect in ABA','link');link.href=m.link;link.target='_blank';link.rel='noopener noreferrer';
+ if(m.observed)el(a,'p','Admin observation '+date(m.observed));
+ const observe=async(reachable,amount_entry)=>change(path+'/test',{kind:'observation',reachable,amount_entry,currency:amount_entry?'USD':'unknown'});
+ btn(a,'I saw the USD field',()=>observe(true,true));
+ btn(a,'No custom amount',()=>observe(true,false));
+ btn(a,'Link unavailable',()=>observe(false,false));
+ }
+ btn(a,m.provider==='link'||m.provider==='manual'?'Validate format':'Test connection',async()=>{
+ const response=await call(path+'/test',{});await openTab(name);note.textContent=response.scope+' · '+response.status;
+ });
+ if(m.sandbox&&m.provider==='aba'){
+ const key=crypto.randomUUID();
+ const trial=async kind=>{
+ const result=await call(path+'/test',{kind,order_id:m.sandbox_probe},'POST',{'Idempotency-Key':key});
+ await openTab(name);note.textContent='Sandbox · '+result.id+' · '+result.status+' · '+(result.verified?'Verified':'Payment unconfirmed');
+ if(result.qr_image){const img=el(note,'img');img.alt='Sandbox QR only';img.src=result.qr_image}
+ };
+ btn(a,'Test $1 sandbox QR',()=>trial('qr'));
+ if(m.sandbox_probe)btn(a,'Check sandbox payment',()=>trial('verify'));
+ }
+ btn(a,m.enabled?'Disable':'Enable',()=>change(path,{enabled:!m.enabled},'PATCH'));btn(a,'Make default',()=>change(path,{preferred:true},'PATCH'));
  const det=el(a,'details');el(det,'summary','Edit limits');form(det,limits.map(([k,l,t])=>[k,l,t,m[k]]),'Save limits',b=>change(path,b,'PATCH'))
  }return
  }

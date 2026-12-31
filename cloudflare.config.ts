@@ -16,6 +16,10 @@ const stageOrigin=flags.PN_STAGE_ORIGIN??"";
 if(stage&&(!/^https:\/\/[a-z0-9.-]+$/.test(stageOrigin)||stageOrigin==="https://worker.kh-host.site"))throw Error("Set PN_STAGE_ORIGIN to the isolated staging origin");
 const payBindings=payments?{
         PAY_MODE:bindings.text(stage?"sandbox":"live"),
+        PAY_AUTO_FULFILL:bindings.text(!stage&&flags.PN_PAY_AUTO_FULFILL==="true"?"true":"false"),
+        PAY_VERIFIED_MERCHANTS:bindings.text(stage?"":flags.PN_PAY_VERIFIED_MERCHANTS??""),
+        PAY_MANUAL_ENABLED:bindings.text(flags.PN_PAY_MANUAL==="false"?"false":"true"),
+        PAY_KHPAY_FALLBACK:bindings.text(flags.PN_PAY_KHPAY==="true"?"true":"false"),
         PAY_RECEIPTS:bindings.r2({name:stage?"pn-pay-stage-receipts":"pn-pay-receipts"}),
         PAY_ABA_KEYS:bindings.secret(),PAY_WRAP_KEY:bindings.secret(),
         PAY_DESTINATIONS:bindings.text(flags.PN_PAY_DESTINATIONS??""),

@@ -1,8 +1,10 @@
 // The Worker runs locally with isolated Miniflare D1/R2 and no network or relay.
 import assert from "node:assert/strict";
+import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 
 const folder = ".cloudflare/output/v1/workers/default/";
@@ -32,7 +34,13 @@ const mf = new Miniflare(
 try {
   const db = await mf.getD1Database("PORTAL_DB"),
     parser = new DatabaseSync(":memory:");
-  for (const file of ["schema.sql", "upgrade-pncam-pay.sql", "upgrade-pncam-pay.sql"]) {
+  for (const file of [
+    "schema.sql",
+    "upgrade-pncam-pay.sql",
+    "upgrade-pncam-pay.sql",
+    "upgrade-pncam-pay-v2.sql",
+    "upgrade-pncam-pay-v2.sql",
+  ]) {
     let sql = readFileSync(file, "utf8").trim();
     const batch = [];
     while (sql) {
@@ -67,6 +75,24 @@ try {
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
     "base64",
   );
+  // Local aggregate only. Includes Miniflare's D1 and R2 emulation in the same workerd.
+  const hz = process.platform === "linux" ? Number(execFileSync("getconf", ["CLK_TCK"])) : 0;
+  function workerdTime() {
+    if (!hz) return null;
+    const procs = [];
+    for (const pid of readdirSync("/proc").filter((p) => /^\d+$/.test(p))) {
+      try {
+        const row = readFileSync("/proc/" + pid + "/stat", "utf8");
+        if (!row.includes("(workerd)")) continue;
+        const s = row.slice(row.lastIndexOf(")") + 2).split(" ");
+        if (Number(s[1]) === process.pid) procs.push(Number(s[11]) + Number(s[12]));
+      } catch {
+        /* An unrelated process exited. */
+      }
+    }
+    return procs.length === 1 ? (procs[0] * 1000) / hz : null;
+  }
+  const startingCPU = workerdTime();
   let requests = 0;
   async function send(subject, path, b, status = 200, origin = base, idem = "example-1") {
     const res = await mf.dispatchFetch(base + "/api/portal/" + path, {
@@ -95,11 +121,27 @@ try {
     name: "Local test",
     qr: "0002010102121234567890",
   });
+  const link = await staff("merchants", {
+    provider: "link",
+    name: "Test only",
+    link: "https://link.payway.com.kh/fixture",
+  });
+  await staff("merchants/" + link.id + "/test", {
+    kind: "observation",
+    reachable: true,
+    amount_entry: true,
+    currency: "USD",
+  });
+  assert((await send("42", "pay/methods")).includes("link"));
+  assert.equal(
+    (await staff("merchants")).find((x) => x.id === link.id).checks.verification,
+    "Manual only",
+  );
   const q = await send("42", "pay/quote", { product: "1m" });
   const o = await send("42", "pay/checkout", {
     product: "1m",
     expected_minor: q.amount,
-    manual: true,
+    method: "manual",
   });
   assert.equal(o.status, "pending");
   const p = "orders/" + o.id;
@@ -114,6 +156,7 @@ try {
     merchant_id: m.id,
     confirm: true,
   };
+  await staff(p + "/approve", { ...b, merchant_id: link.id }, 409);
   assert.equal((await staff(p + "/approve", b)).fulfillment, "fulfilled");
   await staff(p + "/approve", b, 409);
   const grant = { owner: "42", product: "ips", quantity: 2, reason: "Local concurrency test" };
@@ -123,7 +166,65 @@ try {
   for (let i = 0; i < 24; i++) await send("43", "pay/quote", { product: "1m" });
   await send("43", "pay/quote", { product: "1m" });
   await send("43", "pay/quote", { product: "1m" }, 429);
-  console.log({ requests, localOnly: true, stats: (await staff("metrics")).last24h });
+  const finalCPU = workerdTime();
+  console.log({
+    requests,
+    localWorkerdCpuMs: startingCPU === null || finalCPU === null ? null : finalCPU - startingCPU,
+    localOnly: true,
+    stats: (await staff("metrics")).last24h,
+  });
+  // ABBA order reduces bias from a warming local emulator. No real customer traffic.
+  const bundled = await build({
+    entryPoints: ["src/network/ledger.ts"],
+    format: "esm",
+    platform: "node",
+    bundle: true,
+    write: false,
+  });
+  const { Ledger } = await import(
+    "data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].contents).toString("base64")
+  );
+  const uuid = await db
+    .prepare("SELECT uuid FROM portal_managed WHERE telegram_sub='42'")
+    .first("uuid");
+  const timings = [[], []];
+  let index = 0;
+  const transfer = async (condition) => {
+    const ledger = new Ledger(db, uuid, "192.0.2.20", "sim-" + ++index);
+    const start = performance.now();
+    const lease = await ledger.issue();
+    if (condition >= 0) timings[condition].push(performance.now() - start);
+    await ledger.release(lease, { uploadedBytes: 10, downloadedBytes: 20 });
+  };
+  for (let i = 0; i < 4; i++) await transfer(-1);
+  for (const condition of [0, 1, 1, 0]) {
+    for (let i = 0; i < 15; i++) {
+      await Promise.all([
+        transfer(condition),
+        condition ? send("42", i % 2 === 0 ? "pay/methods" : "pay/transactions") : null,
+      ]);
+    }
+  }
+  assert.equal(
+    await db.prepare("SELECT count(*) n FROM vpn_leases WHERE spent IS NULL").first("n"),
+    0,
+  );
+  assert.equal(
+    await db.prepare("SELECT used FROM vpn_meter WHERE uuid=?").bind(uuid).first("used"),
+    index * 30,
+  );
+  console.log(
+    timings.map((list, k) => {
+      list.sort((a, b) => a - b);
+      return {
+        concurrentPaymentReads: !!k,
+        admissions: list.length,
+        errors: 0,
+        p50_ms: list[14].toFixed(2),
+        p95_ms: list[28].toFixed(2),
+      };
+    }),
+  );
 } finally {
   await mf.dispose();
 }

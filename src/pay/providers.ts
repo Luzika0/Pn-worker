@@ -201,10 +201,40 @@ export function provider(env: PayEnv, m: Merchant): Provider {
           "QR not confirmed",
           502,
         );
-        return { tx: o.id, image: r.qrImage, payload: r.qrString, seconds: 600 };
+        // Never keep the QR visible past the requested lifetime or an earlier explicit expiry.
+        let seconds = 600;
+        if (r.expires_in !== undefined) {
+          ensure(
+            Number.isSafeInteger(r.expires_in) && r.expires_in > 0,
+            "Invalid QR lifetime",
+            502,
+          );
+          seconds = Math.min(seconds, r.expires_in);
+        }
+        if (r.expires_at !== undefined) {
+          const at =
+            typeof r.expires_at === "string" && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(r.expires_at)
+              ? Date.parse(r.expires_at) / 1000
+              : r.expires_at;
+          ensure(
+            Number.isSafeInteger(at) && at > now() && at < 10000000000,
+            "Invalid QR expiry",
+            502,
+          );
+          seconds = Math.min(seconds, at - o.created);
+        }
+        ensure(o.created + seconds > now(), "QR expired", 502);
+        return { tx: o.id, image: r.qrImage, payload: r.qrString, seconds };
       },
       async check(o) {
-        return verdict(o, await aba(env, m, o.id));
+        const result = await aba(env, m, o.id);
+        const state = verdict(o, result);
+        if (
+          state === "paid" &&
+          ![result, result.data, result.status].some((x) => x?.merchant_id === m.account)
+        )
+          return "requires_review";
+        return state;
       },
       async hint(req) {
         // Untrusted notification only. It cannot write payment state.

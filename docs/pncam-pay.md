@@ -1,5 +1,7 @@
 # PN-CAM Pay V1
 
+> On the V2 branch use [PN-CAM Pay V2](pncam-pay-v2.md) for the required extra migration, merchant capability tests, automatic fulfillment controls and current setup. This document is the V1 reference.
+
 Feature branch `feature/pncam-pay` starts at `532f6c4dbb1c74b28d75c908fe9e6c194decf887`. Opt-in implementation for isolated testing. No deployment, live checkout, live database access, bank-side verification or production approval took place.
 
 ## What an ABA link provides

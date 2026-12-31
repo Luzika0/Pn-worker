@@ -1,6 +1,7 @@
 import { randomHex } from "../portal/crypto";
 import { type Body, type Merchant, type PayEnv, ensure, str, num, flag, audit, now } from "./core";
-import { capabilities, provider, merchantLink, manualImage, tracked } from "./providers";
+import { dashboard, inspect } from "./capabilities";
+import { merchantLink, manualImage } from "./providers";
 import { manageKey, manageHook, ping } from "./developer";
 import { create, present, review, find } from "./orders";
 import { evidence } from "./evidence";
@@ -76,7 +77,7 @@ async function metrics(db: D1Database, env: PayEnv) {
  FROM ranked GROUP BY operation`),
     db
       .prepare(
-        "SELECT sum(state='paid' AND fulfillment!='fulfilled') pending,sum(state='requires_review') review FROM pay_orders WHERE mode=?",
+        "SELECT sum(mode='live' AND state='paid' AND fulfillment!='fulfilled') pending,sum(state='requires_review') review FROM pay_orders WHERE mode=?",
       )
       .bind(env.PAY_MODE!),
   ]);
@@ -87,6 +88,11 @@ async function metrics(db: D1Database, env: PayEnv) {
     last24h: samples.results,
     backlog: backlog.results[0],
     worker_cpu_ms: null,
+    browser_enabled: false,
+    browser_sessions: 0,
+    browser_cpu_ms: 0,
+    browser_memory_mib: 0,
+    auto_fulfill: env.PAY_MODE === "live" && env.PAY_AUTO_FULFILL === "true",
     container_requests: 0,
     container_ms: 0,
     container_fallback_percent: 0,
@@ -103,12 +109,7 @@ export async function admin(
   const get = r.method === "GET",
     post = r.method === "POST";
   if (get && path === "metrics") return metrics(db, env);
-  if (get && path === "merchants") {
-    const rows = await db
-      .prepare("SELECT * FROM pay_merchants ORDER BY preferred DESC,priority")
-      .all<Merchant>();
-    return rows.results.map((m) => ({ ...m, ...capabilities(env, m) }));
-  }
+  if (get && path === "merchants") return dashboard(db, env);
   if (post && path === "merchants") return save(db, actor, b);
   const m = path.match(/^merchants\/([a-f0-9]{20})(\/test)?$/);
   if (m && r.method === "PATCH" && !m[2]) return save(db, actor, b, m[1]);
@@ -117,13 +118,8 @@ export async function admin(
       .prepare("SELECT * FROM pay_merchants WHERE id=?")
       .bind(m[1])
       .first<Merchant>();
-    ensure(
-      row && row.enabled && row.retry_at <= now() && capabilities(env, row).configured,
-      "Disabled, rate limited or missing credentials",
-      409,
-    );
-    await audit(db, actor, "probe", row.id).run();
-    return { status: await tracked(db, row, "test", () => provider(env, row).test()) };
+    ensure(row, "Unknown merchant", 404);
+    return inspect(db, env, actor, row, b, r);
   }
   if (post && path === "assign") {
     const o = await create(

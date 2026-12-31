@@ -2,6 +2,10 @@ import { HttpError } from "../portal/accounts";
 import { base64, hex } from "../portal/crypto";
 export interface PayEnv {
   PAY_MODE?: string;
+  PAY_AUTO_FULFILL?: string;
+  PAY_VERIFIED_MERCHANTS?: string;
+  PAY_MANUAL_ENABLED?: string;
+  PAY_KHPAY_FALLBACK?: string;
   PAY_ABA_KEYS?: string;
   PAY_WRAP_KEY?: string;
   PAY_DESTINATIONS?: string;
