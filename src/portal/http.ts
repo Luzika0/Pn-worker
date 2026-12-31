@@ -29,7 +29,9 @@ import { customerPage } from "./ui";
 import { hybridGatewayReady } from "../vless/hybrid";
 import { PAID_IP_LIMIT, managedFor, provisioningConfigured, reconcileManaged, syncManaged, trialEligibility, TRIAL, type Managed, type ProvisionEnv } from "./subscriptions";
 
-export interface PortalEnv extends ProvisionEnv, CheckoutEnv, TrafficOptions, NotificationEnv,FleetEnv {
+import {enabled as payEnabled,pay,reconcilePay} from "../pay/http";
+import type {PayEnv} from "../pay/core";
+export interface PortalEnv extends PayEnv,ProvisionEnv, CheckoutEnv, TrafficOptions, NotificationEnv,FleetEnv {
   GATEWAY_MODE?:string;
   VPN_CUSTOM_DOMAINS?:string;
   PORTAL_DB?:D1Database;
@@ -108,6 +110,7 @@ export async function reconcilePortal(env:PortalEnv):Promise<void>{
   if(liveReady(env))await sweepLeases(db);
   else await reconcileManaged(db,env,t);
   await reconcilePayments(db,env).catch(()=>console.warn("[KHPAY] reconciliation_failed"));
+  await reconcilePay(db,env).catch(()=>console.warn("[PN-CAM Pay] reconciliation unavailable"));
   await autoRenew(db).catch(()=>console.warn("[Reseller billing] renewal_failed"));
   if(liveReady(env))await checkTraffic(db,env,t).catch(()=>console.warn("[VPN Egress] monitor_unavailable"));
   await notify(db,env,t).catch(()=>console.warn("[Telegram alerts] monitor_unavailable"));
@@ -217,14 +220,19 @@ export async function handlePortal(request:Request,env:PortalEnv,probe?:()=>Prom
   let loginStage="";
   try{
     if(path==="/admin/infrastructure"&&method==="GET")return fleetPage();
-    if((path==="/reseller"||path==="/admin/resellers")&&method==="GET")return resellerPage(path==="/admin/resellers");
-    if((path==="/admin"||path==="/admin/")&&method==="GET")return adminPage();
-    if((path==="/portal"||path==="/portal/")&&method==="GET")return customerPage(await publicOffer(env.PORTAL_DB));
+    if((path==="/reseller"||path==="/admin/resellers")&&method==="GET")return resellerPage(path==="/admin/resellers",payEnabled(env));
+    if((path==="/admin"||path==="/admin/")&&method==="GET")return adminPage(payEnabled(env));
+    if((path==="/portal"||path==="/portal/")&&method==="GET")return customerPage(await publicOffer(env.PORTAL_DB),payEnabled(env));
     if(path==="/api/portal/plans"&&method==="GET")return json({plans:PLANS,trial:await publicOffer(env.PORTAL_DB),paymentsEnabled:paymentEnabled(env)});
     const db=env.PORTAL_DB;
     if(!db)throw new HttpError(503,"Portal database is not configured");
     const base=origin(env);
     if(url.origin!==base)throw new HttpError(403,"Use the configured portal domain");
+    if(path==="/pay"||path==="/admin/pay"||path.startsWith("/api/pay/v1/")||path.startsWith("/api/portal/pay/")||path.startsWith("/api/portal/admin/pay/"))
+      return await pay(db,env,request,{
+        session:async admin=>requireRole(await sessionOf(db,request,admin?ADMIN_SESSION:SESSION),admin?"admin":"user").subject,
+        read:()=>readBody(request),rate:(key,max,window)=>rate(db,key,max,window)
+      });
     if(path.startsWith("/card/")&&method==="GET"&&UUID.test(path.slice(6)))return customerCardPage();
     const nodePath=path.match(/^\/api\/portal\/nodes\/([a-f0-9]{24})\/(join|heartbeat|release)$/);
     if(nodePath){

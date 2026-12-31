@@ -6,7 +6,7 @@ import manrope from "./fonts/manrope.woff2?inline";
 import khmer from "./fonts/khmer.woff2?inline";
 import {sellerScript} from "./reseller-client";
 
-export function resellerPage(admin:boolean){
+export function resellerPage(admin:boolean,payEnabled=false){
   const nonce=randomHex(20);
   const home=admin?"/admin":"/portal";
   return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -409,7 +409,7 @@ ${supportStyles}
  #presenceTime{font-size:12px}
  #customers .accountAccess{max-width:96px}
 }
-${paymentWaitStyle}</style></head><body data-admin="${Number(admin)}"><nav><div><a class="brand" href="${home}">${brandIcon}PN-CAM</a><a href="${home}">← ${admin?"Admin":"My account"}</a></div></nav>
+${paymentWaitStyle}</style></head><body data-admin="${Number(admin)}"><nav><div><a class="brand" href="${home}">${brandIcon}PN-CAM</a>${payEnabled?'<a href="'+(admin?'/admin/pay':'/pay?reseller=1')+'">PN-CAM Pay</a>':""}<a href="${home}">← ${admin?"Admin":"My account"}</a></div></nav>
 <main><div class="line"><h1>${admin?"Resellers":"Reseller dashboard"}</h1><div${admin?"":' class="support-actions"'}>${admin?"":supportLink}<button id="refresh">Refresh</button></div></div>
 <p id="note" role="status">Loading your dashboard…</p>
 <section id="directory" hidden>

@@ -113,7 +113,7 @@ dialog img{display:block;margin:14px auto;width:min(100%,260px);image-rendering:
 }
 `;
 
-export function customerPage(offer:TrialOffer|null=defaultOffer){
+export function customerPage(offer:TrialOffer|null=defaultOffer,payEnabled=false){
   const nonce=randomHex(24);
   const html=`<!doctype html><html lang="en"><head><meta charset="utf-8">${favicon}
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -123,6 +123,7 @@ export function customerPage(offer:TrialOffer|null=defaultOffer){
 <main><div hidden id="notice" role="status"></div><p id="loading" data-km="កំពុងផ្ទុក…">Loading your account…</p>
 ${signInPanel(offer)}
 <section id="member" hidden><div class="row spread"><h1 id="greeting"></h1><div class="support-actions">${supportLink}<button class="soft" id="refresh" data-km="ផ្ទុកឡើងវិញ">Refresh</button></div></div>
+${payEnabled?'<a class="btn" href="/pay">PN-CAM Pay</a>':""}
 <section id="sellerCard" hidden aria-labelledby="sellerTitle">
 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10l2-6h14l2 6a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0ZM5 13v7h14v-7M10 20v-5h4v5"/></svg>
 <div aria-live="polite"><h2 id="sellerTitle"></h2><p id="sellerInfo"></p></div>
