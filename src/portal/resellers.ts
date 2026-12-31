@@ -218,7 +218,8 @@ export async function resellerRoute(scope:Scope,path:string,method:string,b:Body
           (SELECT 1 FROM reseller_periods p WHERE p.id=o.id) AND NOT EXISTS
           (SELECT 1 FROM reseller_debits d WHERE d.id=o.id) THEN 'credit' ELSE i.kind END
           FROM reseller_intents i WHERE i.order_id=o.id) AS kind`:""}
-        FROM reseller_orders o WHERE owner=? ORDER BY created_at DESC,id LIMIT 25`).bind(owner).all(),
+        FROM reseller_orders o WHERE owner=? AND NOT (substr(o.id,1,4)='pay_' AND o.paid_at IS NULL)
+        ORDER BY created_at DESC,id LIMIT 25`).bind(owner).all(),
       sellerPrice(db,owner),resellerUsage(db,owner),activity(db,owner),monthly?billingDashboard(db,owner):null
     ]);
     return {...balance,billing,usage,history,price:pricing,checkout:monthly&&!admin&&!!key,customers:customers.results,orders:orders.results};

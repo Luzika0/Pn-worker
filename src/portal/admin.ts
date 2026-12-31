@@ -29,7 +29,7 @@ const brand=`<div class="brand">${brandIcon}<span>PN-CAM</span></div>`;
 function list(id:string,labels:string[]){
   return `<section id="${id}View" hidden><table><thead><tr>${labels.map(v=>"<th>"+v+"</th>").join("")}</tr></thead><tbody id="${id}"></tbody></table></section>`;
 }
-export function adminPage(){
+export function adminPage(payEnabled=false){
   const nonce=randomHex(24);
   return new Response(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -55,6 +55,7 @@ ${adminStyles}${performanceStyle}${businessStyle}${alertsStyle}
 <button aria-controls="accountsView" aria-pressed="true">${icon("users")}<span>Accounts</span></button>
 <button aria-controls="membersView" aria-pressed="false">${icon("plane")}<span>Members</span></button>
 <button aria-controls="requestsView" aria-pressed="false">${icon("inbox")}<span>IP requests</span><b id="badge" hidden></b></button>
+${payEnabled?'<a href="/admin/pay" class="sellerEntry"><span>PN-CAM Pay</span></a>':""}
 <a href="/admin/resellers" class="sellerEntry">${icon("shop")}<span>Resellers</span><b id="sellerBadge" hidden></b></a>
 <button aria-controls="trialsView" aria-pressed="false">${icon("gift")}<span>Free trial</span></button>
 <button aria-controls="businessView" aria-pressed="false">${icon("pulse")}<span>Business</span></button>
