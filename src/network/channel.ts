@@ -2,9 +2,6 @@ import { ProtocolError } from "../vless/protocol";
 import { PeerClosed, type ByteChannel } from "./relay";
 
 const RECEIVE_BYTES = 1024 * 1024;
-const QUEUE_LIMIT=16*RECEIVE_BYTES;
-let queued=0,high=0,overflows=0,drains=0;
-export const queueStats=()=>({queued,high,overflows,drains});
 const BLOCK = 16 * 1024;
 const SEND_HIGH = 1024 * 1024;
 const SEND_LOW = SEND_HIGH / 2;
@@ -27,10 +24,6 @@ class ReceiveQueue {
     private tail?: Uint8Array;
     private length = 0;
 
-    discard(){
-        queued-=this.size;
-        this.size=0;this.tail=undefined;this.blocks.length=0;
-    }
     get empty() { return this.size === 0; }
 
     // Make the one view we need when a block is sealed, instead of allocating
@@ -42,10 +35,7 @@ class ReceiveQueue {
     }
     enqueue(bytes: Uint8Array, first = false) {
         if (!bytes.length) return true;
-        if (this.size + bytes.length > RECEIVE_BYTES || queued+bytes.length>QUEUE_LIMIT) {
-            overflows++;return false;
-        }
-        queued+=bytes.length;high=Math.max(high,queued);
+        if (this.size + bytes.length > RECEIVE_BYTES) return false;
         this.size += bytes.length;
         if (first) {
             this.blocks.unshift(bytes);
@@ -85,13 +75,13 @@ class ReceiveQueue {
                     joined.set(part, at);
                     at += part.length;
                 }
-                this.size -= length;queued-=length;
+                this.size -= length;
                 return joined;
             }
         }
         if (this.blocks.length === 1) this.seal();
         const bytes = this.blocks.shift()!;
-        this.size -= bytes.length;queued-=bytes.length;
+        this.size -= bytes.length;
         return bytes;
     }
 }
@@ -123,7 +113,6 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
     const finish = (code: number, reason?:Error, retryAfter?:number) => {
         if (ended) return;
         ended = reason ?? new PeerClosed();
-        if(!upstream)q?.discard();
         stop.abort(ended);
         if (deliver) {
             if (ended instanceof PeerClosed) deliver(null);
@@ -133,7 +122,7 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
         if (ws.readyState===3) return;
         try { ws.close(code, retryAfter ? "Retry in "+retryAfter+"s" : code === 1000 ? "closed" : "Unavailable"); } catch { }
     };
-    const close = (code:1000|1011=1000) => {q?.discard();finish(code)};
+    const close = (code:1000|1011=1000) => finish(code);
     const ensureOpen = () => {
         if (ended) throw ended;
         if (ws.readyState !== 1) {
@@ -150,7 +139,6 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
     // Workers WebSockets have no drain event. Only a backlogged writer
     // needs a timer or a Promise. Preserve the hard timeout and byte limits.
     async function drain(b:Uint8Array) {
-        drains++;
         const deadline = Date.now() + DRAIN_TIMEOUT;
         let delay = 4;
         while (ws.bufferedAmount > SEND_LOW || ws.bufferedAmount + b.byteLength > SEND_HIGH) {
@@ -176,7 +164,7 @@ export function webChannel(ws: WebSocket, upstream = false, backend:"vps"|"conta
         if (ended) return;
         if (upstream && !receivedBytes) return finish(1011, new SocketFault("relay_closed_early", side, event.code));
         if (event.code!==1000 && event.code!==1001 && event.code!==1005) return finish(1011, new SocketFault("websocket_error", side, event.code));
-        finish(1000);
+        close();
     });
     ws.addEventListener("error", () => finish(1011, new SocketFault("websocket_error", side)));
     ws.addEventListener("message", e => {

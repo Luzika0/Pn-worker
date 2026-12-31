@@ -2,9 +2,6 @@ import type { FleetEnv } from "../fleet/model";
 import type { TrafficOptions } from "./traffic";
 
 export interface NetworkOptions extends TrafficOptions,FleetEnv {
-    VPN_BULK_READS?:string;
-    VPN_MEMORY_PROFILE?:string;
-    VPN_TCP_MAX_KIB?:string;
     WORKER_DNS_ENABLED?: string;
     QUIC_POLICY?: string;
     QUIC_TCP_HOSTS?: string;

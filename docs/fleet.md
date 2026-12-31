@@ -297,33 +297,12 @@ python3 scripts/performance-report.py --profile pn-worker-deploy --publish-db "$
 
 The import uses the last 24 completed UTC hours. The tab keeps the same displayed time range for settled bytes and observed CPU until the next import. CPU per GB divides total recorded CPU on VPN routes (including historical callback traffic) by settled bidirectional payload in decimal GB. This is an estimate because sessions may cross boundaries, Cloudflare can sample observations, and the two measurements occur at different times. The per-request CPU metrics cover `/ws`. The historical report can span releases. The regional timing sample only includes connections set up in under one second. Session duration and zero-byte figures use the random completed session sample, excluding additional diagnostic entries. A close does not identify an app reconnect. No CPU attribution by customer or garbage-collection breakdown is inferred from bytes or session length.
 
-### Native forwarding and memory
-
-Worker TCP uses native reads at 0% adaptive rollout. The earlier automatic
-128 KiB promotion and quiet-session renewal trial did not lower overall CPU
-or requests. Quiet renewal is now limited to the existing game policy.
-VPN_BULK_READS=true is for explicit experiments only. Keep it unset in production.
-VPN_TCP_MAX_KIB accepts 64 (default), 128, 256 or 512. Only VPN_MEMORY_PROFILE=aggressive
-also permits 1024. These optional Worker bindings are independent of fleet policy.
-A 256 KiB maximum per write still applies. Reads never wait to fill a buffer.
-
-The default isolate budget permits up to 64 MiB for adaptive readers, 16 MiB
-for queued incoming WebSocket payloads and an estimated 4 MiB for account
-hints. Allowing 12 MiB for other overhead gives a 96 MiB planning target.
-Aggressive increases the reader budget to 80 MiB. Neither target limits actual
-runtime heap, native send queues, temporary views or DNS/routing metadata.
-At 87.5% reader pressure growth stops. Subsequent reads shrink large views.
-A stalled read retains its view until completion or close. Buffers are never
-lent across accounts. The application retains no idle pool after close.
-
-A recent D1 reservation may start one speculative policy refresh per database.
-Other requests reuse completed snapshots, never another request's live I/O.
-An unknown credential hint can suppress only the secondary diagnostic query
-after denial. Every new connection still attempts its own authoritative reservation.
-The existing 30-second reservation and quota renewal limits are unchanged.
-
-Sampled VPN Timing fields separate header, credential, reserve, SQL, DNS lookup,
-policy wait and connection durations. Overlapping timings cannot be added.
-Sampled VPN Session counters for queues, buffers and metadata are isolate
-snapshots. Do not sum cumulative counters across log records. To compare
-versions run scripts/worker-efficiency.py with a named cf profile.
+Ordinary Worker TCP downloads start with standard reads at 0% adaptive rollout.
+After 128 KiB within one lease they can switch once to a 32 KiB BYOB buffer
+under the same 16 MiB isolate budget. The rollout percentage controls early
+adaptive reads. Games, payments and DNS skip the bulk switch.
+Ordinary Worker TCP and UDP/443 can renew five seconds before expiry if both
+directions have carried data and activity occurred in the preceding 15 seconds.
+This trades a ledger renewal for a chance to avoid a reconnect. An idle lease
+cannot renew indefinitely. Track bulkRead and idleRenewals in sampled VPN
+Session logs alongside CPU per GiB, requests, errors and D1 writes.

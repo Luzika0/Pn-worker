@@ -23,14 +23,13 @@ const server=createServer(peer=>{
 server.listen(0,"127.0.0.1");await once(server,"listening");
 const source=`
 import {connect} from "cloudflare:sockets";
-import {bufferStats,memoryPlan,tcpReader} from "./src/network/tcp-reader";
+import {tcpReader} from "./src/network/tcp-reader";
 import {webChannel} from "./src/network/channel";
 import {relayTcp} from "./src/network/relay";
 export default {async fetch(req){
   const sock=connect({hostname:"127.0.0.1",port:${server.address().port}});
   await sock.opened;
-  const [mode,cap]=new URL(req.url).pathname.slice(1).split("-");
-  const reader=tcpReader(sock.readable,mode==="adaptive",mode==="bulk",memoryPlan(cap==="1024"?"aggressive":"balanced",cap));
+  const reader=tcpReader(sock.readable,req.url.endsWith("/adaptive"),req.url.endsWith("/bulk"));
   const writer=sock.writable.getWriter();
   const tcp={tryBulk:reader.tryBulk,nativeReader:reader.nativeReader,read:reader.read,write:b=>writer.write(b),close(){
     reader.release();void sock.close().catch(()=>{})
@@ -67,7 +66,7 @@ export default {async fetch(req){
     }
   };
   await Promise.all([relayTcp(client,tcp,lease,service,{now:()=>1,signal:client.signal}),done.promise]);
-  return Response.json({reserved:bufferStats().reserved,frames,size,largest,settled,reader:reader.mode});
+  return Response.json({frames,size,largest,settled,reader:reader.mode});
 }}`;
 let mf;
 try{
@@ -76,9 +75,7 @@ try{
   mf=new Miniflare(convertV4MiniflareOptions({workers:[{name:"tcp-read",modules:true,
     script:built.outputFiles[0].text,compatibilityDate:"2026-12-17"}]}));
   await mf.ready;
-  const modes=["default","bulk-64","bulk-128","bulk-256","bulk-512","bulk-1024","adaptive"];
-  for(let round=0;round<3;round++)for(const mode of modes.reverse()){
-    const start=performance.now();
+  for(const mode of ["default","bulk","adaptive","bulk","default"]){
     const response=await mf.dispatchFetch("http://localhost/"+mode,{signal:AbortSignal.timeout(10000)});
     assert.equal(response.status,200);
     const result=await response.json();
@@ -86,9 +83,8 @@ try{
     assert.equal(result.settled,1);
     assert.equal(result.reader,mode==="adaptive"?"adaptive":"standard");
     assert.ok(result.frames>0);
-    assert.equal(result.reserved,0);
-    if(mode.startsWith("bulk"))assert.ok(result.largest>4096);
+    if(mode==="bulk")assert.ok(result.largest>4096);
     if(mode==="adaptive")assert.ok(result.largest<=65536);
-    console.log(mode,result.frames,result.largest,Math.round(performance.now()-start))
+    console.log(mode,result)
   }
 }finally{server.close();await mf?.dispose()}

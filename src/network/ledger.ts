@@ -1,4 +1,3 @@
-import {metadata} from "./metadata.ts";
 import type { Lease, LeaseUsage } from "../security/admission";
 import type { Transport } from "./traffic";
 
@@ -88,13 +87,7 @@ export class Ledger {
     this.record(u);
     return next;
   }
-  reserveMs=0;
-  sqlMs?:number;
-  dbColo?:string;
-  attempts=0;
   private async denial(){
-    const hints=metadata(this.db);
-    if(hints.skipDiagnostic(this.uuid))return "unknown_account";
     // Snapshot for server diagnostics only. The atomic INSERT remains authoritative.
     const reason=await this.db.prepare(`SELECT CASE
       WHEN m.blocked!=0 THEN 'blocked'
@@ -105,7 +98,6 @@ export class Ledger {
       ELSE 'state_changed' END AS reason
       FROM vpn_access m LEFT JOIN vpn_meter q ON m.uuid=q.uuid AND m.quota_epoch=q.epoch
       WHERE m.uuid=CAST(? AS TEXT)`).bind(this.ip,this.uuid).first<string>("reason");
-    if(!reason)hints.unknown(this.uuid);
     return reason??"unknown_account";
   }
   // Let a recently disconnected IP settle. Stagger concurrent app
@@ -133,11 +125,8 @@ export class Ledger {
   }
   async issue(previous?:{l:Lease;u:LeaseUsage}):Promise<Lease>{
     const id=crypto.randomUUID();
-    if(!previous)this.attempts++;
     if(!previous&&this.shard){
-      const start=Date.now();
       const row=await this.shard.reserve(this.uuid,this.ip,id);
-      this.reserveMs+=Date.now()-start;
       if(!row)throw Error(await this.denial());
       return {id,sessionId:this.session,generation:1,expiresAt:row.deadline,byteBudget:row.budget}
     }
@@ -154,20 +143,12 @@ export class Ledger {
         WHERE a.uuid=m.uuid AND a.spent IS NULL AND a.deadline>unixepoch() AND a.ip<>?2)<m.ip_limit END
       AND (m.quota_bytes=0 OR coalesce(q.used,0)<m.quota_bytes)
       AND (?4 IS NULL OR EXISTS(SELECT 1 FROM vpn_leases WHERE id=?4 AND revision=m.revision AND uuid=m.uuid AND deadline>unixepoch() AND spent IS NOT NULL AND successor IS NULL))
-      RETURNING deadline,budget,revision`).bind(id,this.ip,this.uuid,previous?.l.id??null);
+      RETURNING deadline,budget`).bind(id,this.ip,this.uuid,previous?.l.id??null);
     // vpn_reserve refreshes the display IP in the same write as the reservation.
-    const start=previous?0:Date.now();
-    const result=previous?(await this.settled(monitor=>this.db.batch<{deadline:number;budget:number;revision:number}>([
+    const row=previous?(await this.settled(monitor=>this.db.batch<{deadline:number;budget:number}>([
       this.settle(previous.l,previous.u,monitor),insert,
       this.db.prepare("UPDATE vpn_leases SET successor=? WHERE id=? AND successor IS NULL AND EXISTS(SELECT 1 FROM vpn_leases WHERE id=?)").bind(id,previous.l.id,id)
-     ])))[1]:await insert.run<{deadline:number;budget:number;revision:number}>();
-    const row=result.results[0];
-    if(!previous){
-      this.reserveMs+=Date.now()-start;
-      this.sqlMs=result.meta?.timings?.sql_duration_ms;
-      this.dbColo=result.meta?.served_by_colo;
-      if(row)metadata(this.db).accepted(this.uuid,row.revision);
-    }
+    ])))[1].results[0]:(await insert.run<{deadline:number;budget:number}>()).results[0];
     if(!row)throw Error(await this.denial());
     return {id,sessionId:this.session,generation:(previous?.l.generation??0)+1,expiresAt:row.deadline,byteBudget:row.budget};
   }

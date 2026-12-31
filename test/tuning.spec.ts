@@ -117,34 +117,3 @@ it("falls back only for a missing fast view and never replays a timed out close"
     expect(ledger.finished).toBe(absent)
   }
 });
-
-import {AdmissionHints} from "../src/network/metadata.ts";
-import {freshRoute,invalidate,warmRoute} from "../src/fleet/routing";
-it("bounds metadata, expires denials and tracks changed revisions",()=>{
-  const m=new AdmissionHints();
-  m.unknown("a",0);
-  expect(m.skipDiagnostic("a",1)).toBe(true);
-  expect(m.skipDiagnostic("a",5001)).toBe(false);
-  m.accepted("a",1,0);m.accepted("a",2,1);
-  expect(m.recent("a",2)).toBe(true);
-  expect(m.stats().changed).toBe(1);
-  expect(m.recent("a",30002)).toBe(false);
-  for(let i=0;i<10000;i++){m.accepted(String(i),1,0);m.unknown("n"+i,0)}
-  expect(m.stats().estimatedBytes).toBe(4<<20);
-  expect(m.recent("0",1)).toBe(false);
-  expect(m.recent("9999",1)).toBe(true);
-});
-it("deduplicates speculative route loads and rejects late cache fills after invalidation",async()=>{
-  const pending=Promise.withResolvers<unknown[]>();
-  const batch=vi.fn(()=>pending.promise);
-  const db={prepare:()=>({}),batch} as unknown as D1Database;
-  const first=warmRoute(db);
-  expect(warmRoute(db)).toBeUndefined();
-  expect(batch).toHaveBeenCalledTimes(1);
-  invalidate(db);
-  pending.resolve(Array.from({length:4},()=>({results:[]})));
-  await first;
-  expect(freshRoute(db)).toBeUndefined();
-  await warmRoute(db);
-  expect(freshRoute(db)).toBeDefined();
-});

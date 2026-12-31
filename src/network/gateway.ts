@@ -1,14 +1,13 @@
-import {metadata} from "./metadata.ts";
 import {reportQuality,sharedLoss} from "../fleet/quality";
 import {classifyHost,paymentHost,type Profile} from "../fleet/profiles";
-import {consumeTicket,isTicket,autoAllowed} from "../fleet/hybrid";
+import {consumeTicket,isTicket,autoAllowed,hybridAccount,type HybridFallback} from "../fleet/hybrid";
 import {directAccount,proveDirect,superviseDirect,type DirectSession} from "../fleet/direct";
 import {pressureHeader} from "../fleet/payment";
 import {canonicalIp} from "../security/destination";
 import {acquirePending,pendingScope,releasePending,checkRetry,recordTimeout,recovered,retryToken,waitForRetry} from "./tcp-retry";
-import {timeoutHint,rememberEmptyTcp,severeBurst,retryBurst,hybridEligible,choose,routingTable,freshRoute,warmRoute,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,udp443Preference,RelayUnavailable,inRollout} from "../fleet/routing";
+import {timeoutHint,rememberEmptyTcp,severeBurst,retryBurst,hybridEligible,choose,routingTable,signedOpen,learnRoute,learnedRoute,profileFor,tcpPreference,udp443Preference,RelayUnavailable,inRollout} from "../fleet/routing";
 import {sampleDiagnostic} from "./diagnostics";
-import {bufferStats,memoryPlan,tcpReader} from "./tcp-reader";
+import {tcpReader} from "./tcp-reader";
 import {configured,type Policy} from "../fleet/model";
 import { connect } from "cloudflare:sockets";
 import { classifyVless, type RouteDecision } from "../vless/hybrid";
@@ -20,7 +19,7 @@ import { routeFor, type Transport } from "./traffic";
 import { addresses, NegativeAnswer, planDial, type DialPlan } from "./dns";
 export { addresses } from "./dns";
 import { databaseReason } from "./database";
-import { SocketFault, webChannel, queueStats } from "./channel";
+import { SocketFault, webChannel } from "./channel";
 export { webChannel } from "./channel";
 import { Ledger,type Shard } from "./ledger";
 import { PeerClosed, relayTcp, type RelayOptions, type ByteChannel } from "./relay";
@@ -173,7 +172,7 @@ export async function connectTcp(ips: string[], port: number, signal: AbortSigna
     return result.promise;
 }
 
-async function tcp(hostname: string, port: number, signal: AbortSignal, adaptive=false,bulk=false,plan?:ReturnType<typeof memoryPlan>): Promise<ByteChannel & {readerMode?:string}> {
+async function tcp(hostname: string, port: number, signal: AbortSignal, adaptive=false,bulk=false): Promise<ByteChannel & {readerMode?:string}> {
     const socket = connect(hostname.includes(":") ? "["+hostname+"]:"+port : { hostname, port });
     void socket.closed.catch(() => { });
     const close = () => { void socket.close().catch(() => { }); };
@@ -187,7 +186,7 @@ async function tcp(hostname: string, port: number, signal: AbortSignal, adaptive
     } catch (e) { close(); throw e; }
     finally { clearTimeout(timer); signal.removeEventListener("abort",cancel); }
     const writer = socket.writable.getWriter();
-    const reader = tcpReader(socket.readable,adaptive,bulk,plan);
+    const reader = tcpReader(socket.readable,adaptive,bulk);
     return {readerMode:reader.mode,tryBulk:reader.tryBulk,nativeReader:reader.nativeReader,read:reader.read,write(b){return writer.write(b)},close(){reader.release();close()}};
 }
 
@@ -214,7 +213,7 @@ async function privateUpgrade(stub:DurableObjectStub<PnRelay>,signal:AbortSignal
     return {res,key}
 }
 
-export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string,primary?:boolean) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>,node?:DirectSession) {
+export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (uuid:string,primary?:boolean) => DurableObjectStub<PnRelay>, protocol?: string|null, tuning:NetworkOptions={},colo="unknown",shard?:(uuid:string)=>Promise<Shard>,node?:DirectSession,hybrid?:HybridFallback) {
     const client = webChannel(ws);
     const fleet = configured(tuning);
     const {signal} = client;
@@ -238,10 +237,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         stage = "admission";
         const setupStart = Date.now();
         if(node&&!automatic)v.uuid=await directAccount(db,v.uuid,node);
-        const hints=metadata(db),recent=fleet&&hints.recent(v.uuid);
-        const preload=recent?warmRoute(db):undefined;
+        else if(hybrid)v.uuid=await hybridAccount(db,v.uuid,hybrid);
         const ledger = new Ledger(db,v.uuid,ip,crypto.randomUUID(),shard?await shard(v.uuid):undefined);
-        const admissionStart=Date.now();
         const lease = await ledger.admit(signal);
         admittedLedger=ledger;
         function routeTraffic(kind:Transport){
@@ -253,7 +250,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
         // connection is never migrated and application bytes are never replayed.
         let profile:Profile|undefined;
         async function openRelay(targetIp:string,cmd:1|2|3,kind:Transport,skip?:string){
-            const fleetTable=fleet?freshRoute(db)??await routingTable(db):null;
+            const fleetTable=fleet?await routingTable(db):null;
             const table=skip&&fleetTable?{...fleetTable,nodes:fleetTable.nodes.filter(n=>n.id!==skip)}:fleetTable;
             signal.throwIfAborted();
             const primary=profile==="payment";
@@ -301,16 +298,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             }catch(e){channel.close();throw e}
         }
         const admitted = Date.now();
-        let resolved = admitted,policyMs=0,lookupMs=0,policyHit=false;
-        async function policyLookup(){
-            const start=Date.now();
-            if(preload)await preload;
-            const hit=freshRoute(db);
-            policyHit=!!hit;
-            const table=hit??await routingTable(db).catch(()=>undefined);
-            policyMs=Date.now()-start;
-            return table;
-        }
+        let resolved = admitted;
         let upstream: ByteChannel | undefined, started = false, direct = false;
         let source:ByteChannel=client;
         const resolve = (host:string,port:number) => addresses(host,port,(input,init)=>fetch(input,{
@@ -325,8 +313,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                 // On a cold policy cache overlap the read with DNS. An unavailable
                 // fleet must not take direct TCP or Worker DNS offline. openRelay
                 // always obtains a valid policy before choosing an upstream.
-                const [ips,table]=fleet?await Promise.all([resolve(v.address,v.port).then(a=>{lookupMs=Date.now()-admitted;return a}),
-                    policyLookup()]):[await resolve(v.address,v.port),undefined] as const;
+                const [ips,table]=fleet?await Promise.all([resolve(v.address,v.port),
+                    routingTable(db).catch(()=>undefined)]):[await resolve(v.address,v.port),undefined] as const;
                 if(!table&&fleet&&v.port!==53&&paymentHost(v.address))throw Error("No eligible relay");
                 if(table&&v.port!==53){
                     profile=profileFor(table,v.uuid,v.address,v.port);
@@ -411,13 +399,11 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
                     const adaptive=inRollout("reader",v.uuid,percent);
                     // The native dial already observes abort and has a hard
                     // timeout. A single IP needs no extra race or controllers.
-                    const bulk=tuning.VPN_BULK_READS==="true"&&!profile&&v.port!==53;
-                    const memory=tuning.VPN_MEMORY_PROFILE||tuning.VPN_TCP_MAX_KIB?
-                        memoryPlan(tuning.VPN_MEMORY_PROFILE,tuning.VPN_TCP_MAX_KIB):undefined;
+                    const bulk=!profile&&v.port!==53;
                     const channel = ips.length===1
-                        ? await tcp(ips[0],v.port,signal,adaptive,bulk,memory)
+                        ? await tcp(ips[0],v.port,signal,adaptive,bulk)
                         : await connectTcp(plan?.ips ?? ips,v.port,signal,
-                            (host,port,abort)=>tcp(host,port,abort,adaptive,bulk,memory),plan);
+                            (host,port,abort)=>tcp(host,port,abort,adaptive,bulk),plan);
                     if(known&&token)void recovered(db,token).catch(()=>{});
                     direct = true;
                     routeTraffic("tcp");
@@ -505,9 +491,6 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             if (timing!==undefined) {
                 console.info(slow?"[VPN Timing] slow_setup":"[VPN Timing] sample",{
                     colo, backend, transport, reader:"readerMode" in channel?channel.readerMode:undefined,
-                    headerMs:setupStart-began,credentialMs:admissionStart-setupStart,
-                    reserveMs:ledger.reserveMs,sqlMs:ledger.sqlMs,dbColo:ledger.dbColo,attempts:ledger.attempts,
-                    viaShard:!!shard,recent,policyHit,policyMs,lookupMs,
                     suppressed:timing, admissionMs:admitted-setupStart, dnsMs:resolved-admitted,
                     connectMs:opened-resolved, totalMs:opened-setupStart
                 });
@@ -521,7 +504,8 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
             }
             started = true;
             stage = "relay";
-            stream={signal,gameIdle:profile==="game"};
+            stream={signal,gameIdle:profile==="game",
+                reuseIdle:!profile&&!node&&v.port!==53&&(direct||transport==="udp-443")};
             await relayTcp(source,upstream,lease,ledger,stream);
             // Both pumps may be between reads when the client disappears.
             if(signal.reason instanceof SocketFault)throw signal.reason;
@@ -594,8 +578,7 @@ export async function serve(ws: WebSocket, db: D1Database, ip: string, relay: (u
               sampleDiagnostic("session:"+stage+":"+reason+":"+colo):undefined;
             if(suppressed!==undefined)console.info("[VPN Session]",{
                 sample,colo,transport,stage,backend:backend==="worker"||backend==="container"?backend:"vps",
-                ...(sample?{buffers:bufferStats(),queues:queueStats(),metadata:metadata(db).stats()}:{}),
-                bulkRead:!!stream?.bulkRead,
+                idleRenewals:stream?.idleRenewals??0,bulkRead:!!stream?.bulkRead,
                 automatic,handback,reason,durationMs,uploaded,downloaded,finished,empty,suppressed
             });
         }

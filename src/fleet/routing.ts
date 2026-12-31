@@ -49,27 +49,9 @@ export function skipEmptyTcp(ip:string,now=time()){
   if(previous.until<=now){emptyRuns.delete(key);return false}
   return previous.count>=4
 }
-const warming=new WeakMap<D1Database,object>();
-const generations=new WeakMap<D1Database,number>();
-export function invalidate(db:D1Database){
-  cache.delete(db);warming.delete(db);
-  generations.set(db,(generations.get(db)??0)+1);
-}
-export function freshRoute(db:D1Database){
-  const entry=cache.get(db);
-  return entry&&Date.now()-entry.stamp<10000?entry.value:undefined;
-}
-// Single speculative refresh per binding. No request-owned I/O promise
-// crosses a Worker request. A demand miss may still read independently.
-export function warmRoute(db:D1Database){
-  if(freshRoute(db)||warming.has(db))return;
-  const marker={};warming.set(db,marker);
-  return routingTable(db).then(()=>{},()=>{}).finally(()=>{
-    if(warming.get(db)===marker)warming.delete(db);
-  });
-}
+export function invalidate(db:D1Database){cache.delete(db)}
 export async function routingTable(db:D1Database){
-  const entry=cache.get(db),stamp=Date.now(),generation=generations.get(db);
+  const entry=cache.get(db),stamp=Date.now();
   if(entry&&stamp-entry.stamp<10000)return entry.value;
   // Don't share Workers I/O promises between unrelated requests.
   const value=await snapshot(db,(table,rows)=>{
@@ -81,7 +63,7 @@ export async function routingTable(db:D1Database){
     }
     bursts.set(table,keys)
   });
-  if(generation===generations.get(db)&&(cache.get(db)?.stamp??0)<=stamp)cache.set(db,{stamp,value});
+  if((cache.get(db)?.stamp??0)<=stamp)cache.set(db,{stamp,value});
   return value
 }
 function hash(text:string){

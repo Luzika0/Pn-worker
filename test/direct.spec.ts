@@ -1,5 +1,5 @@
 import {it,expect,vi} from "vite-plus/test";
-import {bufferStats,memoryPlan,tcpReader} from "../src/network/tcp-reader";
+import {tcpReader} from "../src/network/tcp-reader";
 import {superviseDirect} from "../src/fleet/direct";
 import type {Lease} from "../src/security/admission";
 
@@ -74,7 +74,7 @@ it("respects the isolate buffer limit across concurrency, fallback and a late re
     if(!options)standard++;
     return {read:()=>pending.promise};
   }} as unknown as ReadableStream<Uint8Array>;
-  const readers=Array.from({length:8192},()=>tcpReader(stream,true));
+  const readers=Array.from({length:2048},()=>tcpReader(stream,true));
   try{
     expect(standard).toBe(0);
     const next=readers[0].read();
@@ -136,21 +136,4 @@ it("retains unread bytes when bulk BYOB is unsupported",async()=>{
   expect((await fallback!.read()).value).toEqual(Uint8Array.of(2));
   expect((await fallback!.read()).done).toBe(true);
   reader.release();
-});
-
-it("keeps experimental memory opt-in and releases oversized views on inactivity",async()=>{
-  expect(memoryPlan("balanced","1024")).toEqual({poolLimit:64<<20,maximum:65536});
-  expect(memoryPlan("aggressive","1024")).toEqual({poolLimit:80<<20,maximum:1<<20});
-  const stream={getReader(){return {read:async(value:Uint8Array)=>({value,done:false})}}} as unknown as ReadableStream<Uint8Array>;
-  vi.useFakeTimers();
-  const before=bufferStats().reserved;
-  const r=tcpReader(stream,true,false,memoryPlan("aggressive","1024"));
-  try{
-    for(let i=0;i<15;i++)await r.read();
-    expect(bufferStats().reserved-before).toBe(1<<20);
-    vi.advanceTimersByTime(5001);
-    await r.read();
-    expect(bufferStats().reserved-before).toBe(8192);
-  }finally{r.release();vi.useRealTimers()}
-  expect(bufferStats().reserved).toBe(before);
 });
