@@ -41,7 +41,7 @@ export default {
     const {pathname:path,origin}=new URL(request.url);
     const direct=path.match(/^\/api\/portal\/nodes\/([a-f0-9]{24})\/direct$/);
     if(direct)return json({error:"Use your regular profile"},403);
-    if(path==="/pay"||path==="/admin/pay"||path.startsWith("/api/pay/v1/")||path==="/admin/infrastructure"||path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/")||path.startsWith("/card/"))
+    if(path==="/admin/infrastructure"||path==="/reseller"||path==="/admin/resellers"||path==="/admin"||path==="/admin/"||path==="/portal"||path==="/portal/"||path.startsWith("/api/portal/")||path.startsWith("/card/"))
       return handlePortal(request,forPortal(env,ctx),()=>primaryRelay(ctx).probe());
     if(path==="/"&&(request.method==="GET"||request.method==="HEAD")){
       const accept=request.headers.get("Accept")??"";

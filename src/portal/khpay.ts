@@ -125,12 +125,12 @@ function paymentImage(data:Json){
 
 // GET /me is an optional admin diagnostic. POST /qr/generate authenticates
 // the merchant and reports availability for this specific purchase.
-export async function generate(merchant:Merchant,origin:string,id:string,plan:{label:string;cents:number},page:"/portal"|"/reseller"|"/pay"="/portal",callback=webhookPath){
+export async function generate(merchant:Merchant,origin:string,id:string,plan:{label:string;cents:number},page:"/portal"|"/reseller"="/portal"){
   const result=await call(merchant,"/qr/generate",{
-    amount:page==="/pay"?Math.trunc(plan.cents/100)+"."+String(plan.cents%100).padStart(2,"0"):plan.cents/100,currency:"USD",note:"PN-CAM "+plan.label+" #"+id,
+    amount:plan.cents/100,currency:"USD",note:"PN-CAM "+plan.label+" #"+id,
     success_url:origin+page+"?khpay=return&order="+id,
     cancel_url:origin+page+"?khpay=cancel&order="+id,
-    callback_url:origin+callback,metadata:{order_id:id}
+    callback_url:origin+webhookPath,metadata:{order_id:id}
   },id);
   const tx=result.transaction_id;
   if(typeof tx!=="string" || result.payment_url!==hostedUrl(tx) ||
@@ -140,13 +140,13 @@ export async function generate(merchant:Merchant,origin:string,id:string,plan:{l
   const expires=Number(result.expires_in??180);
   if(!Number.isInteger(expires)||expires<1||expires>3600)throw invalid();
   return {transaction_id:tx,payment_url:hostedUrl(tx),expires_in:expires,
-    ...(page!=="/portal"?{qrImage:paymentImage(result),amountCents:plan.cents}:{})};
+    ...(page==="/reseller"?{qrImage:paymentImage(result),amountCents:plan.cents}:{})};
 }
 
-export async function check(merchant:Merchant,tx:string,id:string,amount:number,requireId=false){
+export async function check(merchant:Merchant,tx:string,id:string,amount:number){
   if(!transactionId.test(tx))throw invalid();
   const data=await call(merchant,"/qr/check/"+tx);
-  if(((requireId||data.transaction_id!==undefined)&&data.transaction_id!==tx) ||
+  if((data.transaction_id!==undefined&&data.transaction_id!==tx) ||
      (object(data.metadata)&&data.metadata.order_id!==undefined&&String(data.metadata.order_id)!==id) ||
      data.currency!=="USD" || cents(data.amount)!==amount || data.source==="test" || data.test_mode===true)
     throw invalid();

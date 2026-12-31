@@ -9,8 +9,6 @@
 		"check": "cf workers types && vp check",
 		"format": "vp fmt",
 		"test": "vp test",
-		"test:pay": "node --test scripts/pay.mjs",
-		"test:pay:worker": "node scripts/pay-worker.mjs",
 		"test:mobile": "node scripts/check-mobile.mjs",
 		"typecheck": "cf workers types && vp check --no-fmt --no-lint"
 	},
